@@ -4,7 +4,10 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.agents import agent_registry
+from app.agents.memory import open_checkpointer, open_store
 from app.api import health
+from app.api.errors import register_exception_handlers
 from app.api.v1.router import api_router
 from app.core.config import get_settings
 
@@ -14,9 +17,12 @@ SHOW_DOCS_IN = {"local", "dev"}
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    # startup: DB 연동 시 engine 생성 / 커넥션 확인
-    yield
-    # shutdown: DB 연동 시 engine.dispose()
+    settings = get_settings()
+    # TODO: DB 연동 시 SQLAlchemy engine 생성 / 종료 시 engine.dispose()
+    async with open_checkpointer(settings) as checkpointer, open_store(settings) as store:
+        await agent_registry.load_all()
+        agent_registry.attach_memory(checkpointer, store)
+        yield
 
 
 def create_app() -> FastAPI:
@@ -39,6 +45,7 @@ def create_app() -> FastAPI:
             allow_headers=["*"],
         )
 
+    register_exception_handlers(app)
     app.include_router(health.router)
     app.include_router(api_router, prefix=settings.API_V1_PREFIX)
 

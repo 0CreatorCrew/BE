@@ -8,6 +8,7 @@
 ## 프로젝트 개요 & 명령어
 
 - FastAPI 기반 API 서버, **Layered Architecture** (`app/` 아래 레이어별 패키지)
+- **LangGraph 에이전트 서비스** 골격 포함 ([agent-service-toolkit](https://github.com/JoshuaC215/agent-service-toolkit) 구조 차용) — 실제 에이전트는 아직 없음
 - Python **3.12** 고정, 환경/의존성 관리는 **uv만** 사용
 - DB: PostgreSQL(AWS RDS) **도입 예정** — 현재는 DB 연동 없음
 
@@ -41,7 +42,11 @@ uv add <pkg> / uv add --dev <pkg>        # 의존성 추가
 | httpx             | 0.29 (dev)         | 테스트에서 `ASGITransport`로 in-process 호출                 |
 | pytest            | 9.2 (dev)          | async 테스트는 `@pytest.mark.anyio` (pytest-asyncio 미사용)  |
 | ruff              | 0.17 (dev)         | black/isort/flake8 대체                                     |
-| SQLAlchemy        | 2.0 — **도입 예정** | async API(`AsyncSession`, `async_sessionmaker`) + `asyncpg` |
+| langgraph         | 1.2                | 에이전트 그래프. checkpointer/store로 대화 메모리             |
+| langchain-core    | 1.8                | 메시지 타입(`HumanMessage`, `AIMessage` …), `RunnableConfig` |
+| langchain-openai  | 1.8                | `ChatOpenAI` — 직접 생성 금지, `get_model()` 사용             |
+| SQLAlchemy        | 2.0 — **도입 예정** | async API(`AsyncSession`, `async_sessionmaker`) + `psycopg`(v3) |
+| langgraph-checkpoint-postgres | **도입 예정** | 에이전트 메모리 Postgres 저장. psycopg v3 전용        |
 | Alembic           | **도입 예정**       | async 템플릿                                                |
 | PyJWT             | **도입 예정**       | `python-jose` 사용 금지(유지보수 중단)                       |
 
@@ -54,15 +59,25 @@ app/
 ├── main.py              # create_app() 팩토리, lifespan, 라우터 등록, CORS
 ├── core/
 │   ├── config.py        # Settings(BaseSettings) + get_settings()
-│   └── exceptions.py    # 공용 예외 (필요 시 생성)
+│   ├── exceptions.py    # 도메인 예외 (AppError 하위)
+│   ├── llm_models.py    # LLM 모델 이름 enum (OpenAIModelName)
+│   └── llm.py           # get_model() — LangChain chat model 팩토리
 ├── api/                 # [Presentation] HTTP 라우터
-│   ├── deps.py          # Annotated Depends 모음 (SettingsDep, ServiceDep, DB 세션 등)
+│   ├── deps.py          # Annotated Depends 모음 (SettingsDep, ServiceDep, AgentRegistryDep 등)
+│   ├── errors.py        # 도메인 예외 → HTTP status 매핑
 │   ├── health.py        # GET /health (버전 prefix 없음)
 │   └── v1/
 │       ├── router.py    # api_router — 도메인 라우터를 여기서 include (prefix /api/v1)
 │       └── {domain}.py  # 도메인 라우터
 ├── services/            # [Business] 도메인 로직
+│   ├── agent_service.py # 에이전트 실행(invoke/stream) 오케스트레이션
 │   └── {domain}_service.py
+├── agents/              # [Agent] LangGraph 그래프와 실행 인프라
+│   ├── registry.py      # AgentRegistry + agent_registry (에이전트 등록 위치)
+│   ├── lazy.py          # LazyLoadingAgent (async 초기화가 필요한 에이전트용)
+│   ├── memory.py        # checkpointer / store 생성 (memory | postgres)
+│   ├── messages.py      # LangChain 메시지 ↔ ChatMessage 변환
+│   └── {agent_name}.py  # 에이전트 그래프 (추가 예정)
 ├── repositories/        # [Data Access] DB 쿼리 (도입 예정)
 │   └── {domain}_repository.py
 ├── models/              # SQLAlchemy ORM 모델 (도입 예정)
@@ -72,20 +87,22 @@ app/
 │   └── {domain}.py
 └── db/                  # engine / session / Base (도입 예정)
 tests/
-├── conftest.py          # anyio_backend, client fixture
+├── conftest.py          # anyio_backend, client, fake_registry(echo 에이전트) fixture
 └── test_{domain}.py
 ```
 
 ### 레이어 의존 규칙
 
 ```
-api  ──▶  services  ──▶  repositories  ──▶  db / models
- └──────────┴── schemas (api·services 공용 DTO)
+api  ──▶  services  ──┬──▶  repositories  ──▶  db / models
+                      └──▶  agents  ──▶  core/llm
+ └──────────┴── schemas (api·services·agents 공용 DTO)
 ```
 
 - `api`는 `services`만 호출한다. 라우터에서 repository·DB 세션·ORM 모델을 직접 다루지 않는다.
 - `services`는 `repositories`를 통해서만 데이터에 접근한다. `fastapi`(`Request`, `HTTPException` 등)를 import하지 않는다.
 - `repositories`만 `AsyncSession`을 사용한다. 비즈니스 판단을 넣지 않는다.
+- `agents`는 `services`에서만 호출한다. api는 `agents`를 import하지 않는다 (`AgentRegistry` 주입은 `app/api/deps.py`에서만).
 - 역방향 import 금지 (예: services → api, repositories → services).
 - 라우터는 Pydantic 스키마를 반환한다. ORM 객체를 그대로 응답으로 노출하지 않는다.
 
@@ -107,6 +124,69 @@ from app.services import post_service
 from app.schemas.post import PostCreate, PostResponse
 from app.core.config import get_settings
 ```
+
+## Agents — LangGraph
+
+[agent-service-toolkit](https://github.com/JoshuaC215/agent-service-toolkit)의 골격을 레이어 구조로 옮긴 것.
+
+### 요청 흐름
+```
+POST /api/v1/agents/{agent_id}/invoke | /stream
+  → api/v1/agents.py            (SSE 포맷팅만)
+  → services/agent_service.py   (_prepare: 에이전트 조회, 모델/agent_config 검증, RunnableConfig 구성,
+                                 interrupt 상태면 Command(resume=...))
+  → agents/registry.py          (agent_id → 컴파일된 그래프)
+  → graph.ainvoke / astream(stream_mode=["updates", "messages", "custom"])
+```
+- `RunnableConfig.configurable`에 `thread_id`, `user_id`, `model`이 들어간다 (`agent_config`에서 이 키는 예약어 → 422).
+- 그래프 안에서 모델은 `get_model(config["configurable"]["model"])`로 얻는다.
+- SSE: `data: {"type": "message"|"token"|"error", "content": ...}` 줄들, 마지막은 `data: [DONE]`.
+- 에이전트/모델 검증은 스트림 시작 **전에** 끝나므로 404/400은 일반 JSON 에러로 응답된다.
+
+### 새 에이전트 추가 체크리스트 (예: `chatbot`)
+1. `app/agents/chatbot.py` — `StateGraph(...).compile()` 또는 `@entrypoint` 함수. 모델은 `get_model()`로만 생성.
+   async 초기화(MCP 연결 등)가 필요하면 `LazyLoadingAgent`를 상속해 `load()`에서 그래프 생성.
+2. `app/agents/registry.py` — `agent_registry.register("chatbot", Agent(description=..., graph_like=chatbot))`
+3. `tests/test_chatbot.py` — 그래프 단위 테스트. HTTP 흐름은 `fake_registry` fixture 패턴 참고 (`tests/conftest.py`)
+4. 그래프에 `checkpointer`를 직접 넣지 않는다. lifespan이 모든 에이전트에 공용 checkpointer/store를 주입한다.
+
+```python
+# app/agents/chatbot.py (예시)
+from langchain_core.runnables import RunnableConfig
+from langgraph.graph import START, MessagesState, StateGraph
+
+from app.core.llm import get_model
+
+
+async def call_model(state: MessagesState, config: RunnableConfig) -> dict:
+    model = get_model(config["configurable"]["model"])
+    return {"messages": [await model.ainvoke(state["messages"])]}
+
+
+builder = StateGraph(MessagesState)
+builder.add_node("model", call_model)
+builder.add_edge(START, "model")
+chatbot = builder.compile()
+```
+
+### LLM — `app/core/llm.py`
+- `get_model(model_name)`만 사용한다 (`@cache`로 모델 인스턴스 재사용). `ChatOpenAI(...)`를 직접 만들지 않는다.
+- API 키는 `Settings`에서 명시적으로 넘긴다. pydantic-settings는 `.env`를 `os.environ`에 넣지 않으므로
+  LangChain의 환경변수 자동 탐색에 기대지 않는다.
+- 허용 모델은 `settings.available_models` (키가 설정된 프로바이더만). 허용 안 된 모델 요청 → 400.
+- 프로바이더 추가: `llm_models.py`에 enum 추가 → `AllModelEnum`에 union → `config.py`에 키·`available_models` 분기 →
+  `llm.py`에 생성 분기 → `.env.example`.
+
+### 대화 메모리 — `app/agents/memory.py`
+- **checkpointer**: `thread_id` 단위 단기 메모리 (대화 히스토리, interrupt 재개). **store**: thread를 넘나드는 장기 메모리.
+- `AGENT_MEMORY_BACKEND=memory`(기본): `InMemorySaver` / `InMemoryStore` — 서버 재시작 시 사라진다.
+- `AGENT_MEMORY_BACKEND=postgres`: **미구현** (`NotImplementedError`). 연동 시:
+  ```shell
+  uv add langgraph-checkpoint-postgres "psycopg[binary,pool]"
+  ```
+  `open_checkpointer` / `open_store`의 postgres 분기에서 `psycopg_pool.AsyncConnectionPool`
+  (`kwargs={"autocommit": True, "row_factory": dict_row}`)로 `AsyncPostgresSaver` / `AsyncPostgresStore`를 만들고
+  `await .setup()` 후 yield. 접속 정보는 `POSTGRES_*` 설정을 재사용한다.
 
 ## Async Routes
 
@@ -310,8 +390,9 @@ def decode_token(token: str) -> dict:
 
 현재 DB 연동 없음. 도입 시 아래 위치/패턴을 따른다.
 
-- 드라이버: `asyncpg` (`uv add "sqlalchemy[asyncio]" asyncpg`)
-- 접속 URL: `settings.database_url` (`POSTGRES_*` 환경변수로 조립, `postgresql+asyncpg://...`). 값이 없으면 `None`.
+- 드라이버: **psycopg v3** (`uv add "sqlalchemy[asyncio]" "psycopg[binary,pool]"`).
+  LangGraph Postgres checkpointer가 psycopg 전용이라 SQLAlchemy도 같은 드라이버로 통일한다. `asyncpg` 추가 금지.
+- 접속 URL: `settings.database_url` (`POSTGRES_*` 환경변수로 조립, `postgresql+psycopg://...`). 값이 없으면 `None`.
 - engine은 `app/db/session.py`에서 만들고, `app/main.py`의 `lifespan` 종료 시 `await engine.dispose()`로 정리한다.
 - DB 세션은 `app/api/deps.py`의 `DbSessionDep`로 주입하고, **repositories에서만** 사용한다.
 
@@ -490,7 +571,7 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | Anti-pattern | 문제 | 해결 |
 |---|---|---|
 | `async def` 안에서 `requests.get(...)` | 이벤트 루프 블로킹 (`requests`는 sync) | `httpx.AsyncClient` 또는 `await run_in_threadpool(requests.get, ...)` |
-| `async def` 안에서 `time.sleep` / `open()` / sync DB 드라이버 | 이벤트 루프 블로킹 | `asyncio.sleep`, `aiofiles`, async 드라이버(`asyncpg`) |
+| `async def` 안에서 `time.sleep` / `open()` / sync DB 드라이버 | 이벤트 루프 블로킹 | `asyncio.sleep`, `aiofiles`, async 드라이버(psycopg async) |
 | 라우터에서 repository·DB 세션·ORM 모델 직접 사용 | 레이어 건너뛰기, 비즈니스 로직이 api에 흩어짐 | `api → services → repositories` 순서로만 호출 |
 | services에서 `HTTPException` / `Request` 사용 | 비즈니스 레이어가 HTTP에 묶임 | 도메인 예외를 raise하고 api 레이어(또는 exception handler)에서 HTTP로 변환 |
 | `from jose import jwt` | `python-jose` 유지보수 중단 | `import jwt` (PyJWT) |
@@ -507,6 +588,10 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | `os.getenv(...)`로 설정 직접 읽기, 모듈마다 `Settings()` 생성 | 설정 출처가 흩어짐 | `get_settings()` / `SettingsDep` |
 | `pip install`, `requirements.txt` 생성 | uv 환경과 어긋남, lock 불일치 | `uv add` + `uv.lock` 커밋 |
 | `.env` 커밋, `.env.example` 미동기화 | 비밀값 유출 / 다른 개발자 실행 실패 | `.env`는 gitignore, 키 추가 시 `.env.example` 갱신 |
+| `ChatOpenAI(...)` 등 chat model을 에이전트/서비스에서 직접 생성 | 키 주입·허용 모델 검증·캐시 우회 | `app.core.llm.get_model()` |
+| api 레이어에서 `app.agents` import, 그래프 직접 호출 | 레이어 건너뛰기 | `AgentServiceDep`로 services를 통해 호출 |
+| 에이전트 그래프를 `compile(checkpointer=...)`로 개별 메모리와 묶기 | lifespan의 공용 checkpointer/store(추후 Postgres)와 분리됨 | `compile()`만 하고 메모리는 lifespan 주입에 맡김 (테스트 제외) |
+| `asyncpg` 추가 | LangGraph Postgres checkpointer(psycopg)와 드라이버 이원화 | `psycopg[binary,pool]` |
 | 통합 테스트에서 DB mock | mock과 실제 동작이 어긋나 운영에서 터짐 | 실제 DB(testcontainers, 임시 스키마) + 인증/외부 서비스만 `dependency_overrides` |
 
 ## Quick reference
@@ -528,7 +613,10 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | 짧은 fire-and-forget 작업              | `BackgroundTasks`                                   |
 | 신뢰성/스케줄/무거운 작업               | Celery / Arq / RQ                                   |
 | JWT decode                           | `PyJWT` (`import jwt`)                              |
-| Async DB                             | SQLAlchemy 2.0 async (`AsyncSession`) + `asyncpg`   |
+| Async DB                             | SQLAlchemy 2.0 async (`AsyncSession`) + psycopg v3  |
+| 새 에이전트 추가                        | `app/agents/{name}.py` → `agent_registry.register(...)` |
+| 에이전트에서 LLM 사용                   | `get_model(config["configurable"]["model"])`        |
+| 에이전트 대화 메모리                     | lifespan이 주입하는 checkpointer/store (`AGENT_MEMORY_BACKEND`) |
 | HTTP 테스트 클라이언트                  | `httpx.AsyncClient` + `ASGITransport` + `@pytest.mark.anyio` |
 | 테스트에서 의존성 교체                  | `app.dependency_overrides[dep] = fake`              |
 | 의존성 추가                            | `uv add` / `uv add --dev`                           |

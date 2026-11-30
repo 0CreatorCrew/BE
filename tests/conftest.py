@@ -1,8 +1,13 @@
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from langchain_core.messages import AIMessage
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.graph import START, MessagesState, StateGraph
 
+from app.agents import Agent, AgentRegistry
+from app.api.deps import get_agent_registry
 from app.main import app
 
 
@@ -17,3 +22,27 @@ async def client() -> AsyncIterator[AsyncClient]:
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         yield ac
+
+
+def _build_echo_graph():
+    """LLM 없이 마지막 사용자 메시지와 지금까지의 메시지 수를 돌려주는 테스트용 에이전트."""
+
+    def echo(state: MessagesState) -> dict:
+        last = state["messages"][-1]
+        return {"messages": [AIMessage(content=f"echo: {last.content} ({len(state['messages'])})")]}
+
+    builder = StateGraph(MessagesState)
+    builder.add_node("echo", echo)
+    builder.add_edge(START, "echo")
+    return builder.compile(checkpointer=InMemorySaver())
+
+
+@pytest.fixture
+def fake_registry() -> Iterator[AgentRegistry]:
+    registry = AgentRegistry()
+    registry.register(
+        "echo", Agent(description="Echo agent for tests", graph_like=_build_echo_graph())
+    )
+    app.dependency_overrides[get_agent_registry] = lambda: registry
+    yield registry
+    app.dependency_overrides.pop(get_agent_registry, None)
