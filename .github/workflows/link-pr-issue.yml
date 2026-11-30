@@ -42,5 +42,5 @@ jobs:
           else
             NEW_BODY=$(printf 'Closes #%s\n\n%s' "$ISSUE" "${PR_BODY:-}")
           fi
-          gh pr edit "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body "$NEW_BODY"
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" -f body="$NEW_BODY" >/dev/null
           echo "PR #$PR_NUMBER → Closes #$ISSUE ($KEY)"
