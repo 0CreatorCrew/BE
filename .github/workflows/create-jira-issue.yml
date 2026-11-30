@@ -1,0 +1,188 @@
+name: Create Jira issue
+
+# GitHub 이슈가 열리면 Jira 티켓을 만들고,
+# 티켓 번호로 브랜치를 생성한 뒤 GitHub 이슈 제목/코멘트에 티켓을 연결한다.
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  contents: write # 브랜치 push
+  issues: write   # 이슈 제목 수정, 코멘트 작성
+
+jobs:
+  create-jira-issue:
+    name: Create Jira issue
+    runs-on: ubuntu-latest
+    env:
+      JIRA_BASE_URL: ${{ vars.JIRA_BASE_URL || 'https://iamclwm.atlassian.net' }}
+      JIRA_PROJECT_KEY: ${{ vars.JIRA_PROJECT_KEY || 'SCRUM' }}
+      JIRA_ISSUE_TYPE: ${{ vars.JIRA_ISSUE_TYPE }} # 비우면 Task/작업 유형을 자동 선택
+      JIRA_USER_EMAIL: ${{ secrets.JIRA_USER_EMAIL }}
+      JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+      ISSUE_TITLE: ${{ github.event.issue.title }}
+      ISSUE_URL: ${{ github.event.issue.html_url }}
+      ISSUE_NUMBER: ${{ github.event.issue.number }}
+      REPO_NAME: ${{ github.event.repository.name }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Check Jira secrets
+        run: |
+          if [ -z "$JIRA_USER_EMAIL" ] || [ -z "$JIRA_API_TOKEN" ]; then
+            echo "::error::JIRA_USER_EMAIL / JIRA_API_TOKEN secret이 설정되지 않았습니다. Settings > Secrets and variables > Actions 에서 추가하세요."
+            exit 1
+          fi
+
+      - name: Checkout default branch
+        uses: actions/checkout@v4
+
+      - name: Issue Parser
+        id: issue-parser
+        continue-on-error: true # 폼을 쓰지 않은 이슈도 Jira 티켓은 만든다
+        uses: stefanbuck/github-issue-parser@v3
+        with:
+          template-path: .github/ISSUE_TEMPLATE/issue-form.yml
+
+      - name: Convert markdown to Jira syntax
+        id: md2jira
+        continue-on-error: true
+        uses: peter-evans/jira2md@v1
+        with:
+          input-text: |
+            ### GitHub Issue Link
+            - ${{ github.event.issue.html_url }}
+
+            ${{ github.event.issue.body }}
+          mode: md2jira
+
+      - name: Create Jira issue
+        id: create
+        env:
+          PARENT_KEY: ${{ steps.issue-parser.outputs.issueparser_parentKey }}
+          JIRA_DESCRIPTION: ${{ steps.md2jira.outputs.output-text }}
+          RAW_BODY: ${{ github.event.issue.body }}
+        run: |
+          set -euo pipefail
+          API="${JIRA_BASE_URL%/}/rest/api/2"
+
+          jira() { # usage: jira METHOD PATH [JSON]
+            local out code
+            out=$(mktemp)
+            if [ $# -ge 3 ]; then
+              code=$(curl -sS -o "$out" -w '%{http_code}' -X "$1" -u "$JIRA_USER_EMAIL:$JIRA_API_TOKEN" \
+                -H 'Accept: application/json' -H 'Content-Type: application/json' --data "$3" "$API$2")
+            else
+              code=$(curl -sS -o "$out" -w '%{http_code}' -X "$1" -u "$JIRA_USER_EMAIL:$JIRA_API_TOKEN" \
+                -H 'Accept: application/json' "$API$2")
+            fi
+            cat "$out"; rm -f "$out"
+            [ "$code" -ge 200 ] && [ "$code" -lt 300 ]
+          }
+
+          # 1) 인증 확인
+          if ! ME=$(jira GET /myself); then
+            echo "::error::Jira 인증 실패. JIRA_USER_EMAIL / JIRA_API_TOKEN 값을 확인하세요."
+            echo "$ME"; exit 1
+          fi
+          echo "Jira 로그인: $(echo "$ME" | jq -r '.emailAddress // .displayName')"
+
+          # 2) 이슈 유형 결정
+          if [ -n "${JIRA_ISSUE_TYPE:-}" ]; then
+            TYPE_JSON=$(jq -cn --arg n "$JIRA_ISSUE_TYPE" '{name: $n}')
+          else
+            if ! TYPES=$(jira GET "/issue/createmeta/$JIRA_PROJECT_KEY/issuetypes"); then
+              echo "::error::프로젝트 '$JIRA_PROJECT_KEY' 의 이슈 유형을 가져오지 못했습니다. 프로젝트 키와 계정 권한을 확인하세요."
+              echo "$TYPES"; exit 1
+            fi
+            TYPE_ID=$(echo "$TYPES" | jq -r '
+              [(.issueTypes // .values // [])[] | select(.subtask != true)] as $t
+              | ( ($t | map(select(.name == "Task" or .name == "작업")) | first)
+                  // ($t | map(select((.hierarchyLevel // 0) == 0)) | first)
+                  // ($t | first) )
+              | .id // empty')
+            if [ -z "$TYPE_ID" ]; then
+              echo "::error::사용 가능한 이슈 유형이 없습니다."; echo "$TYPES"; exit 1
+            fi
+            TYPE_JSON=$(jq -cn --arg id "$TYPE_ID" '{id: $id}')
+          fi
+          echo "Issue type: $TYPE_JSON"
+
+          # 3) 설명 (jira2md 실패 시 원문 사용)
+          DESC="${JIRA_DESCRIPTION:-}"
+          if [ -z "$DESC" ]; then
+            DESC=$(printf 'h3. GitHub Issue Link\n- %s\n\n%s' "$ISSUE_URL" "${RAW_BODY:-}")
+          fi
+
+          # 4) 상위 작업 키 검증 (형식이 맞을 때만 parent 지정)
+          PARENT="$(echo "${PARENT_KEY:-}" | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')"
+          if [ -n "$PARENT" ] && ! [[ "$PARENT" =~ ^[A-Z][A-Z0-9_]+-[0-9]+$ ]]; then
+            echo "::warning::상위 작업 키 '$PARENT_KEY' 형식이 올바르지 않아 무시합니다."
+            PARENT=""
+          fi
+
+          build_payload() { # $1 = include labels (true/false)
+            jq -cn \
+              --arg project "$JIRA_PROJECT_KEY" --argjson type "$TYPE_JSON" \
+              --arg summary "$ISSUE_TITLE" --arg desc "$DESC" \
+              --arg parent "$PARENT" --arg label "$REPO_NAME" --argjson withLabel "$1" '
+              { fields: (
+                  { project: { key: $project }, issuetype: $type, summary: $summary, description: $desc }
+                  + (if $withLabel then { labels: [$label] } else {} end)
+                  + (if $parent != "" then { parent: { key: $parent } } else {} end)
+              ) }'
+          }
+
+          # 5) 이슈 생성 (labels 필드를 못 쓰는 프로젝트면 labels 없이 재시도)
+          if ! RESP=$(jira POST /issue "$(build_payload true)"); then
+            if echo "$RESP" | grep -q '"labels"'; then
+              echo "::warning::labels 필드를 설정할 수 없어 labels 없이 다시 생성합니다."
+              RESP=$(jira POST /issue "$(build_payload false)") || { echo "::error::Jira 이슈 생성 실패"; echo "$RESP"; exit 1; }
+            else
+              echo "::error::Jira 이슈 생성 실패"; echo "$RESP"; exit 1
+            fi
+          fi
+
+          KEY=$(echo "$RESP" | jq -r '.key')
+          echo "Jira issue ${PARENT:+$PARENT/}$KEY was created"
+          echo "issue=$KEY" >> "$GITHUB_OUTPUT"
+
+      - name: Create branch with ticket number
+        if: ${{ steps.issue-parser.outputs.issueparser_branch != '' }}
+        env:
+          KEY: ${{ steps.create.outputs.issue }}
+          BRANCH_INPUT: ${{ steps.issue-parser.outputs.issueparser_branch }}
+          BASE_BRANCH: ${{ vars.BASE_BRANCH }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          # 기준 브랜치: vars.BASE_BRANCH > develop(있으면) > 기본 브랜치
+          BASE="${BASE_BRANCH:-}"
+          if [ -z "$BASE" ]; then
+            if git ls-remote --exit-code --heads origin develop >/dev/null 2>&1; then BASE=develop; else BASE="$DEFAULT_BRANCH"; fi
+          fi
+
+          SLUG=$(printf '%s' "$BRANCH_INPUT" | sed -E 's/[[:space:]]+/-/g; s#[^A-Za-z0-9._/-]##g; s/-+/-/g; s#/-+#/#g; s#-+/#/#g; s/^[-./]+//; s/[-./]+$//')
+          if [ -z "$SLUG" ]; then
+            echo "::warning::브랜치명 '$BRANCH_INPUT' 에 사용할 수 있는 영문자가 없어 브랜치를 만들지 않습니다."
+            exit 0
+          fi
+          # 'feat/sample-EDA' 처럼 접두어가 있으면 feat/SCRUM-22-sample-EDA 형태로 만든다
+          if [[ "$SLUG" == */* ]]; then BRANCH="${SLUG%/*}/${KEY}-${SLUG##*/}"; else BRANCH="${KEY}-${SLUG}"; fi
+
+          if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
+            echo "브랜치 $BRANCH 가 이미 있습니다."; exit 0
+          fi
+          git fetch --depth=1 origin "$BASE"
+          git push origin "FETCH_HEAD:refs/heads/$BRANCH"
+          echo "Created branch $BRANCH from $BASE"
+          echo "BRANCH=$BRANCH" >> "$GITHUB_ENV"
+
+      - name: Update issue title and comment
+        env:
+          KEY: ${{ steps.create.outputs.issue }}
+        run: |
+          set -euo pipefail
+          gh issue edit "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --title "[$KEY] $ISSUE_TITLE"
+          BODY="Jira Issue Created: [$KEY](${JIRA_BASE_URL%/}/browse/$KEY)"
+          if [ -n "${BRANCH:-}" ]; then BODY="$BODY"$'\n'"Branch: \`$BRANCH\`"; fi
+          gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --body "$BODY"
