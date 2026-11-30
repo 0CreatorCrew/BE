@@ -10,6 +10,18 @@ body:
       description: '상위 에픽/작업의 Jira 티켓 번호 (없으면 비워두세요)'
       placeholder: 'SCRUM-00'
 
+  - type: dropdown
+    id: sprint
+    attributes:
+      label: '🏃 스프린트'
+      description: '선택한 Jira 스프린트에 티켓이 등록됩니다'
+      options:
+        - '백로그'
+        - 'S4'
+        - 'S5'
+        - 'S6'
+      default: 0
+
   - type: input
     id: branch
     attributes:

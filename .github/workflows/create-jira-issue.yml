@@ -146,6 +146,39 @@ jobs:
           echo "Jira issue ${PARENT:+$PARENT/}$KEY was created"
           echo "issue=$KEY" >> "$GITHUB_OUTPUT"
 
+      - name: Add to Jira sprint
+        if: ${{ steps.issue-parser.outputs.issueparser_sprint != '' }}
+        env:
+          KEY: ${{ steps.create.outputs.issue }}
+          SPRINT: ${{ steps.issue-parser.outputs.issueparser_sprint }}
+          JIRA_BOARD_ID: ${{ vars.JIRA_BOARD_ID || '1' }}
+        run: |
+          set -euo pipefail
+          case "$SPRINT" in ''|'백로그'|'_No response_'|'None') echo "백로그에 둡니다."; exit 0;; esac
+          AGILE="${JIRA_BASE_URL%/}/rest/agile/1.0"
+          AUTH="$JIRA_USER_EMAIL:$JIRA_API_TOKEN"
+
+          # 보드의 진행 중/예정 스프린트에서 이름으로 찾기 (정확히 일치 → 포함 순)
+          SPRINTS='[]'; START=0
+          while :; do
+            PAGE=$(curl -fsS -u "$AUTH" -H 'Accept: application/json' \
+              "$AGILE/board/$JIRA_BOARD_ID/sprint?state=active,future&startAt=$START&maxResults=50")
+            SPRINTS=$(jq -c --argjson p "$PAGE" '. + $p.values' <<<"$SPRINTS")
+            [ "$(jq -r '.isLast' <<<"$PAGE")" = "true" ] && break
+            START=$((START + 50))
+          done
+          SID=$(jq -r --arg s "$SPRINT" '
+            (map(select((.name | ascii_downcase) == ($s | ascii_downcase))) | first)
+            // (map(select(.name | ascii_downcase | contains($s | ascii_downcase))) | first)
+            | .id // empty' <<<"$SPRINTS")
+          if [ -z "$SID" ]; then
+            echo "::warning::보드 $JIRA_BOARD_ID 에서 '$SPRINT' 스프린트를 찾지 못해 백로그에 둡니다. 현재 스프린트: $(jq -r 'map(.name) | join(", ")' <<<"$SPRINTS")"
+            exit 0
+          fi
+          curl -fsS -X POST -u "$AUTH" -H 'Content-Type: application/json' \
+            --data "$(jq -cn --arg k "$KEY" '{issues: [$k]}')" "$AGILE/sprint/$SID/issue"
+          echo "$KEY → $SPRINT (sprint id $SID)"
+
       - name: Create branch with ticket number
         if: ${{ steps.issue-parser.outputs.issueparser_branch != '' }}
         env:
