@@ -145,6 +145,7 @@ jobs:
           KEY=$(echo "$RESP" | jq -r '.key')
           echo "Jira issue ${PARENT:+$PARENT/}$KEY was created"
           echo "issue=$KEY" >> "$GITHUB_OUTPUT"
+          echo "parent=$PARENT" >> "$GITHUB_OUTPUT"
 
       - name: Add to Jira sprint
         if: ${{ steps.issue-parser.outputs.issueparser_sprint != '' }}
@@ -201,6 +202,8 @@ jobs:
           fi
           # 'feat/sample-EDA' 처럼 접두어가 있으면 feat/SCRUM-22-sample-EDA 형태로 만든다
           if [[ "$SLUG" == */* ]]; then BRANCH="${SLUG%/*}/${KEY}-${SLUG##*/}"; else BRANCH="${KEY}-${SLUG}"; fi
+          echo "BRANCH=$BRANCH" >> "$GITHUB_ENV"
+          echo "BASE=$BASE" >> "$GITHUB_ENV"
 
           if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
             echo "브랜치 $BRANCH 가 이미 있습니다."; exit 0
@@ -208,8 +211,32 @@ jobs:
           git fetch --depth=1 origin "$BASE"
           git push origin "FETCH_HEAD:refs/heads/$BRANCH"
           echo "Created branch $BRANCH from $BASE"
-          echo "BRANCH=$BRANCH" >> "$GITHUB_ENV"
-          echo "BASE=$BASE" >> "$GITHUB_ENV"
+
+      - name: Link parent ticket and branch in issue body
+        if: ${{ steps.create.outputs.parent != '' || env.BRANCH != '' }}
+        env:
+          PARENT: ${{ steps.create.outputs.parent }}
+          BRANCH_INPUT: ${{ steps.issue-parser.outputs.issueparser_branch }}
+        run: |
+          set -euo pipefail
+          # 본문의 상위 작업 "SCRUM-42" → [SCRUM-42](Jira 링크)
+          # 본문의 브랜치명 "feat/login" → [`feat/SCRUM-12-login`](실제 생성된 브랜치 링크)
+          BODY=$(gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER" --jq '.body // ""')
+          NEW_BODY=$(jq -rn --arg b "$BODY" \
+            --arg k "${PARENT:-}" --arg ku "${JIRA_BASE_URL%/}/browse/${PARENT:-}" \
+            --arg bi "${BRANCH_INPUT:-}" --arg br "${BRANCH:-}" --arg bu "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/${BRANCH:-}" '
+            def trim: gsub("^[ \t\r]+|[ \t\r]+$"; "");
+            ($bi | trim) as $bin
+            | $b | split("\n")
+            | map((. | trim) as $t
+                | if $k != "" and ($t | ascii_upcase) == $k then "[" + $k + "](" + $ku + ")"
+                  elif $br != "" and $bin != "" and $t == $bin then "[`" + $br + "`](" + $bu + ")"
+                  else . end)
+            | join("\n")')
+          if [ "$NEW_BODY" != "$BODY" ]; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER" -f body="$NEW_BODY" >/dev/null
+            echo "이슈 본문 링크 업데이트"
+          fi
 
       - name: Comment Jira issue link
         env:
