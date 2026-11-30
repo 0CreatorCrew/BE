@@ -1,14 +1,14 @@
 name: Create Jira issue
 
 # GitHub 이슈가 열리면 Jira 티켓을 만들고,
-# 티켓 번호로 브랜치를 생성한 뒤 GitHub 이슈 제목/코멘트에 티켓을 연결한다.
+# 티켓 번호로 브랜치를 생성한 뒤 GitHub 이슈 코멘트에 티켓을 연결한다. (제목은 GitHub·Jira 동일)
 on:
   issues:
     types: [opened]
 
 permissions:
   contents: write # 브랜치 push
-  issues: write   # 이슈 제목 수정, 코멘트 작성
+  issues: write   # 코멘트 작성
 
 jobs:
   create-jira-issue:
@@ -177,12 +177,13 @@ jobs:
           echo "Created branch $BRANCH from $BASE"
           echo "BRANCH=$BRANCH" >> "$GITHUB_ENV"
 
-      - name: Update issue title and comment
+      - name: Comment Jira issue link
         env:
           KEY: ${{ steps.create.outputs.issue }}
         run: |
           set -euo pipefail
-          gh issue edit "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --title "[$KEY] $ISSUE_TITLE"
+          # 이슈 제목은 Jira 티켓 제목과 같게 유지하므로 수정하지 않는다.
+          # 아래 코멘트의 티켓 번호를 Sync Jira issue 워크플로가 사용한다.
           BODY="Jira Issue Created: [$KEY](${JIRA_BASE_URL%/}/browse/$KEY)"
           if [ -n "${BRANCH:-}" ]; then BODY="$BODY"$'\n'"Branch: \`$BRANCH\`"; fi
           gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --body "$BODY"
