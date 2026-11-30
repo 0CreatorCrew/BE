@@ -41,7 +41,7 @@ jobs:
         continue-on-error: true # 폼을 쓰지 않은 이슈도 Jira 티켓은 만든다
         uses: stefanbuck/github-issue-parser@v3
         with:
-          template-path: .github/ISSUE_TEMPLATE/issue-form.yml
+          template-path: .github/ISSUE_TEMPLATE/feature.yml
 
       - name: Convert markdown to Jira syntax
         id: md2jira
