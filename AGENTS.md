@@ -1,0 +1,535 @@
+# AGENTS.md — CreatorCrew BE
+
+이 레포에서 작업하는 AI 코딩 에이전트를 위한 규칙 문서.
+[zhanymkanov/fastapi-best-practices](https://github.com/zhanymkanov/fastapi-best-practices/blob/master/AGENTS.md)를
+이 프로젝트의 Python 버전·폴더 구조(Layered Architecture)에 맞게 수정했다.
+사람용 실행 가이드는 [README.md](./README.md) 참고.
+
+## 프로젝트 개요 & 명령어
+
+- FastAPI 기반 API 서버, **Layered Architecture** (`app/` 아래 레이어별 패키지)
+- Python **3.12** 고정, 환경/의존성 관리는 **uv만** 사용
+- DB: PostgreSQL(AWS RDS) **도입 예정** — 현재는 DB 연동 없음
+
+```shell
+uv sync                                  # 의존성 설치 (.venv 생성)
+uv run uvicorn app.main:app --reload     # 개발 서버 (http://localhost:8000)
+uv run pytest                            # 테스트
+uv run ruff check --fix .                # 린트
+uv run ruff format .                     # 포맷
+uv add <pkg> / uv add --dev <pkg>        # 의존성 추가
+```
+
+### 규칙
+- `pip install`, `requirements.txt`, `python -m venv` 사용 금지. 의존성은 반드시 `uv add`로 추가하고
+  `pyproject.toml`과 `uv.lock`을 **함께** 커밋한다.
+- `.env`는 커밋 금지. 새 환경변수를 추가하면 `app/core/config.py`의 `Settings`와 `.env.example`을 **같이** 수정한다.
+- 비밀값(비밀번호, 키, 토큰)을 코드에 하드코딩하지 않는다.
+
+## Compatibility Matrix
+
+`uv.lock` 기준 현재 버전. 예제 코드는 이 버전을 전제로 한다.
+
+| Dependency        | Version            | Notes                                                       |
+|-------------------|--------------------|-------------------------------------------------------------|
+| Python            | 3.12 (`>=3.12,<3.13`) | `.python-version`으로 고정. `StrEnum`, `X \| Y`, `type` 별칭 사용 가능 |
+| FastAPI           | 0.165              | `Annotated[T, Depends(...)]`가 표준 형태                     |
+| Pydantic          | 2.14               | v1 API(`json_encoders`, `.dict()`, `class Config`) 사용 금지 |
+| pydantic-settings | 2.16               | `BaseSettings`는 이 패키지에서 import                        |
+| Starlette         | 1.10               | FastAPI 의존성                                              |
+| uvicorn           | 0.55 (`[standard]`)| ASGI 서버                                                   |
+| httpx             | 0.29 (dev)         | 테스트에서 `ASGITransport`로 in-process 호출                 |
+| pytest            | 9.2 (dev)          | async 테스트는 `@pytest.mark.anyio` (pytest-asyncio 미사용)  |
+| ruff              | 0.17 (dev)         | black/isort/flake8 대체                                     |
+| SQLAlchemy        | 2.0 — **도입 예정** | async API(`AsyncSession`, `async_sessionmaker`) + `asyncpg` |
+| Alembic           | **도입 예정**       | async 템플릿                                                |
+| PyJWT             | **도입 예정**       | `python-jose` 사용 금지(유지보수 중단)                       |
+
+## Project Structure
+
+**레이어별로 패키지를 나눈다** (도메인별 `src/{domain}/` 구조가 아님).
+
+```
+app/
+├── main.py              # create_app() 팩토리, lifespan, 라우터 등록, CORS
+├── core/
+│   ├── config.py        # Settings(BaseSettings) + get_settings()
+│   └── exceptions.py    # 공용 예외 (필요 시 생성)
+├── api/                 # [Presentation] HTTP 라우터
+│   ├── deps.py          # Annotated Depends 모음 (SettingsDep, ServiceDep, DB 세션 등)
+│   ├── health.py        # GET /health (버전 prefix 없음)
+│   └── v1/
+│       ├── router.py    # api_router — 도메인 라우터를 여기서 include (prefix /api/v1)
+│       └── {domain}.py  # 도메인 라우터
+├── services/            # [Business] 도메인 로직
+│   └── {domain}_service.py
+├── repositories/        # [Data Access] DB 쿼리 (도입 예정)
+│   └── {domain}_repository.py
+├── models/              # SQLAlchemy ORM 모델 (도입 예정)
+│   └── {domain}.py
+├── schemas/             # Pydantic 요청/응답 DTO
+│   ├── base.py          # 공용 CustomModel (필요 시 생성)
+│   └── {domain}.py
+└── db/                  # engine / session / Base (도입 예정)
+tests/
+├── conftest.py          # anyio_backend, client fixture
+└── test_{domain}.py
+```
+
+### 레이어 의존 규칙
+
+```
+api  ──▶  services  ──▶  repositories  ──▶  db / models
+ └──────────┴── schemas (api·services 공용 DTO)
+```
+
+- `api`는 `services`만 호출한다. 라우터에서 repository·DB 세션·ORM 모델을 직접 다루지 않는다.
+- `services`는 `repositories`를 통해서만 데이터에 접근한다. `fastapi`(`Request`, `HTTPException` 등)를 import하지 않는다.
+- `repositories`만 `AsyncSession`을 사용한다. 비즈니스 판단을 넣지 않는다.
+- 역방향 import 금지 (예: services → api, repositories → services).
+- 라우터는 Pydantic 스키마를 반환한다. ORM 객체를 그대로 응답으로 노출하지 않는다.
+
+### 새 도메인 추가 체크리스트 (예: `post`)
+1. `app/schemas/post.py` — `PostCreate`, `PostResponse` …
+2. `app/models/post.py` — ORM 모델 (DB 도입 후)
+3. `app/repositories/post_repository.py` — 쿼리
+4. `app/services/post_service.py` — 비즈니스 로직
+5. `app/api/deps.py` — `PostServiceDep` 등 의존성
+6. `app/api/v1/post.py` — `router = APIRouter(prefix="/posts", tags=["posts"])`
+7. `app/api/v1/router.py` — `api_router.include_router(post.router)`
+8. `tests/test_post.py`
+
+### Import 규칙
+절대 경로(`app.`)만 사용. 다른 모듈의 것을 가져올 때는 모듈 이름을 드러낸다. `import *` 금지.
+
+```python
+from app.services import post_service
+from app.schemas.post import PostCreate, PostResponse
+from app.core.config import get_settings
+```
+
+## Async Routes
+
+### Decision rule
+
+| 라우트가 하는 일                        | 사용         |
+|----------------------------------------|-------------|
+| `await` 가능한 non-blocking I/O        | `async def` |
+| Blocking I/O (async 클라이언트 없음)     | `def` (sync, threadpool에서 실행) |
+| 둘 다 섞임                              | `async def` + blocking 부분은 `run_in_threadpool` |
+| CPU-bound 작업 (>50 ms)                 | 워커 프로세스로 분리 (Celery / RQ / Arq) |
+
+I/O가 전혀 없는 가벼운 라우트(예: `/health`)는 `async def`로 작성한다.
+
+### Do / Don't
+
+```python
+# DON'T — async 라우트 안의 blocking 호출은 이벤트 루프 전체를 멈춘다
+@router.get("/bad")
+async def bad():
+    time.sleep(10)  # 이 워커의 모든 요청이 멈춤
+    return {"ok": True}
+
+
+# DO — sync 라우트는 FastAPI가 threadpool에서 실행
+@router.get("/sync-ok")
+def sync_ok():
+    time.sleep(10)  # threadpool 워커 하나만 점유
+    return {"ok": True}
+
+
+# DO — awaitable sleep을 쓰는 async 라우트
+@router.get("/async-ok")
+async def async_ok():
+    await asyncio.sleep(10)  # 제어권을 넘겨 다른 요청 처리 가능
+    return {"ok": True}
+
+
+# DO — async 라우트에서 sync 라이브러리를 호출해야 할 때
+from fastapi.concurrency import run_in_threadpool
+
+
+@router.get("/wrap")
+async def wrap():
+    result = await run_in_threadpool(legacy_sync_client.fetch, "id")
+    return result
+```
+
+### Threadpool 주의
+- Starlette 기본 threadpool 크기는 40. 포화되면 모든 sync 라우트가 느려진다.
+- 스레드는 코루틴보다 비싸다. 이유 없이 sync 라우트를 쓰지 않는다.
+
+## Pydantic
+
+### 내장 validator 활용
+```python
+from enum import StrEnum
+from pydantic import AnyUrl, BaseModel, EmailStr, Field
+
+
+class MusicBand(StrEnum):
+    AEROSMITH = "AEROSMITH"
+    QUEEN = "QUEEN"
+    ACDC = "AC/DC"
+
+
+class UserCreate(BaseModel):
+    first_name: str = Field(min_length=1, max_length=128)
+    username: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
+    email: EmailStr  # email-validator 패키지 필요 (uv add "pydantic[email]")
+    age: int = Field(ge=18)  # 필수, 18 이상
+    favorite_band: MusicBand | None = None
+    website: AnyUrl | None = None
+```
+
+> **Don't** `Field(ge=18, default=None)`. 제약과 기본값이 모순된다.
+> 필수(`Field(ge=18)`)인지 선택(`int | None = Field(default=None, ge=18)`)인지 정한다.
+
+### 공용 base model — `app/schemas/base.py`
+
+`json_encoders`는 Pydantic v2에서 deprecated. 필드별 규칙은 `@field_serializer`,
+커스텀 타입은 `Annotated[T, PlainSerializer(...)]`를 쓴다.
+
+```python
+# app/schemas/base.py
+from datetime import datetime
+from zoneinfo import ZoneInfo
+from pydantic import BaseModel, ConfigDict, field_serializer
+
+
+class CustomModel(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    @field_serializer("*", when_used="json", check_fields=False)
+    def _serialize_datetimes(self, value):
+        if isinstance(value, datetime):
+            if value.tzinfo is None:
+                value = value.replace(tzinfo=ZoneInfo("UTC"))
+            return value.strftime("%Y-%m-%dT%H:%M:%S%z")
+        return value
+```
+
+## Settings — `app/core/config.py`
+
+설정은 `app/core/config.py`의 **`Settings` 클래스 하나**로 관리한다. 값은 환경변수 / `.env`에서 로드된다.
+
+```python
+# app/core/config.py (요약)
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    APP_ENV: Literal["local", "dev", "prod"] = "local"
+    POSTGRES_PASSWORD: SecretStr | None = None  # 비밀값은 SecretStr
+    ...
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
+```
+
+- 라우터/의존성에서는 `SettingsDep`(`app/api/deps.py`)로 주입받는다. 모듈 import 시점에 `Settings()`를 새로 만들지 않는다.
+- 비밀값은 `SecretStr`로 선언하고 `.get_secret_value()`로 꺼낸다. 로그에 출력하지 않는다.
+- 새 키를 추가하면 `.env.example`에도 추가한다 (값은 비우거나 예시값).
+- 설정이 커지면 **같은 파일 안에서** `env_prefix`를 가진 하위 `BaseSettings`(예: `AuthSettings`, `env_prefix="AUTH_"`)로 분리하고 `get_settings()`와 같은 방식으로 캐시한다.
+
+## Dependencies — `app/api/deps.py`
+
+### Annotated 사용, default-arg `Depends(...)` 금지
+
+```python
+# DO — app/api/deps.py
+from typing import Annotated
+from fastapi import Depends
+
+SettingsDep = Annotated[Settings, Depends(get_settings)]
+
+
+async def get_health_service(settings: SettingsDep) -> HealthService:
+    return HealthService(settings)
+
+
+HealthServiceDep = Annotated[HealthService, Depends(get_health_service)]
+
+
+# app/api/health.py
+@router.get("/health")
+async def health_check(service: HealthServiceDep) -> HealthResponse:
+    return service.check()
+
+
+# Avoid — default-argument 형태 (legacy)
+async def health_check(service: HealthService = Depends(get_health_service)): ...
+```
+
+### 의존성 안에서 검증까지 (단순 주입 X)
+```python
+async def valid_post_id(post_id: UUID4, service: PostServiceDep) -> PostResponse:
+    post = await service.get_by_id(post_id)
+    if not post:
+        raise PostNotFound()
+    return post
+```
+
+### 의존성 체이닝으로 재사용
+```python
+async def valid_owned_post(
+    post: Annotated[PostResponse, Depends(valid_post_id)],
+    token_data: Annotated[dict, Depends(parse_jwt_data)],
+) -> PostResponse:
+    if post.creator_id != token_data["user_id"]:
+        raise UserNotOwner()
+    return post
+```
+
+### 규칙
+- 의존성은 **요청 단위로 캐시**된다. 한 요청에서 같은 `Depends(x)`가 여러 번 나와도 `x`는 한 번만 실행.
+- `async def` 의존성을 우선한다. sync 의존성은 threadpool에서 실행되어 오버헤드가 생긴다.
+  (`get_settings`처럼 `lru_cache`로 감싼 가벼운 함수는 예외)
+- 같은 의존성을 공유하려면 경로 변수 이름을 통일한다 (`/profiles/{profile_id}`, `/creators/{profile_id}`).
+
+## Authentication — JWT (도입 예정)
+
+**`PyJWT`** 사용. `python-jose` 금지(유지보수 중단).
+
+```python
+import jwt  # PyJWT
+from jwt.exceptions import InvalidTokenError
+
+
+def decode_token(token: str) -> dict:
+    try:
+        return jwt.decode(
+            token, settings.JWT_SECRET.get_secret_value(), algorithms=[settings.JWT_ALG]
+        )
+    except InvalidTokenError as exc:
+        raise InvalidCredentials() from exc
+```
+
+## Database — PostgreSQL(RDS) + SQLAlchemy 2.0 async (도입 예정)
+
+현재 DB 연동 없음. 도입 시 아래 위치/패턴을 따른다.
+
+- 드라이버: `asyncpg` (`uv add "sqlalchemy[asyncio]" asyncpg`)
+- 접속 URL: `settings.database_url` (`POSTGRES_*` 환경변수로 조립, `postgresql+asyncpg://...`). 값이 없으면 `None`.
+- engine은 `app/db/session.py`에서 만들고, `app/main.py`의 `lifespan` 종료 시 `await engine.dispose()`로 정리한다.
+- DB 세션은 `app/api/deps.py`의 `DbSessionDep`로 주입하고, **repositories에서만** 사용한다.
+
+```python
+# app/db/session.py
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+engine = create_async_engine(get_settings().database_url, pool_pre_ping=True)
+SessionFactory = async_sessionmaker(engine, expire_on_commit=False)
+
+
+async def get_db() -> AsyncIterator[AsyncSession]:
+    async with SessionFactory() as session:
+        yield session
+```
+
+```python
+# app/db/base.py
+from sqlalchemy import MetaData
+from sqlalchemy.orm import DeclarativeBase
+
+POSTGRES_INDEXES_NAMING_CONVENTION = {
+    "ix": "%(column_0_label)s_idx",
+    "uq": "%(table_name)s_%(column_0_name)s_key",
+    "ck": "%(table_name)s_%(constraint_name)s_check",
+    "fk": "%(table_name)s_%(column_0_name)s_fkey",
+    "pk": "%(table_name)s_pkey",
+}
+
+
+class Base(DeclarativeBase):
+    metadata = MetaData(naming_convention=POSTGRES_INDEXES_NAMING_CONVENTION)
+```
+
+### 네이밍 규칙
+- `lower_case_snake`
+- 테이블명 단수형: `post`, `user`, `post_like`
+- 관련 테이블은 prefix로 묶기: `payment_account`, `payment_bill`
+- `datetime`은 `_at`, `date`는 `_date` 접미사
+- 같은 FK는 모든 테이블에서 같은 컬럼명 사용 (`profile_id`를 어떤 곳은 `user_id`로 쓰지 않기)
+
+### SQL 우선, Pydantic은 그다음
+- join, 집계, JSON 형태 가공은 SQL에서 한다 — Postgres가 CPython보다 빠르다.
+- Pydantic은 응답 검증용으로만 쓰고, 데이터 변환 도구로 쓰지 않는다.
+
+## Background work — BackgroundTasks vs Celery
+
+| BackgroundTasks를 쓸 때                  | Celery / Arq / RQ를 쓸 때                   |
+|------------------------------------------|--------------------------------------------|
+| 1초 미만 작업                             | 수 초~수 분 걸리는 작업                      |
+| 실패해도 조용히 버려도 됨                  | 재시도, dead-letter, 모니터링 필요           |
+| 프로세스 내 작업 (메일 발송, 로그 기록)     | CPU-heavy 또는 별도 풀 필요                  |
+| 스케줄링 불필요                           | cron, ETA, rate limit 필요                  |
+
+```python
+from fastapi import BackgroundTasks
+
+
+@router.post("/signup")
+async def signup(data: SignupIn, bg: BackgroundTasks, service: UserServiceDep) -> UserResponse:
+    user = await service.create_user(data)
+    bg.add_task(send_welcome_email, user.email)  # fire-and-forget, 같은 프로세스
+    return user
+```
+
+> BackgroundTasks는 **응답 전송 후 같은 워커 프로세스에서** 실행된다. 워커가 죽으면 작업도 사라지고
+> 재시도도 없다. 장애 알림을 받아야 할 작업에는 쓰지 않는다.
+
+## Testing
+
+### 처음부터 async client 사용
+`httpx.AsyncClient` + `ASGITransport` + `@pytest.mark.anyio`.
+anyio pytest 플러그인은 FastAPI 의존성으로 이미 설치되어 있으므로 **pytest-asyncio를 추가하지 않는다.**
+Starlette `TestClient`는 쓰지 않는다.
+
+```python
+# tests/conftest.py
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+@pytest.fixture
+async def client() -> AsyncIterator[AsyncClient]:
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        yield ac
+
+
+# tests/test_health.py
+@pytest.mark.anyio
+async def test_health_check(client: AsyncClient) -> None:
+    response = await client.get("/health")
+    assert response.status_code == 200
+```
+
+> **Don't** `async_asgi_testclient` 사용 — 유지보수 중단.
+
+### 테스트에서 의존성 교체
+내부 구현을 monkeypatch하지 않고 FastAPI의 `dependency_overrides`를 쓴다.
+
+```python
+from app.core.config import Settings, get_settings
+from app.main import app
+
+
+@pytest.fixture
+def _override_settings():
+    app.dependency_overrides[get_settings] = lambda: Settings(APP_ENV="dev")
+    yield
+    app.dependency_overrides.clear()
+```
+
+## Migrations — Alembic (도입 예정)
+
+- 마이그레이션은 정적이고 되돌릴 수 있어야 한다 (`downgrade` 필수).
+- async 템플릿 사용: `uv run alembic init -t async migrations` (레포 루트 `migrations/`)
+- `migrations/env.py`의 `target_metadata`는 `app.db.base.Base.metadata`, URL은 `settings.database_url`.
+- 파일명은 날짜 + 설명:
+  ```ini
+  # alembic.ini
+  file_template = %%(year)d-%%(month).2d-%%(day).2d_%%(slug)s
+  ```
+  → `2026-12-01_add_post_content_idx.py`
+
+## API documentation
+
+### 운영 환경에서 docs 숨기기
+`app/main.py`에 적용되어 있다. `APP_ENV=prod`이면 `/docs`, `/redoc`, `/openapi.json`이 비활성화된다.
+
+```python
+SHOW_DOCS_IN = {"local", "dev"}
+
+app = FastAPI(
+    ...,
+    openapi_url="/openapi.json" if settings.APP_ENV in SHOW_DOCS_IN else None,
+)
+```
+
+### 엔드포인트 문서화
+```python
+from fastapi import APIRouter, status
+
+router = APIRouter(prefix="/items", tags=["items"])
+
+
+@router.post(
+    "",
+    status_code=status.HTTP_201_CREATED,
+    summary="Create an item",
+    description="Creates an item owned by the authenticated user.",
+    responses={
+        status.HTTP_400_BAD_REQUEST: {"model": ErrorResponse, "description": "Validation error"},
+        status.HTTP_409_CONFLICT: {"model": ErrorResponse, "description": "Slug already exists"},
+    },
+)
+async def create_item(payload: ItemCreate, service: ItemServiceDep) -> ItemResponse: ...
+```
+
+## Linting
+
+```shell
+uv run ruff check --fix .
+uv run ruff format .
+```
+
+설정은 `pyproject.toml`의 `[tool.ruff]` (line-length 100, target py312, rules `E,F,I,UP,B`).
+커밋 전 위 두 명령과 `uv run pytest`가 통과해야 한다.
+
+---
+
+## Anti-patterns — AI 에이전트가 자주 하는 실수
+
+diff를 리뷰할 때 아래 항목을 확인한다.
+
+| Anti-pattern | 문제 | 해결 |
+|---|---|---|
+| `async def` 안에서 `requests.get(...)` | 이벤트 루프 블로킹 (`requests`는 sync) | `httpx.AsyncClient` 또는 `await run_in_threadpool(requests.get, ...)` |
+| `async def` 안에서 `time.sleep` / `open()` / sync DB 드라이버 | 이벤트 루프 블로킹 | `asyncio.sleep`, `aiofiles`, async 드라이버(`asyncpg`) |
+| 라우터에서 repository·DB 세션·ORM 모델 직접 사용 | 레이어 건너뛰기, 비즈니스 로직이 api에 흩어짐 | `api → services → repositories` 순서로만 호출 |
+| services에서 `HTTPException` / `Request` 사용 | 비즈니스 레이어가 HTTP에 묶임 | 도메인 예외를 raise하고 api 레이어(또는 exception handler)에서 HTTP로 변환 |
+| `from jose import jwt` | `python-jose` 유지보수 중단 | `import jwt` (PyJWT) |
+| `from async_asgi_testclient import TestClient` / Starlette `TestClient` | 유지보수 중단 / 이 프로젝트 표준 아님 | `httpx.AsyncClient` + `ASGITransport` |
+| `pytest-asyncio` 추가, `@pytest.mark.asyncio` | anyio 플러그인과 중복 | `@pytest.mark.anyio` |
+| `model_config = ConfigDict(json_encoders={...})` | Pydantic v2에서 deprecated | `@field_serializer` 또는 `Annotated[T, PlainSerializer(...)]` |
+| `Field(ge=18, default=None)` | 제약과 기본값 모순 | 필수/선택 중 하나만 |
+| `def get_user(id: int = Depends(...))` | legacy 형태, 기본값 관련 함정 | `user: Annotated[User, Depends(...)]` |
+| 라우트 본문 전체를 `except Exception`으로 감싸기 | 버그를 숨기고 500을 조용한 200으로 바꿈 | 구체적인 예외만 잡고 의미 있는 status로 `HTTPException` |
+| 장애 알림이 필요한 작업에 `BackgroundTasks` | 재시도 없음, 워커와 함께 사라짐 | Celery / Arq / RQ |
+| `async def` 안에서 sync ORM 세션 사용 | 루프 블로킹, 풀 데드락 가능 | `AsyncSession` |
+| Pydantic 모델을 반환하면서 같은 클래스로 `response_model=`도 지정 | 모델이 두 번 생성됨(검증 + 직렬화) | 반환 타입 어노테이션(`-> Model`)만 사용, 또는 dict/ORM 반환 + `response_model` |
+| `from app.services.post_service.helpers import ...` 같은 깊은 경로 import, `import *` | 결합도 증가, 리팩터링 어려움 | `from app.services import post_service` |
+| `os.getenv(...)`로 설정 직접 읽기, 모듈마다 `Settings()` 생성 | 설정 출처가 흩어짐 | `get_settings()` / `SettingsDep` |
+| `pip install`, `requirements.txt` 생성 | uv 환경과 어긋남, lock 불일치 | `uv add` + `uv.lock` 커밋 |
+| `.env` 커밋, `.env.example` 미동기화 | 비밀값 유출 / 다른 개발자 실행 실패 | `.env`는 gitignore, 키 추가 시 `.env.example` 갱신 |
+| 통합 테스트에서 DB mock | mock과 실제 동작이 어긋나 운영에서 터짐 | 실제 DB(testcontainers, 임시 스키마) + 인증/외부 서비스만 `dependency_overrides` |
+
+## Quick reference
+
+| 상황                                  | 해결                                                |
+|--------------------------------------|-----------------------------------------------------|
+| Non-blocking I/O                     | `async def` 라우트 + `await`                         |
+| Blocking I/O (async 클라이언트 없음)   | `def` 라우트 (threadpool)                            |
+| async 라우트에서 sync 라이브러리 호출   | `await run_in_threadpool(fn, *args)`                |
+| CPU-intensive 작업                    | Celery / Arq / RQ 워커                               |
+| 새 API 추가                           | schemas → (models → repositories) → services → deps → `api/v1/{domain}.py` → `api/v1/router.py` |
+| DB 기준 요청 검증                      | 조회 + 검증 + 반환하는 의존성                          |
+| 검증 로직 재사용                       | 의존성 체이닝                                        |
+| 의존성 주입                            | `Annotated[T, Depends(...)]` (`app/api/deps.py`)    |
+| 요청 단위 의존성 캐시                   | 기본 동작 — 같은 `Depends(x)`는 한 번 실행             |
+| 설정 읽기                              | `SettingsDep` / `get_settings()` (`app/core/config.py`) |
+| 비밀값                                 | `SecretStr` + `.env` (커밋 금지)                     |
+| 커스텀 datetime 직렬화                  | `@field_serializer` (`app/schemas/base.py`)         |
+| 짧은 fire-and-forget 작업              | `BackgroundTasks`                                   |
+| 신뢰성/스케줄/무거운 작업               | Celery / Arq / RQ                                   |
+| JWT decode                           | `PyJWT` (`import jwt`)                              |
+| Async DB                             | SQLAlchemy 2.0 async (`AsyncSession`) + `asyncpg`   |
+| HTTP 테스트 클라이언트                  | `httpx.AsyncClient` + `ASGITransport` + `@pytest.mark.anyio` |
+| 테스트에서 의존성 교체                  | `app.dependency_overrides[dep] = fake`              |
+| 의존성 추가                            | `uv add` / `uv add --dev`                           |
+| Lint + format                        | `uv run ruff check --fix .` + `uv run ruff format .` |

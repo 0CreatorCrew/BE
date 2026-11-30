@@ -6,6 +6,6 @@ from app.schemas.health import HealthResponse
 router = APIRouter(tags=["health"])
 
 
-@router.get("/health", response_model=HealthResponse)
-def health_check(service: HealthServiceDep) -> HealthResponse:
+@router.get("/health", summary="Health check")
+async def health_check(service: HealthServiceDep) -> HealthResponse:
     return service.check()

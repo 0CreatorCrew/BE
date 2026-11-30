@@ -8,7 +8,7 @@ from app.services.health_service import HealthService
 SettingsDep = Annotated[Settings, Depends(get_settings)]
 
 
-def get_health_service(settings: SettingsDep) -> HealthService:
+async def get_health_service(settings: SettingsDep) -> HealthService:
     return HealthService(settings)
 
 

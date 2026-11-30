@@ -8,6 +8,9 @@ from app.api import health
 from app.api.v1.router import api_router
 from app.core.config import get_settings
 
+# 이 환경에서만 /docs, /redoc, /openapi.json 노출
+SHOW_DOCS_IN = {"local", "dev"}
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -24,6 +27,7 @@ def create_app() -> FastAPI:
         version=settings.APP_VERSION,
         debug=settings.DEBUG,
         lifespan=lifespan,
+        openapi_url="/openapi.json" if settings.APP_ENV in SHOW_DOCS_IN else None,
     )
 
     if settings.CORS_ORIGINS:
