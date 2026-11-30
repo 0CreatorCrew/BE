@@ -1,6 +1,6 @@
 name: 'Feature Report'
 description: '기능을 추가합니다. 생성된 이슈는 Jira(SCRUM)에 같은 제목으로 등록됩니다.'
-title: '[BE/feat] '
+title: '[BE/Feat] 제목'
 labels: [feat]
 body:
   - type: input
