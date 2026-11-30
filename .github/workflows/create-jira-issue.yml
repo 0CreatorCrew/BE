@@ -145,6 +145,7 @@ jobs:
           KEY=$(echo "$RESP" | jq -r '.key')
           echo "Jira issue ${PARENT:+$PARENT/}$KEY was created"
           echo "issue=$KEY" >> "$GITHUB_OUTPUT"
+          echo "parent=$PARENT" >> "$GITHUB_OUTPUT"
 
       - name: Add to Jira sprint
         if: ${{ steps.issue-parser.outputs.issueparser_sprint != '' }}
@@ -178,6 +179,24 @@ jobs:
           curl -fsS -X POST -u "$AUTH" -H 'Content-Type: application/json' \
             --data "$(jq -cn --arg k "$KEY" '{issues: [$k]}')" "$AGILE/sprint/$SID/issue"
           echo "$KEY → $SPRINT (sprint id $SID)"
+
+      - name: Link parent ticket in issue body
+        if: ${{ steps.create.outputs.parent != '' }}
+        env:
+          PARENT: ${{ steps.create.outputs.parent }}
+        run: |
+          set -euo pipefail
+          # 본문의 "SCRUM-42" 줄을 "[SCRUM-42](Jira 링크)" 로 바꾼다
+          URL="${JIRA_BASE_URL%/}/browse/$PARENT"
+          BODY=$(gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER" --jq '.body // ""')
+          NEW_BODY=$(jq -rn --arg b "$BODY" --arg k "$PARENT" --arg u "$URL" \
+            '$b | split("\n")
+              | map(if (gsub("^[ \t\r]+|[ \t\r]+$"; "") | ascii_upcase) == $k then "[" + $k + "](" + $u + ")" else . end)
+              | join("\n")')
+          if [ "$NEW_BODY" != "$BODY" ]; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER" -f body="$NEW_BODY" >/dev/null
+            echo "상위 작업 $PARENT 링크 추가"
+          fi
 
       - name: Create branch with ticket number
         if: ${{ steps.issue-parser.outputs.issueparser_branch != '' }}
