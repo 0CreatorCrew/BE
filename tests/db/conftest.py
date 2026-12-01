@@ -1,4 +1,4 @@
-"""PostgreSQL 18 컨테이너(testcontainers)에 db/schema.sql을 적용해 테스트. Docker 없으면 skip."""
+"""PostgreSQL 18 컨테이너(testcontainers)에 data/schema.sql을 적용해 테스트. Docker 없으면 skip."""
 
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
@@ -11,7 +11,7 @@ from app.api.deps import get_database
 from app.db import Database
 from app.main import app
 
-SCHEMA_SQL = Path(__file__).resolve().parents[2] / "db" / "schema.sql"
+SCHEMA_SQL = Path(__file__).resolve().parents[2] / "data" / "schema.sql"
 
 
 def _docker_available() -> bool:

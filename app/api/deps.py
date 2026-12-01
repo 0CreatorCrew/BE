@@ -78,7 +78,8 @@ AgentRegistryDep = Annotated[AgentRegistry, Depends(get_agent_registry)]
 
 
 async def get_agent_service(registry: AgentRegistryDep, settings: SettingsDep) -> AgentService:
-    return AgentService(registry, settings)
+    # LLM 트레이싱(LangSmith/Langfuse) 연동 시 콜백 핸들러를 callbacks=[...]로 넘긴다.
+    return AgentService(registry, settings, callbacks=())
 
 
 AgentServiceDep = Annotated[AgentService, Depends(get_agent_service)]

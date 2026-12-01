@@ -1,4 +1,4 @@
-"""db/schema.sql(정본)과 ORM 모델(app/models)이 일치하는지 검증한다."""
+"""data/schema.sql(정본)과 ORM 모델(app/models)이 일치하는지 검증한다."""
 
 import pytest
 from sqlalchemy import URL, Table, create_engine, inspect

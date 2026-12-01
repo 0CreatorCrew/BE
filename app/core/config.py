@@ -27,6 +27,10 @@ class Settings(BaseSettings):
     API_V1_PREFIX: str = "/api/v1"
     CORS_ORIGINS: list[str] = []
 
+    # Logging. 배포(EKS)는 LOG_FORMAT=json.
+    LOG_LEVEL: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+    LOG_FORMAT: Literal["text", "json"] = "text"
+
     # LLM / Agent
     OPENAI_API_KEY: SecretStr | None = None
     DEFAULT_MODEL: OpenAIModelName = OpenAIModelName.GPT_6_LUNA

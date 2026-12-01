@@ -28,7 +28,8 @@ class HealthService:
             return "not_configured"
         try:
             await self._repository.ping()
-        except (SQLAlchemyError, OSError):
-            logger.warning("Database health check failed", exc_info=True)
+        except (SQLAlchemyError, OSError) as exc:
+            # probe가 수시로 호출하므로 traceback 없이 한 줄만 남긴다.
+            logger.warning("Database health check failed", extra={"error_type": type(exc).__name__})
             return "unavailable"
         return "ok"

@@ -1,4 +1,4 @@
-"""ORM 모델. db/schema.sql을 따른다 (정본은 SQL). 모든 모델을 import해 Base.metadata에 등록한다."""
+"""ORM 모델. data/schema.sql(정본)을 따른다. 모든 모델을 import해 Base.metadata에 등록한다."""
 
 from app.models.batch_record import (
     BatchRecord,

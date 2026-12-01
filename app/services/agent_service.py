@@ -1,14 +1,18 @@
+import asyncio
 import logging
-from collections.abc import AsyncIterator
-from dataclasses import dataclass
-from typing import Any
+import time
+from collections.abc import AsyncIterator, Sequence
+from dataclasses import dataclass, field
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
+from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.types import Command
 
 from app.agents import AgentGraph, AgentRegistry
+from app.agents.callbacks import AgentRunLogger
 from app.agents.messages import (
     convert_message_content_to_string,
     langchain_to_chat_message,
@@ -16,6 +20,7 @@ from app.agents.messages import (
 )
 from app.core.config import Settings
 from app.core.exceptions import ModelNotAvailableError, ReservedConfigKeyError
+from app.core.logging_config import bind_log_context
 from app.schemas.agent import (
     AgentInfo,
     AgentsInfoResponse,
@@ -29,6 +34,8 @@ logger = logging.getLogger(__name__)
 
 RESERVED_CONFIG_KEYS = {"thread_id", "user_id", "model"}
 
+type RunStatus = Literal["ok", "interrupted", "error", "cancelled"]
+
 
 @dataclass
 class _PreparedRun:
@@ -37,12 +44,22 @@ class _PreparedRun:
     config: RunnableConfig
     run_id: UUID
     thread_id: str
+    model: str
+    run_logger: AgentRunLogger
+    started: float = field(default_factory=time.perf_counter)
 
 
 class AgentService:
-    def __init__(self, registry: AgentRegistry, settings: Settings) -> None:
+    def __init__(
+        self,
+        registry: AgentRegistry,
+        settings: Settings,
+        callbacks: Sequence[BaseCallbackHandler] = (),
+    ) -> None:
+        """callbacks: 모든 실행에 붙일 추가 LangChain 콜백 (LangSmith/Langfuse 연결 지점)."""
         self._registry = registry
         self._settings = settings
+        self._callbacks = list(callbacks)
 
     def list_agents(self) -> AgentsInfoResponse:
         return AgentsInfoResponse(
@@ -56,15 +73,30 @@ class AgentService:
 
     async def invoke(self, agent_id: str, user_input: UserInput) -> ChatMessage:
         run = await self._prepare(agent_id, user_input)
-        events: list[tuple[str, Any]] = await run.graph.ainvoke(
-            run.input, config=run.config, stream_mode=["updates", "values"]
-        )
-        _, last = events[-1]
-        # interrupt로 멈춘 경우 마지막 이벤트에 __interrupt__가 실린다.
-        if "__interrupt__" in last:
-            message = langchain_to_chat_message(AIMessage(content=last["__interrupt__"][0].value))
-        else:
-            message = langchain_to_chat_message(last["messages"][-1])
+        status: RunStatus = "error"
+        error: BaseException | None = None
+        try:
+            events: list[tuple[str, Any]] = await run.graph.ainvoke(
+                run.input, config=run.config, stream_mode=["updates", "values"]
+            )
+            _, last = events[-1]
+            # interrupt로 멈춘 경우 마지막 이벤트에 __interrupt__가 실린다.
+            if "__interrupt__" in last:
+                status = "interrupted"
+                message = langchain_to_chat_message(
+                    AIMessage(content=last["__interrupt__"][0].value)
+                )
+            else:
+                status = "ok"
+                message = langchain_to_chat_message(last["messages"][-1])
+        except asyncio.CancelledError:
+            status = "cancelled"
+            raise
+        except Exception as exc:
+            error = exc
+            raise
+        finally:
+            self._log_run(run, mode="invoke", status=status, error=error)
         message.run_id = str(run.run_id)
         message.thread_id = run.thread_id
         return message
@@ -77,6 +109,8 @@ class AgentService:
     async def _stream_events(
         self, run: _PreparedRun, user_input: StreamInput
     ) -> AsyncIterator[StreamEvent]:
+        status: RunStatus = "ok"
+        error: BaseException | None = None
         try:
             async for _, mode, event in run.graph.astream(
                 run.input,
@@ -84,6 +118,8 @@ class AgentService:
                 stream_mode=["updates", "messages", "custom"],
                 subgraphs=True,
             ):
+                if mode == "updates" and "__interrupt__" in event:
+                    status = "interrupted"
                 if mode in ("updates", "custom"):
                     messages = self._messages_from_updates(event) if mode == "updates" else [event]
                     for message in messages:
@@ -112,9 +148,37 @@ class AgentService:
                         yield StreamEvent(
                             type="token", content=convert_message_content_to_string(content)
                         )
-        except Exception:
+        except (asyncio.CancelledError, GeneratorExit):
+            # 클라이언트가 SSE 연결을 끊음
+            status = "cancelled"
+            raise
+        except Exception as exc:
+            status, error = "error", exc
             logger.exception("Error while streaming agent response")
             yield StreamEvent(type="error", content="Internal server error")
+        finally:
+            self._log_run(run, mode="stream", status=status, error=error)
+
+    @staticmethod
+    def _log_run(
+        run: _PreparedRun,
+        *,
+        mode: Literal["invoke", "stream"],
+        status: RunStatus,
+        error: BaseException | None,
+    ) -> None:
+        """실행 1건당 요약 1줄 (메시지 내용 제외). agent/thread/run id는 log context로 붙는다."""
+        fields: dict[str, Any] = {
+            "mode": mode,
+            "status": status,
+            "model": run.model,
+            "duration_ms": round((time.perf_counter() - run.started) * 1000, 1),
+            **run.run_logger.summary(),
+        }
+        if error is not None:
+            fields["error_type"] = type(error).__name__
+        level = logging.ERROR if status == "error" else logging.INFO
+        logger.log(level, "agent run finished", extra=fields)
 
     @staticmethod
     def _messages_from_updates(event: dict[str, Any]) -> list[Any]:
@@ -139,16 +203,22 @@ class AgentService:
         run_id = uuid4()
         thread_id = user_input.thread_id or str(uuid4())
         user_id = user_input.user_id or str(uuid4())
+        model = user_input.model or self._settings.DEFAULT_MODEL
+        # 이후 이 요청에서 남는 모든 로그(그래프 노드 안 포함)에 붙는다.
+        bind_log_context(agent_id=agent_id, thread_id=thread_id, run_id=str(run_id))
+
         configurable: dict[str, Any] = {
             **user_input.agent_config,
             "thread_id": thread_id,
             "user_id": user_id,
-            "model": user_input.model or self._settings.DEFAULT_MODEL,
+            "model": model,
         }
+        run_logger = AgentRunLogger()
         config = RunnableConfig(
             configurable=configurable,
             metadata={"user_id": user_id, "agent_id": agent_id},
             run_id=run_id,
+            callbacks=[run_logger, *self._callbacks],
         )
 
         # 이전 실행이 interrupt로 멈춰 있으면 이번 입력을 resume 값으로 사용한다.
@@ -161,5 +231,11 @@ class AgentService:
                 run_input = Command(resume=user_input.message)
 
         return _PreparedRun(
-            graph=graph, input=run_input, config=config, run_id=run_id, thread_id=thread_id
+            graph=graph,
+            input=run_input,
+            config=config,
+            run_id=run_id,
+            thread_id=thread_id,
+            model=str(model),
+            run_logger=run_logger,
         )

@@ -4,7 +4,7 @@
 -- 이 파일이 스키마 정본이다. 변경 시 app/models/와 tests/db/test_schema.py로 일치를 확인한다.
 --
 -- 로컬: docker compose up -d (빈 볼륨으로 처음 뜰 때 자동 적용)
--- RDS : psql "host=... dbname=... user=... sslmode=require" -v ON_ERROR_STOP=1 -f db/schema.sql
+-- RDS : psql "host=... dbname=... user=... sslmode=require" -v ON_ERROR_STOP=1 -f data/schema.sql
 
 BEGIN;
 
