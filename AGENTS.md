@@ -1,0 +1,762 @@
+# AGENTS.md — CreatorCrew BE
+
+이 레포에서 작업하는 AI 코딩 에이전트를 위한 규칙 문서.
+[zhanymkanov/fastapi-best-practices](https://github.com/zhanymkanov/fastapi-best-practices/blob/master/AGENTS.md)를
+이 프로젝트의 Python 버전·폴더 구조(Layered Architecture)에 맞게 수정했다.
+사람용 실행 가이드는 [README.md](./README.md) 참고.
+
+## 프로젝트 개요 & 명령어
+
+- FastAPI 기반 API 서버, **Layered Architecture** (`app/` 아래 레이어별 패키지)
+- **LangGraph 에이전트 서비스** 골격 포함 ([agent-service-toolkit](https://github.com/JoshuaC215/agent-service-toolkit) 구조 차용) — 실제 에이전트는 아직 없음
+- Python **3.12** 고정, 환경/의존성 관리는 **uv만** 사용
+- DB: PostgreSQL — 로컬은 Docker `postgres:18`(`compose.yaml`), 배포는 AWS RDS. 스키마 정본은 `data/schema.sql`
+
+```shell
+uv sync                                  # 의존성 설치 (.venv 생성)
+uv run uvicorn app.main:app --reload     # 개발 서버 (http://localhost:8000)
+docker compose up -d                     # 로컬 PostgreSQL 18 (첫 기동 시 data/schema.sql 적용)
+uv run pytest                            # 테스트 (Docker가 켜져 있으면 DB 통합 테스트 포함)
+uv run ruff check --fix .                # 린트
+uv run ruff format .                     # 포맷
+uv add <pkg> / uv add --dev <pkg>        # 의존성 추가
+```
+
+### 규칙
+- `pip install`, `requirements.txt`, `python -m venv` 사용 금지. 의존성은 반드시 `uv add`로 추가하고
+  `pyproject.toml`과 `uv.lock`을 **함께** 커밋한다.
+- `.env`는 커밋 금지. 새 환경변수를 추가하면 `app/core/config.py`의 `Settings`와 `.env.example`을 **같이** 수정한다.
+- 비밀값(비밀번호, 키, 토큰)을 코드에 하드코딩하지 않는다.
+
+## Compatibility Matrix
+
+`uv.lock` 기준 현재 버전. 예제 코드는 이 버전을 전제로 한다.
+
+| Dependency        | Version            | Notes                                                       |
+|-------------------|--------------------|-------------------------------------------------------------|
+| Python            | 3.12 (`>=3.12,<3.13`) | `.python-version`으로 고정. `StrEnum`, `X \| Y`, `type` 별칭 사용 가능 |
+| FastAPI           | 0.165              | `Annotated[T, Depends(...)]`가 표준 형태                     |
+| Pydantic          | 2.14               | v1 API(`json_encoders`, `.dict()`, `class Config`) 사용 금지 |
+| pydantic-settings | 2.16               | `BaseSettings`는 이 패키지에서 import                        |
+| Starlette         | 1.10               | FastAPI 의존성                                              |
+| uvicorn           | 0.55 (`[standard]`)| ASGI 서버                                                   |
+| httpx             | 0.29 (dev)         | 테스트에서 `ASGITransport`로 in-process 호출                 |
+| pytest            | 9.2 (dev)          | async 테스트는 `@pytest.mark.anyio` (pytest-asyncio 미사용)  |
+| ruff              | 0.17 (dev)         | black/isort/flake8 대체                                     |
+| langgraph         | 1.2                | 에이전트 그래프. checkpointer/store로 대화 메모리             |
+| langchain-core    | 1.8                | 메시지 타입(`HumanMessage`, `AIMessage` …), `RunnableConfig` |
+| langchain-openai  | 1.8                | `ChatOpenAI` — 직접 생성 금지, `get_model()` 사용             |
+| PostgreSQL        | 18 (로컬 Docker) / RDS | 스키마 정본 `data/schema.sql`                               |
+| SQLAlchemy        | 2.1 (`[asyncio]`)  | async API(`AsyncSession`, `async_sessionmaker`), 2.0 스타일 `select()` |
+| psycopg           | 3.3 (`[binary]`)   | 유일한 PostgreSQL 드라이버 (`postgresql+psycopg`). `asyncpg` 금지 |
+| testcontainers    | 4.15 (dev)         | DB 통합 테스트용 `postgres:18` 컨테이너                      |
+| langgraph-checkpoint-postgres | **도입 예정** | 에이전트 메모리 Postgres 저장. psycopg v3 전용        |
+| Alembic           | **도입 예정**       | async 템플릿                                                |
+| PyJWT             | **도입 예정**       | `python-jose` 사용 금지(유지보수 중단)                       |
+
+## Project Structure
+
+**레이어별로 패키지를 나눈다** (도메인별 `src/{domain}/` 구조가 아님).
+
+```
+app/
+├── main.py              # create_app() 팩토리, lifespan, 라우터 등록, CORS
+├── core/
+│   ├── config.py        # Settings(BaseSettings) + get_settings()
+│   ├── exceptions.py    # 도메인 예외 (AppError 하위)
+│   ├── logging_config.py # 로깅 설정, log context(bind_log_context), text/json 포맷터
+│   ├── tracing.py       # LangSmith Client 홀더(tracing) — 실행마다 LangChainTracer 생성
+│   ├── llm_models.py    # LLM 모델 이름 enum (OpenAIModelName)
+│   └── llm.py           # get_model() — LangChain chat model 팩토리
+├── api/                 # [Presentation] HTTP 라우터
+│   ├── deps.py          # Annotated Depends 모음 (SettingsDep, ServiceDep, AgentRegistryDep 등)
+│   ├── errors.py        # 도메인 예외 → HTTP status 매핑
+│   ├── middleware.py    # RequestLoggingMiddleware (순수 ASGI, X-Request-ID, access 로그)
+│   ├── health.py        # GET /health (버전 prefix 없음)
+│   └── v1/
+│       ├── router.py    # api_router — 도메인 라우터를 여기서 include (prefix /api/v1)
+│       └── {domain}.py  # 도메인 라우터
+├── services/            # [Business] 도메인 로직
+│   ├── agent_service.py # 에이전트 실행(invoke/stream) 오케스트레이션
+│   └── {domain}_service.py
+├── agents/              # [Agent] LangGraph 그래프와 실행 인프라
+│   ├── registry.py      # AgentRegistry + agent_registry (에이전트 등록 위치)
+│   ├── callbacks.py     # AgentRunLogger — 실행 1건의 LLM 호출·토큰·툴 호출 집계 (내용 X)
+│   ├── lazy.py          # LazyLoadingAgent (async 초기화가 필요한 에이전트용)
+│   ├── memory.py        # checkpointer / store 생성 (memory | postgres)
+│   ├── messages.py      # LangChain 메시지 ↔ ChatMessage 변환
+│   └── {agent_name}.py  # 에이전트 그래프 (추가 예정)
+├── repositories/        # [Data Access] DB 쿼리. AsyncSession은 여기서만
+│   ├── product_repository.py  # 샘플 도메인
+│   └── {domain}_repository.py
+├── models/              # SQLAlchemy ORM 모델 35개 (data/schema.sql을 따른다)
+│   ├── master.py        # product, material, equipment, process, people, campaign
+│   ├── product_standard.py / manufacturing_order.py / batch_record.py / quality.py / incident.py
+│   └── __init__.py      # 전체 import → Base.metadata 등록
+├── schemas/             # Pydantic 요청/응답 DTO
+│   ├── base.py          # 공용 CustomModel (필요 시 생성)
+│   └── {domain}.py
+└── db/
+    ├── base.py          # Base + naming convention
+    └── session.py       # Database 홀더 (engine / 요청 단위 세션) + database 싱글톤
+data/
+└── schema.sql           # PostgreSQL DDL 정본 (ERDCloud ERD261123에서 생성)
+compose.yaml             # 로컬 postgres:18
+tests/
+├── conftest.py          # anyio_backend, client, fake_registry(echo 에이전트) fixture
+├── test_{domain}.py     # DB 불필요한 테스트
+└── db/                  # testcontainers postgres:18 통합 테스트 (Docker 없으면 skip)
+    ├── conftest.py      # postgres_url(세션 스코프), database(get_database override + TRUNCATE)
+    └── test_schema.py   # schema.sql ↔ ORM 일치 검사
+```
+
+### 레이어 의존 규칙
+
+```
+api  ──▶  services  ──┬──▶  repositories  ──▶  db / models
+                      └──▶  agents  ──▶  core/llm
+ └──────────┴── schemas (api·services·agents 공용 DTO)
+```
+
+- `api`는 `services`만 호출한다. 라우터에서 repository·DB 세션·ORM 모델을 직접 다루지 않는다.
+- `services`는 `repositories`를 통해서만 데이터에 접근한다. `fastapi`(`Request`, `HTTPException` 등)를 import하지 않는다.
+- `repositories`만 `AsyncSession`을 사용한다. 비즈니스 판단을 넣지 않는다. `commit()`도 하지 않는다 (트랜잭션은 요청 단위).
+- `app/api/deps.py`는 조립 지점(composition root)이다. 세션 → repository → service를 여기서만 엮는다.
+- `agents`는 `services`에서만 호출한다. api는 `agents`를 import하지 않는다 (`AgentRegistry` 주입은 `app/api/deps.py`에서만).
+- 역방향 import 금지 (예: services → api, repositories → services).
+- 라우터는 Pydantic 스키마를 반환한다. ORM 객체를 그대로 응답으로 노출하지 않는다.
+
+### 새 도메인 추가 체크리스트 (예: `post`)
+1. `app/schemas/post.py` — `PostCreate`, `PostResponse` (`from_attributes=True`) …
+2. 테이블이 새로 필요하면 `data/schema.sql` → `app/models/` 순서로 추가 (아래 "스키마 변경 절차")
+3. `app/repositories/post_repository.py` — 쿼리 (`app/repositories/product_repository.py` 참고)
+4. `app/services/post_service.py` — 비즈니스 로직
+5. `app/api/deps.py` — `PostServiceDep` 등 의존성
+6. `app/api/v1/post.py` — `router = APIRouter(prefix="/posts", tags=["posts"])`
+7. `app/api/v1/router.py` — `api_router.include_router(post.router)`
+8. `tests/db/test_post.py` — 실제 DB로 테스트 (`database` fixture)
+
+### Import 규칙
+절대 경로(`app.`)만 사용. 다른 모듈의 것을 가져올 때는 모듈 이름을 드러낸다. `import *` 금지.
+
+```python
+from app.services import post_service
+from app.schemas.post import PostCreate, PostResponse
+from app.core.config import get_settings
+```
+
+## Agents — LangGraph
+
+[agent-service-toolkit](https://github.com/JoshuaC215/agent-service-toolkit)의 골격을 레이어 구조로 옮긴 것.
+
+### 요청 흐름
+```
+POST /api/v1/agents/{agent_id}/invoke | /stream
+  → api/v1/agents.py            (SSE 포맷팅만)
+  → services/agent_service.py   (_prepare: 에이전트 조회, 모델/agent_config 검증, RunnableConfig 구성,
+                                 interrupt 상태면 Command(resume=...))
+  → agents/registry.py          (agent_id → 컴파일된 그래프)
+  → graph.ainvoke / astream(stream_mode=["updates", "messages", "custom"])
+```
+- `RunnableConfig.configurable`에 `thread_id`, `user_id`, `model`이 들어간다 (`agent_config`에서 이 키는 예약어 → 422).
+- 그래프 안에서 모델은 `get_model(config["configurable"]["model"])`로 얻는다.
+- SSE: `data: {"type": "message"|"token"|"error", "content": ...}` 줄들, 마지막은 `data: [DONE]`.
+- 에이전트/모델 검증은 스트림 시작 **전에** 끝나므로 404/400은 일반 JSON 에러로 응답된다.
+
+### 새 에이전트 추가 체크리스트 (예: `chatbot`)
+1. `app/agents/chatbot.py` — `StateGraph(...).compile()` 또는 `@entrypoint` 함수. 모델은 `get_model()`로만 생성.
+   async 초기화(MCP 연결 등)가 필요하면 `LazyLoadingAgent`를 상속해 `load()`에서 그래프 생성.
+2. `app/agents/registry.py` — `agent_registry.register("chatbot", Agent(description=..., graph_like=chatbot))`
+3. `tests/test_chatbot.py` — 그래프 단위 테스트. HTTP 흐름은 `fake_registry` fixture 패턴 참고 (`tests/conftest.py`)
+4. 그래프에 `checkpointer`를 직접 넣지 않는다. lifespan이 모든 에이전트에 공용 checkpointer/store를 주입한다.
+
+```python
+# app/agents/chatbot.py (예시)
+from langchain_core.runnables import RunnableConfig
+from langgraph.graph import START, MessagesState, StateGraph
+
+from app.core.llm import get_model
+
+
+async def call_model(state: MessagesState, config: RunnableConfig) -> dict:
+    model = get_model(config["configurable"]["model"])
+    return {"messages": [await model.ainvoke(state["messages"])]}
+
+
+builder = StateGraph(MessagesState)
+builder.add_node("model", call_model)
+builder.add_edge(START, "model")
+chatbot = builder.compile()
+```
+
+### LLM — `app/core/llm.py`
+- `get_model(model_name)`만 사용한다 (`@cache`로 모델 인스턴스 재사용). `ChatOpenAI(...)`를 직접 만들지 않는다.
+- API 키는 `Settings`에서 명시적으로 넘긴다. pydantic-settings는 `.env`를 `os.environ`에 넣지 않으므로
+  LangChain의 환경변수 자동 탐색에 기대지 않는다.
+- 허용 모델은 `settings.available_models` (키가 설정된 프로바이더만). 허용 안 된 모델 요청 → 400.
+- 프로바이더 추가: `llm_models.py`에 enum 추가 → `AllModelEnum`에 union → `config.py`에 키·`available_models` 분기 →
+  `llm.py`에 생성 분기 → `.env.example`.
+
+### 대화 메모리 — `app/agents/memory.py`
+- **checkpointer**: `thread_id` 단위 단기 메모리 (대화 히스토리, interrupt 재개). **store**: thread를 넘나드는 장기 메모리.
+- `AGENT_MEMORY_BACKEND=memory`(기본): `InMemorySaver` / `InMemoryStore` — 서버 재시작 시 사라진다.
+- `AGENT_MEMORY_BACKEND=postgres`: **미구현** (`NotImplementedError`). 연동 시:
+  ```shell
+  uv add langgraph-checkpoint-postgres "psycopg[binary,pool]"
+  ```
+  `open_checkpointer` / `open_store`의 postgres 분기에서 `psycopg_pool.AsyncConnectionPool`
+  (`kwargs={"autocommit": True, "row_factory": dict_row}`)로 `AsyncPostgresSaver` / `AsyncPostgresStore`를 만들고
+  `await .setup()` 후 yield. 접속 정보는 `POSTGRES_*` 설정을 재사용한다.
+
+## Logging — `app/core/logging_config.py`, `app/api/middleware.py`
+
+### 구성
+- `configure_logging(settings)`가 root 로거 하나에 stdout 핸들러를 붙인다 (`create_app()`과 lifespan에서 호출).
+  uvicorn 로그도 같은 포맷으로 나오고, `uvicorn.access`는 끈다 (아래 미들웨어가 대체).
+- `LOG_FORMAT=text`(로컬) / `json`(배포·EKS, 한 줄 JSON). `LOG_LEVEL` 기본 `INFO`.
+- **log context**: `bind_log_context(**fields)`로 넣은 값이 같은 요청(하위 asyncio 태스크·LangChain executor 포함)의 모든 로그에 자동으로 붙는다.
+  - `RequestLoggingMiddleware` → `request_id`
+  - `AgentService._prepare` → `agent_id`, `thread_id`, `run_id`
+
+### 요청 로그 — `RequestLoggingMiddleware`
+- 순수 ASGI 미들웨어. `X-Request-ID`를 받으면(영숫자·`._-`, ≤128자) 그대로, 없으면 생성해 응답 헤더로 돌려준다 (CORS `expose_headers` 포함).
+- 요청 1건당 `app.access` 로그 1줄: `method`, `path`, `status`, `duration_ms`, `client_ip`. SSE는 스트림 종료까지의 시간.
+  5xx는 ERROR, 미처리 예외는 traceback 포함. 응답 도중 끊기면 `client_disconnected=true`.
+- `/health` 2xx는 기록하지 않는다 (probe 노이즈).
+- 쿼리스트링·헤더·body는 기록하지 않는다.
+
+### 에이전트 실행 로그
+- 실행 1건당 `agent run finished` 1줄 (`app.services.agent_service`):
+  `mode`(invoke/stream), `status`(ok/interrupted/error/cancelled), `model`, `duration_ms`,
+  `llm_calls`, `input_tokens`, `output_tokens`, `tool_calls`, `tool_errors`, `error_type` + context(`request_id`, `agent_id`, `thread_id`, `run_id`).
+- 집계는 `AgentRunLogger` 콜백이 한다. 툴은 `tool finished`(DEBUG) / `tool failed`(WARNING)로 **이름과 소요 시간만**.
+- **메시지 내용(사용자 입력, LLM 응답, 툴 인자/결과)은 절대 로그에 남기지 않는다.** `tests/test_agent_logging.py`가 검사한다.
+- LLM 트레이싱은 아래 "Tracing — LangSmith" 참고. 로그의 `run_id`가 LangSmith 루트 run id와 같다.
+
+### 로그 작성 규칙
+```python
+logger = logging.getLogger(__name__)
+
+# DO — 고정 메시지 + extra 필드 (JSON에서 필드로 검색 가능)
+logger.info("product imported", extra={"product_id": product.product_id, "rows": count})
+
+# DON'T — f-string에 값 섞기, print, 비밀값/개인정보/본문 로깅
+logger.info(f"imported {product}")
+print("debug", payload)
+```
+- 예외는 `logger.exception(...)` 또는 `exc_info=True`. 반복 호출되는 경로(probe 등)는 traceback 없이 `error_type`만.
+- `extra` 키로 LogRecord 기본 속성 이름(`name`, `msg`, `args`, `message` 등)을 쓰지 않는다 (KeyError).
+
+## Tracing — LangSmith (`app/core/tracing.py`)
+
+### 켜는 법
+`.env`(배포는 K8s Secret/env)에 `LANGSMITH_TRACING=true`, `LANGSMITH_API_KEY=...`. 나머지는 선택:
+
+| 키 | 기본값 | 설명 |
+|---|---|---|
+| `LANGSMITH_PROJECT` | `creatorcrew-be-{APP_ENV}` | 환경별 프로젝트 |
+| `LANGSMITH_ENDPOINT` | `https://api.smith.langchain.com` | EU·자체 호스팅 시 변경 |
+| `LANGSMITH_HIDE_CONTENT` | prod만 `true` | 입력/출력 내용 미전송 (구조·지연·토큰·에러만) |
+| `LANGSMITH_SAMPLING_RATE` | `1.0` | 트래픽 많을 때 prod에서 낮춘다 |
+
+- Settings 값으로 `langsmith.Client`를 lifespan에서 1개 만들고(`tracing.configure`), 실행마다 `LangChainTracer`를 붙인다(`tracing.callbacks`).
+  종료 시 `tracing.shutdown()`이 남은 트레이스를 전송한다.
+- `langchain-teddynote`의 `logging.langsmith()`는 쓰지 않는다 (`os.environ` 3개 설정 + `print`가 전부인데 의존성 44개, JVM 브리지 포함).
+- 키 이름은 `LANGSMITH_*`만 쓴다. 구 이름 `LANGCHAIN_TRACING_V2` / `LANGCHAIN_API_KEY`는 읽지 않는다.
+
+### 키 1개로 서비스 사용자(End-User) 구분
+서비스 전체가 LangSmith 키 1개, 환경별 프로젝트 1개를 쓴다. 사용자는 **루트 run metadata**로 구분한다.
+
+| 위치 | 값 | LangSmith에서 |
+|---|---|---|
+| run name | `agent_id` | 트레이스 이름 |
+| run id | 우리 `run_id` | 로그의 `run_id`로 트레이스 바로 검색 |
+| tags | `agent:{agent_id}`, `env:{APP_ENV}` | 태그 필터 |
+| metadata | `user_id`, `user_id_source`, `thread_id`, `request_id`, `agent_id`, `model` | `metadata_key = user_id` 필터 → 사용자별, Threads 뷰 → 대화별 |
+
+- 사용자 결정 우선순위 (`AgentService.resolve_end_user`):
+  1. `app/api/deps.py:get_authenticated_user_id()` — **지금은 항상 `None`. JWT 도입 시 이 함수만 토큰 `sub`를 반환하게 바꾼다** → `source="auth"`, body의 `user_id`는 무시
+  2. 요청 body `user_id` → `source="client"` (검증 안 된 값)
+  3. 없음 → `user_id="anonymous"`. 장기 메모리 네임스페이스(`configurable.user_id`)는 실행마다 `anonymous:{uuid}`로 분리
+- `user_id`에는 **내부 식별자만**. 이메일·이름·전화번호 등 개인정보 금지.
+- 사용자 ID를 tag로 넣지 않는다 (카디널리티가 커져 tag 목록 오염).
+- 같은 `user_id`가 우리 로그(log context)에도 붙어 access 로그·`agent run finished`와 LangSmith를 오갈 수 있다.
+
+### 에이전트 코드에서
+- 아무것도 하지 않아도 그래프 노드·LLM·툴 호출이 하위 run으로 잡힌다.
+- 그래프 안에서 `LangChainTracer`·`Client`를 직접 만들거나 `@traceable`로 별도 프로젝트에 보내지 않는다 (설정·마스킹 우회).
+
+## Async Routes
+
+### Decision rule
+
+| 라우트가 하는 일                        | 사용         |
+|----------------------------------------|-------------|
+| `await` 가능한 non-blocking I/O        | `async def` |
+| Blocking I/O (async 클라이언트 없음)     | `def` (sync, threadpool에서 실행) |
+| 둘 다 섞임                              | `async def` + blocking 부분은 `run_in_threadpool` |
+| CPU-bound 작업 (>50 ms)                 | 워커 프로세스로 분리 (Celery / RQ / Arq) |
+
+I/O가 전혀 없는 가벼운 라우트(예: `/health`)는 `async def`로 작성한다.
+
+### Do / Don't
+
+```python
+# DON'T — async 라우트 안의 blocking 호출은 이벤트 루프 전체를 멈춘다
+@router.get("/bad")
+async def bad():
+    time.sleep(10)  # 이 워커의 모든 요청이 멈춤
+    return {"ok": True}
+
+
+# DO — sync 라우트는 FastAPI가 threadpool에서 실행
+@router.get("/sync-ok")
+def sync_ok():
+    time.sleep(10)  # threadpool 워커 하나만 점유
+    return {"ok": True}
+
+
+# DO — awaitable sleep을 쓰는 async 라우트
+@router.get("/async-ok")
+async def async_ok():
+    await asyncio.sleep(10)  # 제어권을 넘겨 다른 요청 처리 가능
+    return {"ok": True}
+
+
+# DO — async 라우트에서 sync 라이브러리를 호출해야 할 때
+from fastapi.concurrency import run_in_threadpool
+
+
+@router.get("/wrap")
+async def wrap():
+    result = await run_in_threadpool(legacy_sync_client.fetch, "id")
+    return result
+```
+
+### Threadpool 주의
+- Starlette 기본 threadpool 크기는 40. 포화되면 모든 sync 라우트가 느려진다.
+- 스레드는 코루틴보다 비싸다. 이유 없이 sync 라우트를 쓰지 않는다.
+
+## Pydantic
+
+### 내장 validator 활용
+```python
+from enum import StrEnum
+from pydantic import AnyUrl, BaseModel, EmailStr, Field
+
+
+class MusicBand(StrEnum):
+    AEROSMITH = "AEROSMITH"
+    QUEEN = "QUEEN"
+    ACDC = "AC/DC"
+
+
+class UserCreate(BaseModel):
+    first_name: str = Field(min_length=1, max_length=128)
+    username: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
+    email: EmailStr  # email-validator 패키지 필요 (uv add "pydantic[email]")
+    age: int = Field(ge=18)  # 필수, 18 이상
+    favorite_band: MusicBand | None = None
+    website: AnyUrl | None = None
+```
+
+> **Don't** `Field(ge=18, default=None)`. 제약과 기본값이 모순된다.
+> 필수(`Field(ge=18)`)인지 선택(`int | None = Field(default=None, ge=18)`)인지 정한다.
+
+### 공용 base model — `app/schemas/base.py`
+
+`json_encoders`는 Pydantic v2에서 deprecated. 필드별 규칙은 `@field_serializer`,
+커스텀 타입은 `Annotated[T, PlainSerializer(...)]`를 쓴다.
+
+```python
+# app/schemas/base.py
+from datetime import datetime
+from zoneinfo import ZoneInfo
+from pydantic import BaseModel, ConfigDict, field_serializer
+
+
+class CustomModel(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    @field_serializer("*", when_used="json", check_fields=False)
+    def _serialize_datetimes(self, value):
+        if isinstance(value, datetime):
+            if value.tzinfo is None:
+                value = value.replace(tzinfo=ZoneInfo("UTC"))
+            return value.strftime("%Y-%m-%dT%H:%M:%S%z")
+        return value
+```
+
+## Settings — `app/core/config.py`
+
+설정은 `app/core/config.py`의 **`Settings` 클래스 하나**로 관리한다. 값은 환경변수 / `.env`에서 로드된다.
+
+```python
+# app/core/config.py (요약)
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    APP_ENV: Literal["local", "dev", "prod"] = "local"
+    POSTGRES_PASSWORD: SecretStr | None = None  # 비밀값은 SecretStr
+    ...
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
+```
+
+- 라우터/의존성에서는 `SettingsDep`(`app/api/deps.py`)로 주입받는다. 모듈 import 시점에 `Settings()`를 새로 만들지 않는다.
+- 비밀값은 `SecretStr`로 선언하고 `.get_secret_value()`로 꺼낸다. 로그에 출력하지 않는다.
+- 새 키를 추가하면 `.env.example`에도 추가한다 (값은 비우거나 예시값).
+- 설정이 커지면 **같은 파일 안에서** `env_prefix`를 가진 하위 `BaseSettings`(예: `AuthSettings`, `env_prefix="AUTH_"`)로 분리하고 `get_settings()`와 같은 방식으로 캐시한다.
+
+## Dependencies — `app/api/deps.py`
+
+### Annotated 사용, default-arg `Depends(...)` 금지
+
+```python
+# DO — app/api/deps.py
+from typing import Annotated
+from fastapi import Depends
+
+SettingsDep = Annotated[Settings, Depends(get_settings)]
+
+
+async def get_health_service(settings: SettingsDep) -> HealthService:
+    return HealthService(settings)
+
+
+HealthServiceDep = Annotated[HealthService, Depends(get_health_service)]
+
+
+# app/api/health.py
+@router.get("/health")
+async def health_check(service: HealthServiceDep) -> HealthResponse:
+    return service.check()
+
+
+# Avoid — default-argument 형태 (legacy)
+async def health_check(service: HealthService = Depends(get_health_service)): ...
+```
+
+### 의존성 안에서 검증까지 (단순 주입 X)
+```python
+async def valid_post_id(post_id: UUID4, service: PostServiceDep) -> PostResponse:
+    post = await service.get_by_id(post_id)
+    if not post:
+        raise PostNotFound()
+    return post
+```
+
+### 의존성 체이닝으로 재사용
+```python
+async def valid_owned_post(
+    post: Annotated[PostResponse, Depends(valid_post_id)],
+    token_data: Annotated[dict, Depends(parse_jwt_data)],
+) -> PostResponse:
+    if post.creator_id != token_data["user_id"]:
+        raise UserNotOwner()
+    return post
+```
+
+### 규칙
+- 의존성은 **요청 단위로 캐시**된다. 한 요청에서 같은 `Depends(x)`가 여러 번 나와도 `x`는 한 번만 실행.
+- `async def` 의존성을 우선한다. sync 의존성은 threadpool에서 실행되어 오버헤드가 생긴다.
+  (`get_settings`처럼 `lru_cache`로 감싼 가벼운 함수는 예외)
+- 같은 의존성을 공유하려면 경로 변수 이름을 통일한다 (`/profiles/{profile_id}`, `/creators/{profile_id}`).
+
+## Authentication — JWT (도입 예정)
+
+**`PyJWT`** 사용. `python-jose` 금지(유지보수 중단).
+
+```python
+import jwt  # PyJWT
+from jwt.exceptions import InvalidTokenError
+
+
+def decode_token(token: str) -> dict:
+    try:
+        return jwt.decode(
+            token, settings.JWT_SECRET.get_secret_value(), algorithms=[settings.JWT_ALG]
+        )
+    except InvalidTokenError as exc:
+        raise InvalidCredentials() from exc
+```
+
+## Database — PostgreSQL + SQLAlchemy 2.x async
+
+### 스키마
+- **정본은 `data/schema.sql`** (ERDCloud [ERD261123](https://www.erdcloud.com/d/cw6cACeMK35PEp39Z)에서 생성, 테이블 35개).
+  ERD 컬럼 코멘트에만 있던 UNIQUE·CHECK·복합 FK(`rca_root_cause → rca_hypothesis`)도 들어 있다.
+- ORM(`app/models/`)은 SQL을 **따라간다**. ORM으로 DDL을 만들지 않는다 (`Base.metadata.create_all` 금지).
+- `tests/db/test_schema.py`가 실제 PostgreSQL 18에 `schema.sql`을 적용해 ORM과 컬럼·타입·nullable·PK·FK·UNIQUE·CHECK를 비교한다.
+- 로컬: `docker compose up -d` → 빈 볼륨일 때 `/docker-entrypoint-initdb.d`로 자동 적용. 재생성은 `docker compose down -v && docker compose up -d`
+- RDS: `psql "host=<endpoint> dbname=<db> user=<user> sslmode=require" -v ON_ERROR_STOP=1 -f data/schema.sql` (트랜잭션으로 감싸져 있어 실패 시 전체 롤백)
+
+### 스키마 변경 절차 (Alembic 도입 전)
+1. ERDCloud 수정 → 2. `data/schema.sql` 수정 → 3. `app/models/` 수정 → 4. `uv run pytest tests/db` 통과
+5. 이미 데이터가 있는 RDS에는 `ALTER TABLE` 스크립트를 별도로 작성해 적용한다 (`schema.sql`은 빈 DB용)
+
+### 연결
+- 드라이버: **psycopg v3** 하나만 (`postgresql+psycopg`). LangGraph Postgres checkpointer와 같은 드라이버. `asyncpg` 추가 금지.
+- 접속 URL: `settings.database_url` — `POSTGRES_*`로 `sqlalchemy.URL.create` 조립(비밀번호 이스케이프), `sslmode`는 `POSTGRES_SSLMODE`.
+  하나라도 비어 있으면 `None` → DB 없이 기동하고 DB 의존 API는 503.
+- RDS는 SSL을 강제하므로 `POSTGRES_SSLMODE=require`(또는 RDS CA 번들과 함께 `verify-full`).
+- `app/db/session.py`의 `database`(`Database` 홀더)를 `app/main.py` lifespan에서 `connect()` / `disconnect()` 한다.
+  engine 생성은 접속하지 않으므로 DB가 꺼져 있어도 서버는 뜬다. 접속 타임아웃 5초.
+- 세션은 `DbSessionDep`로 주입한다. **요청 단위 트랜잭션**(`sessionmaker.begin()`): 정상 종료 시 commit, 예외 시 rollback.
+  repository/service에서 `commit()`을 호출하지 않는다.
+- DB 접속 실패(`sqlalchemy.exc.OperationalError`)는 `app/api/errors.py`가 503 `Database unavailable`로 변환한다.
+- `/health`는 항상 200이고 `database: ok | unavailable | not_configured`로 DB 상태만 알려준다 (liveness가 DB 장애로 재시작하지 않도록).
+
+```python
+# app/api/deps.py — 세션 → repository → service 조립
+async def get_product_service(session: DbSessionDep) -> ProductService:
+    return ProductService(ProductRepository(session))
+
+
+# app/repositories/product_repository.py — SQLAlchemy 2.0 스타일
+class ProductRepository:
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def list(self, *, limit: int, offset: int) -> list[Product]:
+        stmt = select(Product).order_by(Product.product_id).limit(limit).offset(offset)
+        return list(await self._session.scalars(stmt))
+```
+
+### ORM 모델 규칙
+- `Mapped[...]` + `mapped_column`. NOT NULL 여부는 `Mapped[T]` / `Mapped[T | None]`로 표현.
+- PK·FK·UNIQUE·CHECK는 `__table_args__`에 `schema.sql`과 **같은 이름**으로 명시.
+  단, `CheckConstraint`는 naming convention이 `%(constraint_name)s`를 쓰므로 짧은 이름만 준다
+  (`name="source_system"` → `rca_data_source_source_system_check`).
+- `relationship()`은 필요한 도메인을 구현할 때 추가한다 (lazy load는 async에서 에러 → `selectinload` 등 명시적 로딩).
+
+### 네이밍 규칙
+- `lower_case_snake`
+- 테이블명 단수형: `post`, `user`, `post_like`
+- 관련 테이블은 prefix로 묶기: `payment_account`, `payment_bill`
+- `datetime`은 `_at`, `date`는 `_date` 접미사
+- 같은 FK는 모든 테이블에서 같은 컬럼명 사용 (`profile_id`를 어떤 곳은 `user_id`로 쓰지 않기)
+
+### SQL 우선, Pydantic은 그다음
+- join, 집계, JSON 형태 가공은 SQL에서 한다 — Postgres가 CPython보다 빠르다.
+- Pydantic은 응답 검증용으로만 쓰고, 데이터 변환 도구로 쓰지 않는다.
+
+## Background work — BackgroundTasks vs Celery
+
+| BackgroundTasks를 쓸 때                  | Celery / Arq / RQ를 쓸 때                   |
+|------------------------------------------|--------------------------------------------|
+| 1초 미만 작업                             | 수 초~수 분 걸리는 작업                      |
+| 실패해도 조용히 버려도 됨                  | 재시도, dead-letter, 모니터링 필요           |
+| 프로세스 내 작업 (메일 발송, 로그 기록)     | CPU-heavy 또는 별도 풀 필요                  |
+| 스케줄링 불필요                           | cron, ETA, rate limit 필요                  |
+
+```python
+from fastapi import BackgroundTasks
+
+
+@router.post("/signup")
+async def signup(data: SignupIn, bg: BackgroundTasks, service: UserServiceDep) -> UserResponse:
+    user = await service.create_user(data)
+    bg.add_task(send_welcome_email, user.email)  # fire-and-forget, 같은 프로세스
+    return user
+```
+
+> BackgroundTasks는 **응답 전송 후 같은 워커 프로세스에서** 실행된다. 워커가 죽으면 작업도 사라지고
+> 재시도도 없다. 장애 알림을 받아야 할 작업에는 쓰지 않는다.
+
+## Testing
+
+### 처음부터 async client 사용
+`httpx.AsyncClient` + `ASGITransport` + `@pytest.mark.anyio`.
+anyio pytest 플러그인은 FastAPI 의존성으로 이미 설치되어 있으므로 **pytest-asyncio를 추가하지 않는다.**
+Starlette `TestClient`는 쓰지 않는다.
+
+```python
+# tests/conftest.py
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+@pytest.fixture
+async def client() -> AsyncIterator[AsyncClient]:
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        yield ac
+
+
+# tests/test_health.py
+@pytest.mark.anyio
+async def test_health_check(client: AsyncClient) -> None:
+    response = await client.get("/health")
+    assert response.status_code == 200
+```
+
+> **Don't** `async_asgi_testclient` 사용 — 유지보수 중단.
+
+### DB 통합 테스트 — `tests/db/`
+DB를 mock하지 않는다. testcontainers로 `postgres:18`을 띄우고 `data/schema.sql`을 적용한다 (세션당 1회, Docker 없으면 skip).
+`database` fixture가 `get_database`를 테스트 DB로 override하고, 테스트가 끝나면 모든 테이블을 `TRUNCATE ... RESTART IDENTITY`한다.
+
+```python
+async def test_get_product(client: AsyncClient, database: Database) -> None:
+    async for session in database.session():
+        await session.execute(insert(Product), [{"product_name": "제품 1", ...}])
+
+    response = await client.get("/api/v1/products/1")
+    assert response.status_code == 200
+```
+
+### 테스트에서 의존성 교체
+내부 구현을 monkeypatch하지 않고 FastAPI의 `dependency_overrides`를 쓴다.
+
+```python
+from app.core.config import Settings, get_settings
+from app.main import app
+
+
+@pytest.fixture
+def _override_settings():
+    app.dependency_overrides[get_settings] = lambda: Settings(APP_ENV="dev")
+    yield
+    app.dependency_overrides.clear()
+```
+
+## Migrations — Alembic (도입 예정)
+
+현재는 `data/schema.sql` + 수동 `ALTER` 스크립트로 관리한다. Alembic 도입 시 첫 리비전은 `schema.sql`과 동일한 상태를 기준(baseline)으로 `stamp`한다.
+
+- 마이그레이션은 정적이고 되돌릴 수 있어야 한다 (`downgrade` 필수).
+- async 템플릿 사용: `uv run alembic init -t async migrations` (레포 루트 `migrations/`)
+- `migrations/env.py`의 `target_metadata`는 `app.db.base.Base.metadata`, URL은 `settings.database_url`.
+- 파일명은 날짜 + 설명:
+  ```ini
+  # alembic.ini
+  file_template = %%(year)d-%%(month).2d-%%(day).2d_%%(slug)s
+  ```
+  → `2026-12-01_add_post_content_idx.py`
+
+## API documentation
+
+### 운영 환경에서 docs 숨기기
+`app/main.py`에 적용되어 있다. `APP_ENV=prod`이면 `/docs`, `/redoc`, `/openapi.json`이 비활성화된다.
+
+```python
+SHOW_DOCS_IN = {"local", "dev"}
+
+app = FastAPI(
+    ...,
+    openapi_url="/openapi.json" if settings.APP_ENV in SHOW_DOCS_IN else None,
+)
+```
+
+### 엔드포인트 문서화
+```python
+from fastapi import APIRouter, status
+
+router = APIRouter(prefix="/items", tags=["items"])
+
+
+@router.post(
+    "",
+    status_code=status.HTTP_201_CREATED,
+    summary="Create an item",
+    description="Creates an item owned by the authenticated user.",
+    responses={
+        status.HTTP_400_BAD_REQUEST: {"model": ErrorResponse, "description": "Validation error"},
+        status.HTTP_409_CONFLICT: {"model": ErrorResponse, "description": "Slug already exists"},
+    },
+)
+async def create_item(payload: ItemCreate, service: ItemServiceDep) -> ItemResponse: ...
+```
+
+## Linting
+
+```shell
+uv run ruff check --fix .
+uv run ruff format .
+```
+
+설정은 `pyproject.toml`의 `[tool.ruff]` (line-length 100, target py312, rules `E,F,I,UP,B`).
+커밋 전 위 두 명령과 `uv run pytest`가 통과해야 한다.
+
+---
+
+## Anti-patterns — AI 에이전트가 자주 하는 실수
+
+diff를 리뷰할 때 아래 항목을 확인한다.
+
+| Anti-pattern | 문제 | 해결 |
+|---|---|---|
+| `async def` 안에서 `requests.get(...)` | 이벤트 루프 블로킹 (`requests`는 sync) | `httpx.AsyncClient` 또는 `await run_in_threadpool(requests.get, ...)` |
+| `async def` 안에서 `time.sleep` / `open()` / sync DB 드라이버 | 이벤트 루프 블로킹 | `asyncio.sleep`, `aiofiles`, async 드라이버(psycopg async) |
+| 라우터에서 repository·DB 세션·ORM 모델 직접 사용 | 레이어 건너뛰기, 비즈니스 로직이 api에 흩어짐 | `api → services → repositories` 순서로만 호출 |
+| services에서 `HTTPException` / `Request` 사용 | 비즈니스 레이어가 HTTP에 묶임 | 도메인 예외를 raise하고 api 레이어(또는 exception handler)에서 HTTP로 변환 |
+| `from jose import jwt` | `python-jose` 유지보수 중단 | `import jwt` (PyJWT) |
+| `from async_asgi_testclient import TestClient` / Starlette `TestClient` | 유지보수 중단 / 이 프로젝트 표준 아님 | `httpx.AsyncClient` + `ASGITransport` |
+| `pytest-asyncio` 추가, `@pytest.mark.asyncio` | anyio 플러그인과 중복 | `@pytest.mark.anyio` |
+| `model_config = ConfigDict(json_encoders={...})` | Pydantic v2에서 deprecated | `@field_serializer` 또는 `Annotated[T, PlainSerializer(...)]` |
+| `Field(ge=18, default=None)` | 제약과 기본값 모순 | 필수/선택 중 하나만 |
+| `def get_user(id: int = Depends(...))` | legacy 형태, 기본값 관련 함정 | `user: Annotated[User, Depends(...)]` |
+| 라우트 본문 전체를 `except Exception`으로 감싸기 | 버그를 숨기고 500을 조용한 200으로 바꿈 | 구체적인 예외만 잡고 의미 있는 status로 `HTTPException` |
+| 장애 알림이 필요한 작업에 `BackgroundTasks` | 재시도 없음, 워커와 함께 사라짐 | Celery / Arq / RQ |
+| `async def` 안에서 sync ORM 세션 사용 | 루프 블로킹, 풀 데드락 가능 | `AsyncSession` |
+| Pydantic 모델을 반환하면서 같은 클래스로 `response_model=`도 지정 | 모델이 두 번 생성됨(검증 + 직렬화) | 반환 타입 어노테이션(`-> Model`)만 사용, 또는 dict/ORM 반환 + `response_model` |
+| `from app.services.post_service.helpers import ...` 같은 깊은 경로 import, `import *` | 결합도 증가, 리팩터링 어려움 | `from app.services import post_service` |
+| `os.getenv(...)`로 설정 직접 읽기, 모듈마다 `Settings()` 생성 | 설정 출처가 흩어짐 | `get_settings()` / `SettingsDep` |
+| `pip install`, `requirements.txt` 생성 | uv 환경과 어긋남, lock 불일치 | `uv add` + `uv.lock` 커밋 |
+| `.env` 커밋, `.env.example` 미동기화 | 비밀값 유출 / 다른 개발자 실행 실패 | `.env`는 gitignore, 키 추가 시 `.env.example` 갱신 |
+| `ChatOpenAI(...)` 등 chat model을 에이전트/서비스에서 직접 생성 | 키 주입·허용 모델 검증·캐시 우회 | `app.core.llm.get_model()` |
+| api 레이어에서 `app.agents` import, 그래프 직접 호출 | 레이어 건너뛰기 | `AgentServiceDep`로 services를 통해 호출 |
+| 에이전트 그래프를 `compile(checkpointer=...)`로 개별 메모리와 묶기 | lifespan의 공용 checkpointer/store(추후 Postgres)와 분리됨 | `compile()`만 하고 메모리는 lifespan 주입에 맡김 (테스트 제외) |
+| ORM `Base.metadata.create_all()`로 테이블 생성 | `data/schema.sql`(정본)과 어긋남, 코멘트에만 있던 제약 누락 | `schema.sql` 적용 (compose / `psql -f`) |
+| repository/service에서 `session.commit()` | 요청 단위 트랜잭션과 충돌, 부분 커밋 | `DbSessionDep`의 `begin()` 블록에 맡김 |
+| async 세션에서 `relationship` lazy load | `MissingGreenlet` 에러 | `selectinload` / `joinedload`로 명시적 로딩 |
+| `os.environ["LANGSMITH_TRACING"] = ...`, teddynote `logging.langsmith()` | 설정 우회, 마스킹(prod) 미적용, 전역 부작용 | `LANGSMITH_*` 설정 → `app/core/tracing.py` |
+| LangSmith `user_id`에 이메일·이름, 사용자 ID를 tag로 | 개인정보 외부 전송 / tag 카디널리티 폭증 | 내부 ID를 `metadata.user_id`로만 |
+| 인증 도입 후에도 body `user_id`를 신뢰 | 다른 사용자로 위장 가능 | `get_authenticated_user_id` 결과 우선 (`resolve_end_user`) |
+| `BaseHTTPMiddleware`로 미들웨어 작성 | SSE 스트리밍 응답 문제, contextvar 전달 불안정 | 순수 ASGI 미들웨어 (`app/api/middleware.py` 참고) |
+| 에이전트 메시지·프롬프트·툴 인자, 요청 body를 로그에 기록 | 제조 데이터·개인정보 유출 (CloudWatch 등) | 메타데이터만 (`AgentRunLogger`, access 로그) |
+| `logger.info(f"... {value}")`, `print()` | JSON 필드 검색 불가, 포맷 우회 | 고정 메시지 + `extra={...}` |
+| `asyncpg` 추가 | LangGraph Postgres checkpointer(psycopg)와 드라이버 이원화 | `psycopg[binary,pool]` |
+| 통합 테스트에서 DB mock | mock과 실제 동작이 어긋나 운영에서 터짐 | 실제 DB(testcontainers, 임시 스키마) + 인증/외부 서비스만 `dependency_overrides` |
+
+## Quick reference
+
+| 상황                                  | 해결                                                |
+|--------------------------------------|-----------------------------------------------------|
+| Non-blocking I/O                     | `async def` 라우트 + `await`                         |
+| Blocking I/O (async 클라이언트 없음)   | `def` 라우트 (threadpool)                            |
+| async 라우트에서 sync 라이브러리 호출   | `await run_in_threadpool(fn, *args)`                |
+| CPU-intensive 작업                    | Celery / Arq / RQ 워커                               |
+| 새 API 추가                           | schemas → (models → repositories) → services → deps → `api/v1/{domain}.py` → `api/v1/router.py` |
+| DB 기준 요청 검증                      | 조회 + 검증 + 반환하는 의존성                          |
+| 검증 로직 재사용                       | 의존성 체이닝                                        |
+| 의존성 주입                            | `Annotated[T, Depends(...)]` (`app/api/deps.py`)    |
+| 요청 단위 의존성 캐시                   | 기본 동작 — 같은 `Depends(x)`는 한 번 실행             |
+| 설정 읽기                              | `SettingsDep` / `get_settings()` (`app/core/config.py`) |
+| 비밀값                                 | `SecretStr` + `.env` (커밋 금지)                     |
+| 커스텀 datetime 직렬화                  | `@field_serializer` (`app/schemas/base.py`)         |
+| 짧은 fire-and-forget 작업              | `BackgroundTasks`                                   |
+| 신뢰성/스케줄/무거운 작업               | Celery / Arq / RQ                                   |
+| JWT decode                           | `PyJWT` (`import jwt`)                              |
+| Async DB                             | SQLAlchemy 2.x async (`AsyncSession`) + psycopg v3  |
+| DB 세션 주입                            | `DbSessionDep` (요청 단위 트랜잭션)                   |
+| 스키마 변경                             | ERD → `data/schema.sql` → `app/models/` → `pytest tests/db` |
+| 로컬 DB                                | `docker compose up -d` (`down -v`로 재생성)          |
+| 로그 남기기                             | `logging.getLogger(__name__)` + `extra={...}`        |
+| 요청·실행 ID를 로그에 붙이기              | `bind_log_context(...)` (요청 ID는 미들웨어가 자동)     |
+| LangSmith 트레이싱 켜기                  | `LANGSMITH_TRACING=true` + `LANGSMITH_API_KEY`       |
+| 사용자별 트레이스 보기                    | LangSmith 필터 `metadata_key = user_id`              |
+| 로그 → 트레이스                          | 로그의 `run_id` = LangSmith 루트 run id              |
+| 다른 트레이서(Langfuse 등) 추가           | `get_agent_service`에서 `AgentService(callbacks=[...])` |
+| 새 에이전트 추가                        | `app/agents/{name}.py` → `agent_registry.register(...)` |
+| 에이전트에서 LLM 사용                   | `get_model(config["configurable"]["model"])`        |
+| 에이전트 대화 메모리                     | lifespan이 주입하는 checkpointer/store (`AGENT_MEMORY_BACKEND`) |
+| HTTP 테스트 클라이언트                  | `httpx.AsyncClient` + `ASGITransport` + `@pytest.mark.anyio` |
+| 테스트에서 의존성 교체                  | `app.dependency_overrides[dep] = fake`              |
+| 의존성 추가                            | `uv add` / `uv add --dev`                           |
+| Lint + format                        | `uv run ruff check --fix .` + `uv run ruff format .` |

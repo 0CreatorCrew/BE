@@ -1,0 +1,77 @@
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.agents import agent_registry
+from app.agents.memory import open_checkpointer, open_store
+from app.api import health
+from app.api.errors import register_exception_handlers
+from app.api.middleware import REQUEST_ID_HEADER, RequestLoggingMiddleware
+from app.api.v1.router import api_router
+from app.core.config import get_settings
+from app.core.logging_config import configure_logging
+from app.core.tracing import tracing
+from app.db import database
+
+logger = logging.getLogger(__name__)
+
+# 이 환경에서만 /docs, /redoc, /openapi.json 노출
+SHOW_DOCS_IN = {"local", "dev"}
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    settings = get_settings()
+    # uvicorn.run(app)처럼 앱 import 후 uvicorn이 로깅을 다시 설정하는 경우에도 우리 설정이 이기도록
+    configure_logging(settings)
+    tracing.configure(settings)
+    if settings.database_url is not None:
+        database.connect(settings.database_url)
+    else:
+        logger.warning("POSTGRES_* settings are missing; starting without a database")
+    try:
+        async with open_checkpointer(settings) as checkpointer, open_store(settings) as store:
+            await agent_registry.load_all()
+            agent_registry.attach_memory(checkpointer, store)
+            yield
+    finally:
+        tracing.shutdown()
+        await database.disconnect()
+
+
+def create_app() -> FastAPI:
+    settings = get_settings()
+    configure_logging(settings)
+
+    app = FastAPI(
+        title=settings.APP_NAME,
+        version=settings.APP_VERSION,
+        debug=settings.DEBUG,
+        lifespan=lifespan,
+        openapi_url="/openapi.json" if settings.APP_ENV in SHOW_DOCS_IN else None,
+    )
+
+    if settings.CORS_ORIGINS:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=settings.CORS_ORIGINS,
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+            # 프론트가 응답의 요청 ID를 읽어 문의 시 전달할 수 있게
+            expose_headers=[REQUEST_ID_HEADER],
+        )
+    # 마지막에 추가한 미들웨어가 가장 바깥 → CORS preflight까지 모든 요청을 기록
+    app.add_middleware(RequestLoggingMiddleware)
+
+    register_exception_handlers(app)
+    app.include_router(health.router)
+    app.include_router(api_router, prefix=settings.API_V1_PREFIX)
+
+    return app
+
+
+app = create_app()
