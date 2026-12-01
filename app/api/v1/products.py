@@ -1,0 +1,28 @@
+from typing import Annotated
+
+from fastapi import APIRouter, Query, status
+
+from app.api.deps import ProductServiceDep
+from app.schemas.product import ProductListResponse, ProductResponse
+
+router = APIRouter(prefix="/products", tags=["products"])
+
+_DB_UNAVAILABLE = {status.HTTP_503_SERVICE_UNAVAILABLE: {"description": "DB 미설정"}}
+
+
+@router.get("", summary="제품 목록", responses=_DB_UNAVAILABLE)
+async def list_products(
+    service: ProductServiceDep,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> ProductListResponse:
+    return await service.list_products(limit=limit, offset=offset)
+
+
+@router.get(
+    "/{product_id}",
+    summary="제품 단건 조회",
+    responses={status.HTTP_404_NOT_FOUND: {"description": "제품 없음"}, **_DB_UNAVAILABLE},
+)
+async def get_product(product_id: int, service: ProductServiceDep) -> ProductResponse:
+    return await service.get_product(product_id)

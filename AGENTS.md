@@ -10,12 +10,13 @@
 - FastAPI 기반 API 서버, **Layered Architecture** (`app/` 아래 레이어별 패키지)
 - **LangGraph 에이전트 서비스** 골격 포함 ([agent-service-toolkit](https://github.com/JoshuaC215/agent-service-toolkit) 구조 차용) — 실제 에이전트는 아직 없음
 - Python **3.12** 고정, 환경/의존성 관리는 **uv만** 사용
-- DB: PostgreSQL(AWS RDS) **도입 예정** — 현재는 DB 연동 없음
+- DB: PostgreSQL — 로컬은 Docker `postgres:18`(`compose.yaml`), 배포는 AWS RDS. 스키마 정본은 `db/schema.sql`
 
 ```shell
 uv sync                                  # 의존성 설치 (.venv 생성)
 uv run uvicorn app.main:app --reload     # 개발 서버 (http://localhost:8000)
-uv run pytest                            # 테스트
+docker compose up -d                     # 로컬 PostgreSQL 18 (첫 기동 시 db/schema.sql 적용)
+uv run pytest                            # 테스트 (Docker가 켜져 있으면 DB 통합 테스트 포함)
 uv run ruff check --fix .                # 린트
 uv run ruff format .                     # 포맷
 uv add <pkg> / uv add --dev <pkg>        # 의존성 추가
@@ -45,7 +46,10 @@ uv add <pkg> / uv add --dev <pkg>        # 의존성 추가
 | langgraph         | 1.2                | 에이전트 그래프. checkpointer/store로 대화 메모리             |
 | langchain-core    | 1.8                | 메시지 타입(`HumanMessage`, `AIMessage` …), `RunnableConfig` |
 | langchain-openai  | 1.8                | `ChatOpenAI` — 직접 생성 금지, `get_model()` 사용             |
-| SQLAlchemy        | 2.0 — **도입 예정** | async API(`AsyncSession`, `async_sessionmaker`) + `psycopg`(v3) |
+| PostgreSQL        | 18 (로컬 Docker) / RDS | 스키마 정본 `db/schema.sql`                               |
+| SQLAlchemy        | 2.1 (`[asyncio]`)  | async API(`AsyncSession`, `async_sessionmaker`), 2.0 스타일 `select()` |
+| psycopg           | 3.3 (`[binary]`)   | 유일한 PostgreSQL 드라이버 (`postgresql+psycopg`). `asyncpg` 금지 |
+| testcontainers    | 4.15 (dev)         | DB 통합 테스트용 `postgres:18` 컨테이너                      |
 | langgraph-checkpoint-postgres | **도입 예정** | 에이전트 메모리 Postgres 저장. psycopg v3 전용        |
 | Alembic           | **도입 예정**       | async 템플릿                                                |
 | PyJWT             | **도입 예정**       | `python-jose` 사용 금지(유지보수 중단)                       |
@@ -78,17 +82,28 @@ app/
 │   ├── memory.py        # checkpointer / store 생성 (memory | postgres)
 │   ├── messages.py      # LangChain 메시지 ↔ ChatMessage 변환
 │   └── {agent_name}.py  # 에이전트 그래프 (추가 예정)
-├── repositories/        # [Data Access] DB 쿼리 (도입 예정)
+├── repositories/        # [Data Access] DB 쿼리. AsyncSession은 여기서만
+│   ├── product_repository.py  # 샘플 도메인
 │   └── {domain}_repository.py
-├── models/              # SQLAlchemy ORM 모델 (도입 예정)
-│   └── {domain}.py
+├── models/              # SQLAlchemy ORM 모델 35개 (db/schema.sql을 따른다)
+│   ├── master.py        # product, material, equipment, process, people, campaign
+│   ├── product_standard.py / manufacturing_order.py / batch_record.py / quality.py / incident.py
+│   └── __init__.py      # 전체 import → Base.metadata 등록
 ├── schemas/             # Pydantic 요청/응답 DTO
 │   ├── base.py          # 공용 CustomModel (필요 시 생성)
 │   └── {domain}.py
-└── db/                  # engine / session / Base (도입 예정)
+└── db/
+    ├── base.py          # Base + naming convention
+    └── session.py       # Database 홀더 (engine / 요청 단위 세션) + database 싱글톤
+db/
+└── schema.sql           # PostgreSQL DDL 정본 (ERDCloud ERD261123에서 생성)
+compose.yaml             # 로컬 postgres:18
 tests/
 ├── conftest.py          # anyio_backend, client, fake_registry(echo 에이전트) fixture
-└── test_{domain}.py
+├── test_{domain}.py     # DB 불필요한 테스트
+└── db/                  # testcontainers postgres:18 통합 테스트 (Docker 없으면 skip)
+    ├── conftest.py      # postgres_url(세션 스코프), database(get_database override + TRUNCATE)
+    └── test_schema.py   # schema.sql ↔ ORM 일치 검사
 ```
 
 ### 레이어 의존 규칙
@@ -101,20 +116,21 @@ api  ──▶  services  ──┬──▶  repositories  ──▶  db / mode
 
 - `api`는 `services`만 호출한다. 라우터에서 repository·DB 세션·ORM 모델을 직접 다루지 않는다.
 - `services`는 `repositories`를 통해서만 데이터에 접근한다. `fastapi`(`Request`, `HTTPException` 등)를 import하지 않는다.
-- `repositories`만 `AsyncSession`을 사용한다. 비즈니스 판단을 넣지 않는다.
+- `repositories`만 `AsyncSession`을 사용한다. 비즈니스 판단을 넣지 않는다. `commit()`도 하지 않는다 (트랜잭션은 요청 단위).
+- `app/api/deps.py`는 조립 지점(composition root)이다. 세션 → repository → service를 여기서만 엮는다.
 - `agents`는 `services`에서만 호출한다. api는 `agents`를 import하지 않는다 (`AgentRegistry` 주입은 `app/api/deps.py`에서만).
 - 역방향 import 금지 (예: services → api, repositories → services).
 - 라우터는 Pydantic 스키마를 반환한다. ORM 객체를 그대로 응답으로 노출하지 않는다.
 
 ### 새 도메인 추가 체크리스트 (예: `post`)
-1. `app/schemas/post.py` — `PostCreate`, `PostResponse` …
-2. `app/models/post.py` — ORM 모델 (DB 도입 후)
-3. `app/repositories/post_repository.py` — 쿼리
+1. `app/schemas/post.py` — `PostCreate`, `PostResponse` (`from_attributes=True`) …
+2. 테이블이 새로 필요하면 `db/schema.sql` → `app/models/` 순서로 추가 (아래 "스키마 변경 절차")
+3. `app/repositories/post_repository.py` — 쿼리 (`app/repositories/product_repository.py` 참고)
 4. `app/services/post_service.py` — 비즈니스 로직
 5. `app/api/deps.py` — `PostServiceDep` 등 의존성
 6. `app/api/v1/post.py` — `router = APIRouter(prefix="/posts", tags=["posts"])`
 7. `app/api/v1/router.py` — `api_router.include_router(post.router)`
-8. `tests/test_post.py`
+8. `tests/db/test_post.py` — 실제 DB로 테스트 (`database` fixture)
 
 ### Import 규칙
 절대 경로(`app.`)만 사용. 다른 모듈의 것을 가져올 때는 모듈 이름을 드러낸다. `import *` 금지.
@@ -386,46 +402,54 @@ def decode_token(token: str) -> dict:
         raise InvalidCredentials() from exc
 ```
 
-## Database — PostgreSQL(RDS) + SQLAlchemy 2.0 async (도입 예정)
+## Database — PostgreSQL + SQLAlchemy 2.x async
 
-현재 DB 연동 없음. 도입 시 아래 위치/패턴을 따른다.
+### 스키마
+- **정본은 `db/schema.sql`** (ERDCloud [ERD261123](https://www.erdcloud.com/d/cw6cACeMK35PEp39Z)에서 생성, 테이블 35개).
+  ERD 컬럼 코멘트에만 있던 UNIQUE·CHECK·복합 FK(`rca_root_cause → rca_hypothesis`)도 들어 있다.
+- ORM(`app/models/`)은 SQL을 **따라간다**. ORM으로 DDL을 만들지 않는다 (`Base.metadata.create_all` 금지).
+- `tests/db/test_schema.py`가 실제 PostgreSQL 18에 `schema.sql`을 적용해 ORM과 컬럼·타입·nullable·PK·FK·UNIQUE·CHECK를 비교한다.
+- 로컬: `docker compose up -d` → 빈 볼륨일 때 `/docker-entrypoint-initdb.d`로 자동 적용. 재생성은 `docker compose down -v && docker compose up -d`
+- RDS: `psql "host=<endpoint> dbname=<db> user=<user> sslmode=require" -v ON_ERROR_STOP=1 -f db/schema.sql` (트랜잭션으로 감싸져 있어 실패 시 전체 롤백)
 
-- 드라이버: **psycopg v3** (`uv add "sqlalchemy[asyncio]" "psycopg[binary,pool]"`).
-  LangGraph Postgres checkpointer가 psycopg 전용이라 SQLAlchemy도 같은 드라이버로 통일한다. `asyncpg` 추가 금지.
-- 접속 URL: `settings.database_url` (`POSTGRES_*` 환경변수로 조립, `postgresql+psycopg://...`). 값이 없으면 `None`.
-- engine은 `app/db/session.py`에서 만들고, `app/main.py`의 `lifespan` 종료 시 `await engine.dispose()`로 정리한다.
-- DB 세션은 `app/api/deps.py`의 `DbSessionDep`로 주입하고, **repositories에서만** 사용한다.
+### 스키마 변경 절차 (Alembic 도입 전)
+1. ERDCloud 수정 → 2. `db/schema.sql` 수정 → 3. `app/models/` 수정 → 4. `uv run pytest tests/db` 통과
+5. 이미 데이터가 있는 RDS에는 `ALTER TABLE` 스크립트를 별도로 작성해 적용한다 (`schema.sql`은 빈 DB용)
+
+### 연결
+- 드라이버: **psycopg v3** 하나만 (`postgresql+psycopg`). LangGraph Postgres checkpointer와 같은 드라이버. `asyncpg` 추가 금지.
+- 접속 URL: `settings.database_url` — `POSTGRES_*`로 `sqlalchemy.URL.create` 조립(비밀번호 이스케이프), `sslmode`는 `POSTGRES_SSLMODE`.
+  하나라도 비어 있으면 `None` → DB 없이 기동하고 DB 의존 API는 503.
+- RDS는 SSL을 강제하므로 `POSTGRES_SSLMODE=require`(또는 RDS CA 번들과 함께 `verify-full`).
+- `app/db/session.py`의 `database`(`Database` 홀더)를 `app/main.py` lifespan에서 `connect()` / `disconnect()` 한다.
+  engine 생성은 접속하지 않으므로 DB가 꺼져 있어도 서버는 뜬다. 접속 타임아웃 5초.
+- 세션은 `DbSessionDep`로 주입한다. **요청 단위 트랜잭션**(`sessionmaker.begin()`): 정상 종료 시 commit, 예외 시 rollback.
+  repository/service에서 `commit()`을 호출하지 않는다.
+- DB 접속 실패(`sqlalchemy.exc.OperationalError`)는 `app/api/errors.py`가 503 `Database unavailable`로 변환한다.
+- `/health`는 항상 200이고 `database: ok | unavailable | not_configured`로 DB 상태만 알려준다 (liveness가 DB 장애로 재시작하지 않도록).
 
 ```python
-# app/db/session.py
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-
-engine = create_async_engine(get_settings().database_url, pool_pre_ping=True)
-SessionFactory = async_sessionmaker(engine, expire_on_commit=False)
+# app/api/deps.py — 세션 → repository → service 조립
+async def get_product_service(session: DbSessionDep) -> ProductService:
+    return ProductService(ProductRepository(session))
 
 
-async def get_db() -> AsyncIterator[AsyncSession]:
-    async with SessionFactory() as session:
-        yield session
+# app/repositories/product_repository.py — SQLAlchemy 2.0 스타일
+class ProductRepository:
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def list(self, *, limit: int, offset: int) -> list[Product]:
+        stmt = select(Product).order_by(Product.product_id).limit(limit).offset(offset)
+        return list(await self._session.scalars(stmt))
 ```
 
-```python
-# app/db/base.py
-from sqlalchemy import MetaData
-from sqlalchemy.orm import DeclarativeBase
-
-POSTGRES_INDEXES_NAMING_CONVENTION = {
-    "ix": "%(column_0_label)s_idx",
-    "uq": "%(table_name)s_%(column_0_name)s_key",
-    "ck": "%(table_name)s_%(constraint_name)s_check",
-    "fk": "%(table_name)s_%(column_0_name)s_fkey",
-    "pk": "%(table_name)s_pkey",
-}
-
-
-class Base(DeclarativeBase):
-    metadata = MetaData(naming_convention=POSTGRES_INDEXES_NAMING_CONVENTION)
-```
+### ORM 모델 규칙
+- `Mapped[...]` + `mapped_column`. NOT NULL 여부는 `Mapped[T]` / `Mapped[T | None]`로 표현.
+- PK·FK·UNIQUE·CHECK는 `__table_args__`에 `schema.sql`과 **같은 이름**으로 명시.
+  단, `CheckConstraint`는 naming convention이 `%(constraint_name)s`를 쓰므로 짧은 이름만 준다
+  (`name="source_system"` → `rca_data_source_source_system_check`).
+- `relationship()`은 필요한 도메인을 구현할 때 추가한다 (lazy load는 async에서 에러 → `selectinload` 등 명시적 로딩).
 
 ### 네이밍 규칙
 - `lower_case_snake`
@@ -491,6 +515,19 @@ async def test_health_check(client: AsyncClient) -> None:
 
 > **Don't** `async_asgi_testclient` 사용 — 유지보수 중단.
 
+### DB 통합 테스트 — `tests/db/`
+DB를 mock하지 않는다. testcontainers로 `postgres:18`을 띄우고 `db/schema.sql`을 적용한다 (세션당 1회, Docker 없으면 skip).
+`database` fixture가 `get_database`를 테스트 DB로 override하고, 테스트가 끝나면 모든 테이블을 `TRUNCATE ... RESTART IDENTITY`한다.
+
+```python
+async def test_get_product(client: AsyncClient, database: Database) -> None:
+    async for session in database.session():
+        await session.execute(insert(Product), [{"product_name": "제품 1", ...}])
+
+    response = await client.get("/api/v1/products/1")
+    assert response.status_code == 200
+```
+
 ### 테스트에서 의존성 교체
 내부 구현을 monkeypatch하지 않고 FastAPI의 `dependency_overrides`를 쓴다.
 
@@ -507,6 +544,8 @@ def _override_settings():
 ```
 
 ## Migrations — Alembic (도입 예정)
+
+현재는 `db/schema.sql` + 수동 `ALTER` 스크립트로 관리한다. Alembic 도입 시 첫 리비전은 `schema.sql`과 동일한 상태를 기준(baseline)으로 `stamp`한다.
 
 - 마이그레이션은 정적이고 되돌릴 수 있어야 한다 (`downgrade` 필수).
 - async 템플릿 사용: `uv run alembic init -t async migrations` (레포 루트 `migrations/`)
@@ -591,6 +630,9 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | `ChatOpenAI(...)` 등 chat model을 에이전트/서비스에서 직접 생성 | 키 주입·허용 모델 검증·캐시 우회 | `app.core.llm.get_model()` |
 | api 레이어에서 `app.agents` import, 그래프 직접 호출 | 레이어 건너뛰기 | `AgentServiceDep`로 services를 통해 호출 |
 | 에이전트 그래프를 `compile(checkpointer=...)`로 개별 메모리와 묶기 | lifespan의 공용 checkpointer/store(추후 Postgres)와 분리됨 | `compile()`만 하고 메모리는 lifespan 주입에 맡김 (테스트 제외) |
+| ORM `Base.metadata.create_all()`로 테이블 생성 | `db/schema.sql`(정본)과 어긋남, 코멘트에만 있던 제약 누락 | `schema.sql` 적용 (compose / `psql -f`) |
+| repository/service에서 `session.commit()` | 요청 단위 트랜잭션과 충돌, 부분 커밋 | `DbSessionDep`의 `begin()` 블록에 맡김 |
+| async 세션에서 `relationship` lazy load | `MissingGreenlet` 에러 | `selectinload` / `joinedload`로 명시적 로딩 |
 | `asyncpg` 추가 | LangGraph Postgres checkpointer(psycopg)와 드라이버 이원화 | `psycopg[binary,pool]` |
 | 통합 테스트에서 DB mock | mock과 실제 동작이 어긋나 운영에서 터짐 | 실제 DB(testcontainers, 임시 스키마) + 인증/외부 서비스만 `dependency_overrides` |
 
@@ -613,7 +655,10 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | 짧은 fire-and-forget 작업              | `BackgroundTasks`                                   |
 | 신뢰성/스케줄/무거운 작업               | Celery / Arq / RQ                                   |
 | JWT decode                           | `PyJWT` (`import jwt`)                              |
-| Async DB                             | SQLAlchemy 2.0 async (`AsyncSession`) + psycopg v3  |
+| Async DB                             | SQLAlchemy 2.x async (`AsyncSession`) + psycopg v3  |
+| DB 세션 주입                            | `DbSessionDep` (요청 단위 트랜잭션)                   |
+| 스키마 변경                             | ERD → `db/schema.sql` → `app/models/` → `pytest tests/db` |
+| 로컬 DB                                | `docker compose up -d` (`down -v`로 재생성)          |
 | 새 에이전트 추가                        | `app/agents/{name}.py` → `agent_registry.register(...)` |
 | 에이전트에서 LLM 사용                   | `get_model(config["configurable"]["model"])`        |
 | 에이전트 대화 메모리                     | lifespan이 주입하는 checkpointer/store (`AGENT_MEMORY_BACKEND`) |

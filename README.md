@@ -5,6 +5,7 @@ FastAPI 기반 백엔드 서버 (Layered Architecture) + LangGraph 에이전트 
 ## Requirements
 
 - [uv](https://docs.astral.sh/uv/) (Python 3.12는 uv가 `.python-version` 기준으로 자동 설치)
+- Docker (로컬 PostgreSQL 18, DB 통합 테스트)
 
 ## Getting Started
 
@@ -12,10 +13,13 @@ FastAPI 기반 백엔드 서버 (Layered Architecture) + LangGraph 에이전트 
 # 1. 의존성 설치 (.venv 생성)
 uv sync
 
-# 2. 환경변수 설정
+# 2. 환경변수 설정 (POSTGRES_PASSWORD는 로컬용으로 아무 값이나 지정)
 cp .env.example .env
 
-# 3. 개발 서버 실행
+# 3. 로컬 PostgreSQL 18 기동 (첫 기동 시 db/schema.sql로 테이블 35개 생성)
+docker compose up -d
+
+# 4. 개발 서버 실행
 uv run uvicorn app.main:app --reload
 ```
 
@@ -23,6 +27,30 @@ uv run uvicorn app.main:app --reload
 - API docs (Swagger): http://localhost:8000/docs
 
 LLM을 쓰려면 `.env`에 `OPENAI_API_KEY`를 설정합니다. 키가 없어도 서버는 기동됩니다.
+`POSTGRES_*`가 비어 있어도 기동되며, 이때 `/health`는 `database: not_configured`, DB 의존 API는 503을 반환합니다.
+
+## Database
+
+스키마 정본은 [db/schema.sql](db/schema.sql)입니다 (ERDCloud [ERD261123](https://www.erdcloud.com/d/cw6cACeMK35PEp39Z) 기준).
+
+| 환경 | 적용 방법 |
+|---|---|
+| 로컬 | `docker compose up -d` — 빈 볼륨으로 처음 뜰 때 자동 적용 |
+| 로컬 재생성 | `docker compose down -v && docker compose up -d` (**데이터 삭제**) |
+| RDS | `psql "host=<endpoint> dbname=<db> user=<user> sslmode=require" -v ON_ERROR_STOP=1 -f db/schema.sql` (빈 DB에 1회) |
+
+배포 환경 `.env`/환경변수: `POSTGRES_HOST`(RDS 엔드포인트), `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_SSLMODE=require`
+
+스키마 변경 절차: ERDCloud → `db/schema.sql` → `app/models/` → `uv run pytest tests/db` (SQL과 ORM 일치 검사). 데이터가 있는 RDS에는 별도 `ALTER` 스크립트로 반영합니다.
+
+## Product API (샘플 도메인)
+
+DB 계층(repository → service → api) 패턴 예시입니다.
+
+| Method | Path | 설명 |
+|---|---|---|
+| GET | `/api/v1/products?limit=20&offset=0` | 제품 목록 (`limit` 1~100) |
+| GET | `/api/v1/products/{product_id}` | 제품 단건 (없으면 404) |
 
 ## Agent API
 
@@ -40,7 +68,7 @@ LLM을 쓰려면 `.env`에 `OPENAI_API_KEY`를 설정합니다. 키가 없어도
 ## Test / Lint
 
 ```bash
-uv run pytest
+uv run pytest            # Docker가 켜져 있으면 testcontainers로 postgres:18을 띄워 DB 통합 테스트까지 실행
 uv run ruff check .
 uv run ruff format .
 ```
@@ -64,18 +92,22 @@ app/
 │   ├── health.py     # GET /health
 │   └── v1/
 │       ├── router.py # /api/v1 하위 도메인 라우터 등록
-│       └── agents.py # /api/v1/agents
-├── services/         # [Business] 도메인 로직 (agent_service.py)
+│       ├── agents.py # /api/v1/agents
+│       └── products.py # /api/v1/products
+├── services/         # [Business] 도메인 로직
 ├── agents/           # [Agent] LangGraph 레지스트리, 대화 메모리, 메시지 변환
-├── repositories/     # [Data Access] DB 쿼리
-├── models/           # ORM 모델
+├── repositories/     # [Data Access] DB 쿼리 (AsyncSession은 여기서만)
+├── models/           # ORM 모델 35개 (db/schema.sql을 따름)
 ├── schemas/          # Pydantic 요청/응답 DTO
-└── db/               # DB engine / session
+└── db/               # Base, Database(engine / 요청 단위 세션)
+db/schema.sql         # PostgreSQL DDL 정본
+compose.yaml          # 로컬 postgres:18
 tests/
+└── db/               # DB 통합 테스트 (testcontainers)
 ```
 
 요청 흐름: `api` → `services` → `repositories` → `db/models` / `services` → `agents`
 
 새 에이전트 추가 방법은 [AGENTS.md](AGENTS.md#agents--langgraph) 참고.
 
-> DB(PostgreSQL RDS)는 아직 연동되지 않았습니다. 연동 시 `.env`의 `POSTGRES_*` 값을 채우고 `app/db/`에 engine/session을, `app/agents/memory.py`에 Postgres checkpointer/store를 추가합니다 (드라이버는 psycopg v3로 통일).
+> 에이전트 대화 메모리는 아직 in-memory입니다. Postgres로 옮길 때는 `app/agents/memory.py`의 postgres 분기를 구현합니다 (같은 DB, 드라이버는 psycopg v3).

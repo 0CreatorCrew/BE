@@ -1,0 +1,831 @@
+-- CreatorCrew BE 스키마 (PostgreSQL 18 / RDS PostgreSQL)
+-- 원본: ERDCloud ERD261123 https://www.erdcloud.com/d/cw6cACeMK35PEp39Z
+-- ERD 컬럼 코멘트에만 적힌 UNIQUE / CHECK / 복합 FK도 반영했다.
+-- 이 파일이 스키마 정본이다. 변경 시 app/models/와 tests/db/test_schema.py로 일치를 확인한다.
+--
+-- 로컬: docker compose up -d (빈 볼륨으로 처음 뜰 때 자동 적용)
+-- RDS : psql "host=... dbname=... user=... sslmode=require" -v ON_ERROR_STOP=1 -f db/schema.sql
+
+BEGIN;
+
+-- 제품 정보
+CREATE TABLE product (
+    product_id SERIAL NOT NULL,
+    product_name VARCHAR(200) NOT NULL,
+    dosage_form VARCHAR(50) NOT NULL,
+    description TEXT NOT NULL,
+    CONSTRAINT product_pkey PRIMARY KEY (product_id)
+);
+COMMENT ON TABLE product IS '제품 정보';
+COMMENT ON COLUMN product.product_id IS '제품 ID';
+COMMENT ON COLUMN product.product_name IS '제품명';
+COMMENT ON COLUMN product.dosage_form IS '제형';
+COMMENT ON COLUMN product.description IS '성상';
+
+-- 원료 정보
+CREATE TABLE material (
+    material_id SERIAL NOT NULL,
+    material_name VARCHAR(200) NOT NULL,
+    CONSTRAINT material_pkey PRIMARY KEY (material_id)
+);
+COMMENT ON TABLE material IS '원료 정보';
+COMMENT ON COLUMN material.material_id IS '원료 ID';
+COMMENT ON COLUMN material.material_name IS '원료명';
+
+-- 장비
+CREATE TABLE equipment (
+    equipment_id SERIAL NOT NULL,
+    equipment_name VARCHAR(200) NOT NULL,
+    CONSTRAINT equipment_pkey PRIMARY KEY (equipment_id)
+);
+COMMENT ON TABLE equipment IS '장비';
+COMMENT ON COLUMN equipment.equipment_id IS '장비 ID';
+COMMENT ON COLUMN equipment.equipment_name IS '장비명';
+
+-- 제품 표준서
+CREATE TABLE product_standard (
+    ps_id SERIAL NOT NULL,
+    product_id INTEGER NOT NULL,
+    indications TEXT NOT NULL,
+    dosage_admin TEXT NOT NULL,
+    standard_batch_size NUMERIC NOT NULL,
+    batch_size_unit VARCHAR(20) NOT NULL,
+    written_date DATE NOT NULL,
+    CONSTRAINT product_standard_pkey PRIMARY KEY (ps_id),
+    CONSTRAINT product_standard_product_id_fkey FOREIGN KEY (product_id) REFERENCES product (product_id)
+);
+COMMENT ON TABLE product_standard IS '제품 표준서';
+COMMENT ON COLUMN product_standard.ps_id IS '제품표준서 ID';
+COMMENT ON COLUMN product_standard.product_id IS '제품 ID';
+COMMENT ON COLUMN product_standard.indications IS '효능·효과';
+COMMENT ON COLUMN product_standard.dosage_admin IS '용법·용량';
+COMMENT ON COLUMN product_standard.standard_batch_size IS '배치 당 제조 수량';
+COMMENT ON COLUMN product_standard.batch_size_unit IS '제조 수량의 실단위 (e.g. 만 정)';
+COMMENT ON COLUMN product_standard.written_date IS '작성일자';
+
+-- 제품표준서별 원료 투입 기준량
+CREATE TABLE ps_formula (
+    ps_id INTEGER NOT NULL,
+    material_id INTEGER NOT NULL,
+    qty_per_unit NUMERIC NOT NULL,
+    qty_unit VARCHAR(20) NOT NULL,
+    CONSTRAINT ps_formula_pkey PRIMARY KEY (ps_id, material_id),
+    CONSTRAINT ps_formula_ps_id_fkey FOREIGN KEY (ps_id) REFERENCES product_standard (ps_id),
+    CONSTRAINT ps_formula_material_id_fkey FOREIGN KEY (material_id) REFERENCES material (material_id)
+);
+COMMENT ON TABLE ps_formula IS '제품표준서별 원료 투입 기준량';
+COMMENT ON COLUMN ps_formula.ps_id IS '제품표준서 ID';
+COMMENT ON COLUMN ps_formula.material_id IS '원료 ID';
+COMMENT ON COLUMN ps_formula.qty_per_unit IS '정당 원료 허가 분량';
+COMMENT ON COLUMN ps_formula.qty_unit IS '원료 투입 분량 실단위 (e.g. mg)';
+
+-- 사람
+CREATE TABLE people (
+    person_id INTEGER NOT NULL,
+    role VARCHAR(20),
+    person_name VARCHAR(20),
+    CONSTRAINT people_pkey PRIMARY KEY (person_id)
+);
+COMMENT ON TABLE people IS '사람';
+COMMENT ON COLUMN people.person_id IS '사람 ID';
+COMMENT ON COLUMN people.role IS '역할';
+COMMENT ON COLUMN people.person_name IS '사람 이름';
+
+-- 캠페인
+CREATE TABLE campaign (
+    campaign_id SERIAL NOT NULL,
+    campaign_no VARCHAR(50) NOT NULL,
+    CONSTRAINT campaign_pkey PRIMARY KEY (campaign_id),
+    CONSTRAINT campaign_campaign_no_key UNIQUE (campaign_no)
+);
+COMMENT ON TABLE campaign IS '캠페인';
+COMMENT ON COLUMN campaign.campaign_id IS '캠페인 ID';
+COMMENT ON COLUMN campaign.campaign_no IS '캠페인 번호. UNIQUE. Lek campaign 번호. 시작·종료일, 배치 수, 순번은 저장 안 함 (소속 배치의 작업 시간으로 계산)';
+
+-- 제조지시서
+CREATE TABLE manufacturing_order (
+    order_id SERIAL NOT NULL,
+    ps_id INTEGER NOT NULL,
+    instructor_id INTEGER NOT NULL,
+    batch_no VARCHAR(50) NOT NULL,
+    batch_size NUMERIC NOT NULL,
+    batch_size_unit VARCHAR(20) NOT NULL,
+    instructed_date DATE NOT NULL,
+    campaign_id INTEGER NOT NULL,
+    CONSTRAINT manufacturing_order_pkey PRIMARY KEY (order_id),
+    CONSTRAINT manufacturing_order_ps_id_fkey FOREIGN KEY (ps_id) REFERENCES product_standard (ps_id),
+    CONSTRAINT manufacturing_order_instructor_id_fkey FOREIGN KEY (instructor_id) REFERENCES people (person_id),
+    CONSTRAINT manufacturing_order_campaign_id_fkey FOREIGN KEY (campaign_id) REFERENCES campaign (campaign_id),
+    CONSTRAINT manufacturing_order_batch_no_key UNIQUE (batch_no)
+);
+COMMENT ON TABLE manufacturing_order IS '제조지시서';
+COMMENT ON COLUMN manufacturing_order.order_id IS '제조지시서 ID';
+COMMENT ON COLUMN manufacturing_order.ps_id IS '제품표준서 ID';
+COMMENT ON COLUMN manufacturing_order.instructor_id IS '제조지시자 ID';
+COMMENT ON COLUMN manufacturing_order.batch_no IS '제조 번호. UNIQUE: 제조번호는 중복될 수 없음';
+COMMENT ON COLUMN manufacturing_order.batch_size IS '배치 당 제조 수량';
+COMMENT ON COLUMN manufacturing_order.batch_size_unit IS '제조 수량의 실단위 (e.g. 한 정)';
+COMMENT ON COLUMN manufacturing_order.instructed_date IS '제조지시일자';
+COMMENT ON COLUMN manufacturing_order.campaign_id IS '캠페인 ID. 모든 배치는 캠페인에 속함. 단독 배치는 배치 1개짜리 캠페인 (Lek과 동일). 캠페인은 제품표준서와 무관한 배치 묶음. 같은 캠페인 배치는 연속 생산, 순번은 작업시작 시간으로 계산';
+
+-- 제조 지시서별 원료 기준량
+CREATE TABLE mo_material (
+    order_id INTEGER NOT NULL,
+    material_id INTEGER NOT NULL,
+    qty_per_batch NUMERIC NOT NULL,
+    qty_unit VARCHAR(20) NOT NULL,
+    CONSTRAINT mo_material_pkey PRIMARY KEY (order_id, material_id),
+    CONSTRAINT mo_material_order_id_fkey FOREIGN KEY (order_id) REFERENCES manufacturing_order (order_id),
+    CONSTRAINT mo_material_material_id_fkey FOREIGN KEY (material_id) REFERENCES material (material_id)
+);
+COMMENT ON TABLE mo_material IS '제조 지시서별 원료 기준량';
+COMMENT ON COLUMN mo_material.order_id IS '제조지시서 ID';
+COMMENT ON COLUMN mo_material.material_id IS '원료 ID';
+COMMENT ON COLUMN mo_material.qty_per_batch IS '배치당 원료 허가 분량';
+COMMENT ON COLUMN mo_material.qty_unit IS '원료 투입 분량 실단위(e.g. mg)';
+
+-- 공정
+CREATE TABLE process (
+    process_id INTEGER NOT NULL,
+    process_name VARCHAR(100) NOT NULL,
+    CONSTRAINT process_pkey PRIMARY KEY (process_id)
+);
+COMMENT ON TABLE process IS '공정';
+COMMENT ON COLUMN process.process_id IS '공정 ID';
+COMMENT ON COLUMN process.process_name IS '공정명';
+
+-- 제조지시서별 공정 기준
+CREATE TABLE mo_step (
+    step_no INTEGER NOT NULL,
+    order_id INTEGER NOT NULL,
+    yield_lower_limit NUMERIC(5,2) NOT NULL,
+    process_id INTEGER NOT NULL,
+    CONSTRAINT mo_step_pkey PRIMARY KEY (step_no, order_id),
+    CONSTRAINT mo_step_order_id_fkey FOREIGN KEY (order_id) REFERENCES manufacturing_order (order_id),
+    CONSTRAINT mo_step_process_id_fkey FOREIGN KEY (process_id) REFERENCES process (process_id)
+);
+COMMENT ON TABLE mo_step IS '제조지시서별 공정 기준';
+COMMENT ON COLUMN mo_step.step_no IS '공정 순서';
+COMMENT ON COLUMN mo_step.order_id IS '제조 ID';
+COMMENT ON COLUMN mo_step.yield_lower_limit IS '공정별 수율 하한 기준(%)';
+COMMENT ON COLUMN mo_step.process_id IS '공정 ID';
+
+-- 제조기록서
+CREATE TABLE batch_record (
+    record_id SERIAL NOT NULL,
+    recorder_id INTEGER NOT NULL,
+    mfg_date DATE,
+    order_id INTEGER NOT NULL,
+    batch_yield NUMERIC(5,2),
+    CONSTRAINT batch_record_pkey PRIMARY KEY (record_id),
+    CONSTRAINT batch_record_recorder_id_fkey FOREIGN KEY (recorder_id) REFERENCES people (person_id),
+    CONSTRAINT batch_record_order_id_fkey FOREIGN KEY (order_id) REFERENCES manufacturing_order (order_id),
+    CONSTRAINT batch_record_order_id_key UNIQUE (order_id)
+);
+COMMENT ON TABLE batch_record IS '제조기록서';
+COMMENT ON COLUMN batch_record.record_id IS '제조기록서 ID';
+COMMENT ON COLUMN batch_record.recorder_id IS '제조기록자 ID';
+COMMENT ON COLUMN batch_record.mfg_date IS '제조완료일자';
+COMMENT ON COLUMN batch_record.order_id IS '제조지시서 ID. UNIQUE: 제조지시서 1건당 제조기록서 1건';
+COMMENT ON COLUMN batch_record.batch_yield IS '배치 수율. 목표 수량 기준 전체 배치 수율 % (Lek batch_yield). 논문에 분자·분모 정의 없음. 배치 완료 후 기록';
+
+-- 원료 로트
+CREATE TABLE material_lot (
+    material_lot_no VARCHAR(50) NOT NULL,
+    material_id INTEGER NOT NULL,
+    CONSTRAINT material_lot_pkey PRIMARY KEY (material_lot_no, material_id),
+    CONSTRAINT material_lot_material_id_fkey FOREIGN KEY (material_id) REFERENCES material (material_id)
+);
+COMMENT ON TABLE material_lot IS '원료 로트';
+COMMENT ON COLUMN material_lot.material_lot_no IS '원료 로트 번호. 시험번호(입고 로트). Lek api_batch, smcc_batch, lactose_batch, starch_batch';
+COMMENT ON COLUMN material_lot.material_id IS '원료 ID';
+
+-- 제조기록서 원료 투입량
+CREATE TABLE br_material_usage (
+    record_id INTEGER NOT NULL,
+    material_lot_no VARCHAR(50) NOT NULL,
+    material_id INTEGER NOT NULL,
+    production_qty NUMERIC,
+    qty_unit VARCHAR(20),
+    deviation_reason TEXT,
+    calculation_basis TEXT,
+    CONSTRAINT br_material_usage_pkey PRIMARY KEY (record_id, material_lot_no, material_id),
+    CONSTRAINT br_material_usage_record_id_fkey FOREIGN KEY (record_id) REFERENCES batch_record (record_id),
+    CONSTRAINT br_material_usage_material_lot_no_fkey FOREIGN KEY (material_lot_no, material_id) REFERENCES material_lot (material_lot_no, material_id)
+);
+COMMENT ON TABLE br_material_usage IS '제조기록서 원료 투입량';
+COMMENT ON COLUMN br_material_usage.record_id IS '공정별 작업기록 ID';
+COMMENT ON COLUMN br_material_usage.material_lot_no IS '원료 로트 번호. 투입한 원료의 시험번호(입고 로트). 원료 로트 참조 → 로트별 시험 결과로 연결';
+COMMENT ON COLUMN br_material_usage.material_id IS '원료 ID';
+COMMENT ON COLUMN br_material_usage.production_qty IS '제조단위당 실사용량. Lek 적재분은 NULL (원본에 투입량 없음). 실제 기록은 앱에서 필수 입력';
+COMMENT ON COLUMN br_material_usage.qty_unit IS '제조단위의 실단위. production_qty가 NULL이면 함께 NULL';
+COMMENT ON COLUMN br_material_usage.deviation_reason IS '기준량과 다른경우의 사유';
+COMMENT ON COLUMN br_material_usage.calculation_basis IS '산출 근거';
+
+-- 제품표준서별 공정 기준
+CREATE TABLE ps_process_step (
+    step_no INTEGER NOT NULL,
+    ps_id INTEGER NOT NULL,
+    theoretical_output NUMERIC NOT NULL,
+    output_unit VARCHAR(20) NOT NULL,
+    yield_lower_limit NUMERIC(5,2) NOT NULL,
+    process_id INTEGER NOT NULL,
+    CONSTRAINT ps_process_step_pkey PRIMARY KEY (step_no, ps_id),
+    CONSTRAINT ps_process_step_ps_id_fkey FOREIGN KEY (ps_id) REFERENCES product_standard (ps_id),
+    CONSTRAINT ps_process_step_process_id_fkey FOREIGN KEY (process_id) REFERENCES process (process_id)
+);
+COMMENT ON TABLE ps_process_step IS '제품표준서별 공정 기준';
+COMMENT ON COLUMN ps_process_step.step_no IS '재품표준서 공정별 ID';
+COMMENT ON COLUMN ps_process_step.ps_id IS '제품표준서 ID';
+COMMENT ON COLUMN ps_process_step.theoretical_output IS '공정별 이론 생산량';
+COMMENT ON COLUMN ps_process_step.output_unit IS '이론 생산량 단위';
+COMMENT ON COLUMN ps_process_step.yield_lower_limit IS '공정별 수율 하한 기준(%)';
+COMMENT ON COLUMN ps_process_step.process_id IS '공정 ID';
+
+-- 제조기록서별 공정 기록
+CREATE TABLE br_step (
+    step_no INTEGER NOT NULL,
+    order_id INTEGER NOT NULL,
+    operator_id INTEGER NOT NULL,
+    verifier_id INTEGER NOT NULL,
+    work_desc TEXT NOT NULL,
+    actual_output NUMERIC NOT NULL,
+    yield_pct NUMERIC(6,3) NOT NULL,
+    yield_out_reason TEXT,
+    work_start TIMESTAMP NOT NULL,
+    work_end TIMESTAMP NOT NULL,
+    startup_waste_count INTEGER,
+    startup_waste_source TEXT,
+    CONSTRAINT br_step_pkey PRIMARY KEY (step_no, order_id),
+    CONSTRAINT br_step_step_no_fkey FOREIGN KEY (step_no, order_id) REFERENCES mo_step (step_no, order_id),
+    CONSTRAINT br_step_operator_id_fkey FOREIGN KEY (operator_id) REFERENCES people (person_id),
+    CONSTRAINT br_step_verifier_id_fkey FOREIGN KEY (verifier_id) REFERENCES people (person_id)
+);
+COMMENT ON TABLE br_step IS '제조기록서별 공정 기록';
+COMMENT ON COLUMN br_step.step_no IS '공정 순서';
+COMMENT ON COLUMN br_step.order_id IS '제조 ID';
+COMMENT ON COLUMN br_step.operator_id IS '주요 작업자 ID';
+COMMENT ON COLUMN br_step.verifier_id IS '확인자 ID';
+COMMENT ON COLUMN br_step.work_desc IS '작업 내용';
+COMMENT ON COLUMN br_step.actual_output IS '작업 결과';
+COMMENT ON COLUMN br_step.yield_pct IS '측정된 수율';
+COMMENT ON COLUMN br_step.yield_out_reason IS '수율관리기준 이탈시 사유';
+COMMENT ON COLUMN br_step.work_start IS '작업시작 시간';
+COMMENT ON COLUMN br_step.work_end IS '작업끝 시간';
+COMMENT ON COLUMN br_step.startup_waste_count IS '셋업 폐기 수량(정). 셋업 중 배제된 정제 수, 정. 타정 공정은 Process.csv startup_waste 적재 (br_tableting_summary에 중복 저장하지 않음)';
+COMMENT ON COLUMN br_step.startup_waste_source IS '셋업 폐기 출처. startup_waste_count 값의 출처. 예: Process.csv(타정기 계수), 기록서 수기 기재';
+
+-- 제품표준서별 공정 사용 장비
+CREATE TABLE ps_step_equipment (
+    step_no INTEGER NOT NULL,
+    ps_id INTEGER NOT NULL,
+    equipment_id INTEGER NOT NULL,
+    CONSTRAINT ps_step_equipment_pkey PRIMARY KEY (step_no, ps_id, equipment_id),
+    CONSTRAINT ps_step_equipment_step_no_fkey FOREIGN KEY (step_no, ps_id) REFERENCES ps_process_step (step_no, ps_id),
+    CONSTRAINT ps_step_equipment_equipment_id_fkey FOREIGN KEY (equipment_id) REFERENCES equipment (equipment_id)
+);
+COMMENT ON TABLE ps_step_equipment IS '제품표준서별 공정 사용 장비';
+COMMENT ON COLUMN ps_step_equipment.step_no IS '재품표준서 공정별 ID';
+COMMENT ON COLUMN ps_step_equipment.ps_id IS '제품표준서 ID';
+COMMENT ON COLUMN ps_step_equipment.equipment_id IS '장비 ID';
+
+-- 제조기록서별 공정 사용 장비
+CREATE TABLE br_step_equipment (
+    equipment_id INTEGER NOT NULL,
+    step_no INTEGER NOT NULL,
+    order_id INTEGER NOT NULL,
+    CONSTRAINT br_step_equipment_pkey PRIMARY KEY (equipment_id, step_no, order_id),
+    CONSTRAINT br_step_equipment_equipment_id_fkey FOREIGN KEY (equipment_id) REFERENCES equipment (equipment_id),
+    CONSTRAINT br_step_equipment_step_no_fkey FOREIGN KEY (step_no, order_id) REFERENCES br_step (step_no, order_id)
+);
+COMMENT ON TABLE br_step_equipment IS '제조기록서별 공정 사용 장비';
+COMMENT ON COLUMN br_step_equipment.equipment_id IS '장비 ID';
+COMMENT ON COLUMN br_step_equipment.step_no IS '공정 순서';
+COMMENT ON COLUMN br_step_equipment.order_id IS '제조 ID';
+
+-- IPC 항목
+CREATE TABLE ipc_item (
+    ipc_item_id SERIAL NOT NULL,
+    item_name VARCHAR(100) NOT NULL,
+    unit VARCHAR(20),
+    process_id INTEGER NOT NULL,
+    item_code VARCHAR(50) NOT NULL,
+    CONSTRAINT ipc_item_pkey PRIMARY KEY (ipc_item_id),
+    CONSTRAINT ipc_item_process_id_fkey FOREIGN KEY (process_id) REFERENCES process (process_id),
+    CONSTRAINT ipc_item_item_code_key UNIQUE (item_code)
+);
+COMMENT ON TABLE ipc_item IS 'IPC 항목';
+COMMENT ON COLUMN ipc_item.ipc_item_id IS 'IPC 항목 ID';
+COMMENT ON COLUMN ipc_item.item_name IS '항목명. 예: 경도, 붕해, 질량편차, 건조감량';
+COMMENT ON COLUMN ipc_item.unit IS '단위';
+COMMENT ON COLUMN ipc_item.process_id IS '공정 ID';
+COMMENT ON COLUMN ipc_item.item_code IS '항목 코드. UNIQUE. Lek 항목은 Lek 컬럼명 (예: tbl_min_hardness). 통계값마다 항목 1개';
+
+-- 제조기록서별 IPC 결과
+CREATE TABLE br_ipc_result (
+    test_seq INTEGER NOT NULL,
+    step_no INTEGER NOT NULL,
+    order_id INTEGER NOT NULL,
+    ipc_item_id INTEGER NOT NULL,
+    spec VARCHAR(200),
+    measured_value NUMERIC,
+    result_text TEXT,
+    judgement VARCHAR(10),
+    tested_at TIMESTAMP,
+    tester_id INTEGER,
+    CONSTRAINT br_ipc_result_pkey PRIMARY KEY (test_seq, step_no, order_id, ipc_item_id),
+    CONSTRAINT br_ipc_result_step_no_fkey FOREIGN KEY (step_no, order_id) REFERENCES br_step (step_no, order_id),
+    CONSTRAINT br_ipc_result_ipc_item_id_fkey FOREIGN KEY (ipc_item_id) REFERENCES ipc_item (ipc_item_id),
+    CONSTRAINT br_ipc_result_tester_id_fkey FOREIGN KEY (tester_id) REFERENCES people (person_id)
+);
+COMMENT ON TABLE br_ipc_result IS '제조기록서별 IPC 결과';
+COMMENT ON COLUMN br_ipc_result.test_seq IS '측정 차수. Lek 적재분은 1';
+COMMENT ON COLUMN br_ipc_result.step_no IS '공정 순서';
+COMMENT ON COLUMN br_ipc_result.order_id IS '제조 ID';
+COMMENT ON COLUMN br_ipc_result.ipc_item_id IS 'IPC 항목 ID';
+COMMENT ON COLUMN br_ipc_result.spec IS '판정 기준. 시험 당시 적용한 기준 (예: 평균 질량 ±5%). Lek 적재분은 NULL (원본에 규격 없음)';
+COMMENT ON COLUMN br_ipc_result.measured_value IS '측정값';
+COMMENT ON COLUMN br_ipc_result.result_text IS '측정 결과(서술). 입도분포처럼 수치 하나로 못 적는 결과';
+COMMENT ON COLUMN br_ipc_result.judgement IS '판정. 적합 / 부적합. Lek 적재분은 NULL (원본에 판정 없음, 일괄 ''적합'' 입력 금지)';
+COMMENT ON COLUMN br_ipc_result.tested_at IS '측정 일시. 원본에 없으면 NULL';
+COMMENT ON COLUMN br_ipc_result.tester_id IS '시험자 ID. 원본에 없으면 NULL';
+
+-- 발생보고서
+CREATE TABLE incident_report (
+    incident_id SERIAL NOT NULL,
+    incident_no VARCHAR(50) NOT NULL,
+    incident_type VARCHAR(10) NOT NULL,
+    occurred_from TIMESTAMP NOT NULL,
+    occurred_to TIMESTAMP,
+    discovered_at TIMESTAMP NOT NULL,
+    reported_at TIMESTAMP NOT NULL,
+    department VARCHAR(50) NOT NULL,
+    compare_batch_count INTEGER NOT NULL,
+    compare_avg_yield NUMERIC(5,2) NOT NULL,
+    input_mass_kg NUMERIC(10,2),
+    recovered_mass_kg NUMERIC(10,2),
+    process_boundary TEXT NOT NULL,
+    yield_lower_limit NUMERIC(5,2) NOT NULL,
+    yield_upper_limit NUMERIC(5,2) NOT NULL,
+    field_check_result TEXT,
+    occurrence_detail TEXT NOT NULL,
+    initial_assessment TEXT,
+    initial_action TEXT NOT NULL,
+    initial_action_from TIMESTAMP NOT NULL,
+    initial_action_to TIMESTAMP,
+    initial_action_done BOOLEAN DEFAULT false NOT NULL,
+    disposition VARCHAR(20) NOT NULL,
+    disposition_note TEXT,
+    reporter_id INTEGER NOT NULL,
+    initial_action_person_id INTEGER NOT NULL,
+    step_no INTEGER NOT NULL,
+    order_id INTEGER NOT NULL,
+    equipment_id INTEGER,
+    CONSTRAINT incident_report_pkey PRIMARY KEY (incident_id),
+    CONSTRAINT incident_report_reporter_id_fkey FOREIGN KEY (reporter_id) REFERENCES people (person_id),
+    CONSTRAINT incident_report_initial_action_person_id_fkey FOREIGN KEY (initial_action_person_id) REFERENCES people (person_id),
+    CONSTRAINT incident_report_step_no_fkey FOREIGN KEY (step_no, order_id) REFERENCES br_step (step_no, order_id),
+    CONSTRAINT incident_report_equipment_id_fkey FOREIGN KEY (equipment_id) REFERENCES equipment (equipment_id),
+    CONSTRAINT incident_report_incident_no_key UNIQUE (incident_no)
+);
+COMMENT ON TABLE incident_report IS '발생보고서';
+COMMENT ON COLUMN incident_report.incident_id IS '발생보고서 ID';
+COMMENT ON COLUMN incident_report.incident_no IS '문서번호. UNIQUE. 예: INC-2026-1118';
+COMMENT ON COLUMN incident_report.incident_type IS '발생 유형. 수율 이상 / 수율 일탈';
+COMMENT ON COLUMN incident_report.occurred_from IS '발생 시작 일시. 발생 추정 구간 시작';
+COMMENT ON COLUMN incident_report.occurred_to IS '발생 종료 일시. 발생 추정 구간 끝. 단일 시점이면 NULL';
+COMMENT ON COLUMN incident_report.discovered_at IS '최초 발견 일시';
+COMMENT ON COLUMN incident_report.reported_at IS '보고 일시';
+COMMENT ON COLUMN incident_report.department IS '관할 부서';
+COMMENT ON COLUMN incident_report.compare_batch_count IS '비교 배치 수. 보고 시점 스냅샷';
+COMMENT ON COLUMN incident_report.compare_avg_yield IS '비교 배치 평균 수율(%). 보고 시점 스냅샷. 수율 차이 = 대상 수율 - 이 값 (저장 안 함)';
+COMMENT ON COLUMN incident_report.input_mass_kg IS '투입 질량(kg). 대상 수율 = 회수 질량 / 투입 질량 × 100 (저장 안 함). NULL이면 판정 대기';
+COMMENT ON COLUMN incident_report.recovered_mass_kg IS '회수 질량(kg)';
+COMMENT ON COLUMN incident_report.process_boundary IS '공정 경계. 투입 시점 ~ 최종 회수 시점, 수율 산식';
+COMMENT ON COLUMN incident_report.yield_lower_limit IS '허용범위 하한(%). 보고 시점에 적용한 기준 스냅샷. 판정(범위 내/하한 미달/상한 초과)은 계산';
+COMMENT ON COLUMN incident_report.yield_upper_limit IS '허용범위 상한(%)';
+COMMENT ON COLUMN incident_report.field_check_result IS '현장 점검 결과';
+COMMENT ON COLUMN incident_report.occurrence_detail IS '발생 내용 상세';
+COMMENT ON COLUMN incident_report.initial_assessment IS '초기 원인 추정 및 공정 영향';
+COMMENT ON COLUMN incident_report.initial_action IS '초기 조치 내용';
+COMMENT ON COLUMN incident_report.initial_action_from IS '초기 조치 시작 일시';
+COMMENT ON COLUMN incident_report.initial_action_to IS '초기 조치 종료 일시';
+COMMENT ON COLUMN incident_report.initial_action_done IS '초기 조치 완료 여부';
+COMMENT ON COLUMN incident_report.disposition IS '제품 처분 상태. 출하 보류 및 격리 / 폐기 / 재가공 / 기타';
+COMMENT ON COLUMN incident_report.disposition_note IS '처분 비고. 기타 상세, 최종 처분 결정 계획';
+COMMENT ON COLUMN incident_report.reporter_id IS '보고자 ID';
+COMMENT ON COLUMN incident_report.initial_action_person_id IS '초기 조치 담당자 ID';
+COMMENT ON COLUMN incident_report.step_no IS '공정 순서. 발생 공정. (제조 ID, 공정 순서)로 제조기록서별 공정 기록 참조. 공정명은 제조지시서별 공정 기준 → 공정에서 조회';
+COMMENT ON COLUMN incident_report.order_id IS '제조 ID. 발생 배치. 배치 번호·제품은 제조지시서에서 조회';
+COMMENT ON COLUMN incident_report.equipment_id IS '장비 ID. 발생 설비. 설비와 무관한 일탈(원료 등)이면 NULL. 그 공정에서 실제 쓴 설비인지는 앱에서 확인';
+
+-- 발생보고서별 손실 내역
+CREATE TABLE incident_loss (
+    loss_seq INTEGER NOT NULL,
+    incident_id INTEGER NOT NULL,
+    loss_type VARCHAR(50) NOT NULL,
+    loss_mass_kg NUMERIC(10,2) NOT NULL,
+    CONSTRAINT incident_loss_pkey PRIMARY KEY (loss_seq, incident_id),
+    CONSTRAINT incident_loss_incident_id_fkey FOREIGN KEY (incident_id) REFERENCES incident_report (incident_id)
+);
+COMMENT ON TABLE incident_loss IS '발생보고서별 손실 내역';
+COMMENT ON COLUMN incident_loss.loss_seq IS '손실 순번';
+COMMENT ON COLUMN incident_loss.incident_id IS '발생보고서 ID';
+COMMENT ON COLUMN incident_loss.loss_type IS '손실 유형. 예: 치핑 배제 / 기타 불량 / 집진·잔류·샘플링';
+COMMENT ON COLUMN incident_loss.loss_mass_kg IS '손실 질량(kg). 물질수지: 투입 = 회수 + Σ손실';
+
+-- 완료보고서
+CREATE TABLE completion_report (
+    completion_id SERIAL NOT NULL,
+    completion_no VARCHAR(50) NOT NULL,
+    written_at TIMESTAMP NOT NULL,
+    final_disposition VARCHAR(20) NOT NULL,
+    qa_review_comment TEXT NOT NULL,
+    qa_approved_at TIMESTAMP,
+    incident_id INTEGER NOT NULL,
+    writer_id INTEGER NOT NULL,
+    qa_approver_id INTEGER,
+    CONSTRAINT completion_report_pkey PRIMARY KEY (completion_id),
+    CONSTRAINT completion_report_incident_id_fkey FOREIGN KEY (incident_id) REFERENCES incident_report (incident_id),
+    CONSTRAINT completion_report_writer_id_fkey FOREIGN KEY (writer_id) REFERENCES people (person_id),
+    CONSTRAINT completion_report_qa_approver_id_fkey FOREIGN KEY (qa_approver_id) REFERENCES people (person_id),
+    CONSTRAINT completion_report_completion_no_key UNIQUE (completion_no),
+    CONSTRAINT completion_report_incident_id_key UNIQUE (incident_id)
+);
+COMMENT ON TABLE completion_report IS '완료보고서';
+COMMENT ON COLUMN completion_report.completion_id IS '완료보고서 ID';
+COMMENT ON COLUMN completion_report.completion_no IS '문서번호. UNIQUE';
+COMMENT ON COLUMN completion_report.written_at IS '작성 일시';
+COMMENT ON COLUMN completion_report.final_disposition IS '최종 처분 상태. 출하 승인 / 폐기 / 재가공';
+COMMENT ON COLUMN completion_report.qa_review_comment IS 'QA 검토 의견';
+COMMENT ON COLUMN completion_report.qa_approved_at IS 'QA 종결 승인 일시. NULL이면 종결 전';
+COMMENT ON COLUMN completion_report.incident_id IS '발생보고서 ID. UNIQUE: 발생보고서 1건당 완료보고서 1건';
+COMMENT ON COLUMN completion_report.writer_id IS '작성자 ID';
+COMMENT ON COLUMN completion_report.qa_approver_id IS 'QA 승인자 ID. NULL이면 종결 전';
+
+-- RCA 보고서
+CREATE TABLE rca_report (
+    rca_id SERIAL NOT NULL,
+    rca_no VARCHAR(50) NOT NULL,
+    department VARCHAR(50) NOT NULL,
+    started_at TIMESTAMP NOT NULL,
+    ended_at TIMESTAMP,
+    investigation_scope TEXT NOT NULL,
+    observed_problem TEXT NOT NULL,
+    fishbone_image_url TEXT,
+    other_hypotheses TEXT,
+    evidence_ref TEXT,
+    five_why TEXT,
+    limitations TEXT,
+    incident_id INTEGER NOT NULL,
+    investigator_id INTEGER NOT NULL,
+    CONSTRAINT rca_report_pkey PRIMARY KEY (rca_id),
+    CONSTRAINT rca_report_incident_id_fkey FOREIGN KEY (incident_id) REFERENCES incident_report (incident_id),
+    CONSTRAINT rca_report_investigator_id_fkey FOREIGN KEY (investigator_id) REFERENCES people (person_id),
+    CONSTRAINT rca_report_rca_no_key UNIQUE (rca_no),
+    CONSTRAINT rca_report_incident_id_key UNIQUE (incident_id)
+);
+COMMENT ON TABLE rca_report IS 'RCA 보고서';
+COMMENT ON COLUMN rca_report.rca_id IS 'RCA ID';
+COMMENT ON COLUMN rca_report.rca_no IS 'RCA 번호. UNIQUE';
+COMMENT ON COLUMN rca_report.department IS '담당부서';
+COMMENT ON COLUMN rca_report.started_at IS '조사 시작 일시';
+COMMENT ON COLUMN rca_report.ended_at IS '조사 종료 일시';
+COMMENT ON COLUMN rca_report.investigation_scope IS '조사 기간 및 비교 범위';
+COMMENT ON COLUMN rca_report.observed_problem IS '관찰된 문제';
+COMMENT ON COLUMN rca_report.fishbone_image_url IS '6M 특성요인도 이미지. 파일 경로 또는 URL';
+COMMENT ON COLUMN rca_report.other_hypotheses IS '기타 가설 검토 결과';
+COMMENT ON COLUMN rca_report.evidence_ref IS '상세 조사 기록 및 검증 근거. 문서 번호 또는 링크';
+COMMENT ON COLUMN rca_report.five_why IS '5Why 분석 경로';
+COMMENT ON COLUMN rca_report.limitations IS '조사 한계 및 추가 확인. 원인 미확정이면 추가 조사 항목도 여기에';
+COMMENT ON COLUMN rca_report.incident_id IS '발생보고서 ID. UNIQUE: 발생보고서 1건당 RCA 1건. 제품·배치·공정·설비·수율·물질수지는 발생보고서에서 조회';
+COMMENT ON COLUMN rca_report.investigator_id IS '조사 담당자 ID';
+
+-- RCA 조사 데이터
+CREATE TABLE rca_data_source (
+    data_source_id SERIAL NOT NULL,
+    rca_id INTEGER NOT NULL,
+    source_system VARCHAR(20) NOT NULL,
+    data_item VARCHAR(50) NOT NULL,
+    data_detail TEXT,
+    CONSTRAINT rca_data_source_pkey PRIMARY KEY (data_source_id),
+    CONSTRAINT rca_data_source_rca_id_fkey FOREIGN KEY (rca_id) REFERENCES rca_report (rca_id),
+    CONSTRAINT rca_data_source_rca_id_key UNIQUE (rca_id, source_system, data_item),
+    CONSTRAINT rca_data_source_source_system_check CHECK (source_system IN ('MES', 'LIMS', 'QMS', '설비 이력', '기타'))
+);
+COMMENT ON TABLE rca_data_source IS 'RCA 조사 데이터';
+COMMENT ON COLUMN rca_data_source.data_source_id IS '조사 데이터 ID';
+COMMENT ON COLUMN rca_data_source.rca_id IS 'RCA ID';
+COMMENT ON COLUMN rca_data_source.source_system IS '조사 시스템. CHECK IN (MES, LIMS, QMS, 설비 이력, 기타)';
+COMMENT ON COLUMN rca_data_source.data_item IS '조사 항목. 예: 압축력 / UNIQUE(rca_id, source_system, data_item) / 항목명 목록으로 표기 통일';
+COMMENT ON COLUMN rca_data_source.data_detail IS '상세 내용. 조회 기간, 근거 문서 번호 (예: MES-002)';
+
+-- RCA 가설
+CREATE TABLE rca_hypothesis (
+    hypothesis_id SERIAL NOT NULL,
+    rca_id INTEGER NOT NULL,
+    hypothesis_code VARCHAR(50) NOT NULL,
+    hypothesis_text TEXT NOT NULL,
+    review_status VARCHAR(20) NOT NULL,
+    CONSTRAINT rca_hypothesis_pkey PRIMARY KEY (hypothesis_id, rca_id),
+    CONSTRAINT rca_hypothesis_rca_id_fkey FOREIGN KEY (rca_id) REFERENCES rca_report (rca_id),
+    CONSTRAINT rca_hypothesis_rca_id_key UNIQUE (rca_id, hypothesis_code)
+);
+COMMENT ON TABLE rca_hypothesis IS 'RCA 가설';
+COMMENT ON COLUMN rca_hypothesis.hypothesis_id IS '가설 ID';
+COMMENT ON COLUMN rca_hypothesis.rca_id IS 'RCA ID';
+COMMENT ON COLUMN rca_hypothesis.hypothesis_code IS '가설 코드. 한 RCA 내 가설 코드 중복 금지. UNIQUE (rca_id, hypothesis_code).';
+COMMENT ON COLUMN rca_hypothesis.hypothesis_text IS '가설 내용';
+COMMENT ON COLUMN rca_hypothesis.review_status IS '리뷰 상태';
+
+-- RCA 근본원인
+CREATE TABLE rca_root_cause (
+    cause_no INTEGER NOT NULL,
+    rca_id INTEGER NOT NULL,
+    category_6m VARCHAR(10) NOT NULL,
+    cause_desc TEXT NOT NULL,
+    adoption_evidence TEXT NOT NULL,
+    hypothesis_id INTEGER,
+    CONSTRAINT rca_root_cause_pkey PRIMARY KEY (cause_no, rca_id),
+    CONSTRAINT rca_root_cause_rca_id_fkey FOREIGN KEY (rca_id) REFERENCES rca_report (rca_id),
+    CONSTRAINT rca_root_cause_hypothesis_id_fkey FOREIGN KEY (hypothesis_id, rca_id) REFERENCES rca_hypothesis (hypothesis_id, rca_id)
+);
+COMMENT ON TABLE rca_root_cause IS 'RCA 근본원인';
+COMMENT ON COLUMN rca_root_cause.cause_no IS '원인 번호. R1=1, R2=2 … 최대 18';
+COMMENT ON COLUMN rca_root_cause.rca_id IS 'RCA ID';
+COMMENT ON COLUMN rca_root_cause.category_6m IS '6M 범주. 자재 / 설비 / 방법 / 측정 / 인력 / 환경';
+COMMENT ON COLUMN rca_root_cause.cause_desc IS '근본원인. 인과관계가 드러나는 문장';
+COMMENT ON COLUMN rca_root_cause.adoption_evidence IS '채택 이유 및 검증 근거';
+COMMENT ON COLUMN rca_root_cause.hypothesis_id IS '검토 가설 ID. 같은 RCA의 검토 가설 참조. FOREIGN KEY (rca_id, hypothesis_id) REFERENCES rca_hypothesis (rca_id, hypothesis_id).';
+
+-- CAPA 계획
+CREATE TABLE capa_plan (
+    capa_id SERIAL NOT NULL,
+    capa_no VARCHAR(50) NOT NULL,
+    plan_version VARCHAR(10) NOT NULL,
+    written_date DATE NOT NULL,
+    approved_date DATE,
+    rca_id INTEGER NOT NULL,
+    owner_id INTEGER NOT NULL,
+    approver_id INTEGER,
+    CONSTRAINT capa_plan_pkey PRIMARY KEY (capa_id),
+    CONSTRAINT capa_plan_rca_id_fkey FOREIGN KEY (rca_id) REFERENCES rca_report (rca_id),
+    CONSTRAINT capa_plan_owner_id_fkey FOREIGN KEY (owner_id) REFERENCES people (person_id),
+    CONSTRAINT capa_plan_approver_id_fkey FOREIGN KEY (approver_id) REFERENCES people (person_id),
+    CONSTRAINT capa_plan_capa_no_key UNIQUE (capa_no),
+    CONSTRAINT capa_plan_rca_id_key UNIQUE (rca_id)
+);
+COMMENT ON TABLE capa_plan IS 'CAPA 계획';
+COMMENT ON COLUMN capa_plan.capa_id IS 'CAPA ID';
+COMMENT ON COLUMN capa_plan.capa_no IS 'CAPA 번호. UNIQUE';
+COMMENT ON COLUMN capa_plan.plan_version IS '계획 버전. 예: v1.0';
+COMMENT ON COLUMN capa_plan.written_date IS '작성일';
+COMMENT ON COLUMN capa_plan.approved_date IS '계획 승인일. NULL이면 승인 전';
+COMMENT ON COLUMN capa_plan.rca_id IS 'RCA ID. UNIQUE: RCA 1건당 CAPA 1건. 발생보고서 번호는 RCA를 거쳐 조회. CAPA 조치와는 rca_id로 조인';
+COMMENT ON COLUMN capa_plan.owner_id IS 'CAPA 책임자 ID';
+COMMENT ON COLUMN capa_plan.approver_id IS '계획 승인자 ID. NULL이면 승인 전';
+
+-- CAPA 조치
+CREATE TABLE capa_action (
+    action_type VARCHAR(10) NOT NULL,
+    cause_no INTEGER NOT NULL,
+    rca_id INTEGER NOT NULL,
+    risk_desc TEXT NOT NULL,
+    action_desc TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    department VARCHAR(50) NOT NULL,
+    due_date DATE NOT NULL,
+    eval_metric TEXT NOT NULL,
+    eval_scope TEXT NOT NULL,
+    eval_period TEXT NOT NULL,
+    acceptance_criteria TEXT NOT NULL,
+    status VARCHAR(10) DEFAULT '미착수' NOT NULL,
+    status_updated_date DATE,
+    actual_done_date DATE,
+    execution_evidence TEXT,
+    remark TEXT,
+    evaluated_at TIMESTAMP,
+    eval_result TEXT,
+    effectiveness VARCHAR(10),
+    judgment_basis TEXT,
+    assignee_id INTEGER NOT NULL,
+    CONSTRAINT capa_action_pkey PRIMARY KEY (action_type, cause_no, rca_id),
+    CONSTRAINT capa_action_cause_no_fkey FOREIGN KEY (cause_no, rca_id) REFERENCES rca_root_cause (cause_no, rca_id),
+    CONSTRAINT capa_action_assignee_id_fkey FOREIGN KEY (assignee_id) REFERENCES people (person_id)
+);
+COMMENT ON TABLE capa_action IS 'CAPA 조치';
+COMMENT ON COLUMN capa_action.action_type IS '조치 유형. 시정조치 / 예방조치. 원인 1개당 각 1건. 조치 ID(CA-R1-01 등)는 유형+원인번호로 생성';
+COMMENT ON COLUMN capa_action.cause_no IS '원인 번호. R1=1, R2=2 … 최대 18';
+COMMENT ON COLUMN capa_action.rca_id IS 'RCA ID';
+COMMENT ON COLUMN capa_action.risk_desc IS '연계 원인 / 위험. 시정조치는 원인 요약, 예방조치는 잠재 위험';
+COMMENT ON COLUMN capa_action.action_desc IS '조치 내용';
+COMMENT ON COLUMN capa_action.scope IS '적용 범위. 유사 대상 포함 여부와 제외 근거';
+COMMENT ON COLUMN capa_action.department IS '책임부서';
+COMMENT ON COLUMN capa_action.due_date IS '완료기한';
+COMMENT ON COLUMN capa_action.eval_metric IS '평가 지표 / 방법. 유효성 평가 계획: 조치 실행 전에 확정';
+COMMENT ON COLUMN capa_action.eval_scope IS '관찰 범위 / 데이터';
+COMMENT ON COLUMN capa_action.eval_period IS '관찰기간 / 주기';
+COMMENT ON COLUMN capa_action.acceptance_criteria IS '사전 합격기준';
+COMMENT ON COLUMN capa_action.status IS '진행 상태. 미착수 / 진행 중 / 완료 / 보류';
+COMMENT ON COLUMN capa_action.status_updated_date IS '상태 갱신일';
+COMMENT ON COLUMN capa_action.actual_done_date IS '실제 완료일';
+COMMENT ON COLUMN capa_action.execution_evidence IS '실행 증빙 참조';
+COMMENT ON COLUMN capa_action.remark IS '비고. 미완료 사항, 유효성 평가 진행 가능 여부';
+COMMENT ON COLUMN capa_action.evaluated_at IS '평가 일시';
+COMMENT ON COLUMN capa_action.eval_result IS '평가 결과 / 증빙';
+COMMENT ON COLUMN capa_action.effectiveness IS '유효성 판정. 유효 / 미흡 / 판단 보류';
+COMMENT ON COLUMN capa_action.judgment_basis IS '판정 근거';
+COMMENT ON COLUMN capa_action.assignee_id IS '담당자 ID';
+
+-- 제조기록서별 타정기 운전 기록
+CREATE TABLE br_tableting_log (
+    sample_seq INTEGER NOT NULL,
+    equipment_id INTEGER NOT NULL,
+    step_no INTEGER NOT NULL,
+    order_id INTEGER NOT NULL,
+    tbl_speed NUMERIC(12,4),
+    fom NUMERIC(12,4),
+    main_comp NUMERIC(12,4),
+    pre_comp NUMERIC(12,4),
+    tbl_fill NUMERIC(12,4),
+    main_cyl_height NUMERIC(12,4),
+    pre_cyl_height NUMERIC(12,4),
+    tbl_cyl_height NUMERIC(12,4),
+    stiffness NUMERIC(12,4),
+    ejection NUMERIC(12,4),
+    produced INTEGER,
+    waste INTEGER,
+    srel NUMERIC(12,4),
+    observed_at_precision VARCHAR(6),
+    observed_at TIMESTAMP NOT NULL,
+    CONSTRAINT br_tableting_log_pkey PRIMARY KEY (order_id, step_no, equipment_id, sample_seq),
+    CONSTRAINT br_tableting_log_equipment_id_fkey FOREIGN KEY (equipment_id, step_no, order_id) REFERENCES br_step_equipment (equipment_id, step_no, order_id),
+    CONSTRAINT br_tableting_log_observed_at_precision_check CHECK (observed_at_precision IN ('minute', 'second'))
+);
+COMMENT ON TABLE br_tableting_log IS '제조기록서별 타정기 운전 기록';
+COMMENT ON COLUMN br_tableting_log.sample_seq IS '관측 순번. 배치·공정·설비별 원본 CSV 순서에 따라 1부터 부여. PostgreSQL PK 순서는 (order_id, step_no, equipment_id, sample_seq).';
+COMMENT ON COLUMN br_tableting_log.equipment_id IS '장비 ID. 타정기. (제조 ID, 공정 순서, 장비 ID)로 제조기록서별 공정 사용 장비 참조 → 그 공정에 실제 쓴 설비만 허용';
+COMMENT ON COLUMN br_tableting_log.step_no IS '공정 순서. 타정 공정인지는 FK로 못 막음 → 앱에서 확인';
+COMMENT ON COLUMN br_tableting_log.order_id IS '제조 ID. Lek batch를 manufacturing_order.batch_no로 찾아 변환해 저장';
+COMMENT ON COLUMN br_tableting_log.tbl_speed IS '타정 속도. 정/h (Lek tbl_speed)';
+COMMENT ON COLUMN br_tableting_log.fom IS '충전 장치 회전 속도. rpm (Lek fom)';
+COMMENT ON COLUMN br_tableting_log.main_comp IS '본압축력. kN (Lek main_comp)';
+COMMENT ON COLUMN br_tableting_log.pre_comp IS '예압축력. kN (Lek pre_comp)';
+COMMENT ON COLUMN br_tableting_log.tbl_fill IS '충전 깊이. mm (Lek tbl_fill)';
+COMMENT ON COLUMN br_tableting_log.main_cyl_height IS '본압축 위치 원통부 높이. mm (Lek cyl_main)';
+COMMENT ON COLUMN br_tableting_log.pre_cyl_height IS '예압축 위치 원통부 높이. mm (Lek cyl_pre)';
+COMMENT ON COLUMN br_tableting_log.tbl_cyl_height IS '정제 원통부 높이';
+COMMENT ON COLUMN br_tableting_log.stiffness IS '하부 펀치 강성. N (Lek stiffness)';
+COMMENT ON COLUMN br_tableting_log.ejection IS '정제 배출력. N (Lek ejection)';
+COMMENT ON COLUMN br_tableting_log.produced IS '양품 수. 정. 누적값. 구간 수량 = 직전 행과의 차이';
+COMMENT ON COLUMN br_tableting_log.waste IS '배제 수. 정. 누적값. 불량 유형 구분 없음 → 발생보고서별 손실 내역(질량)과 대조용';
+COMMENT ON COLUMN br_tableting_log.srel IS '주압축력 상대 표준편차(%)';
+COMMENT ON COLUMN br_tableting_log.observed_at_precision IS '원본 관측 시각 정밀도. 허용값은 minute 또는 second. 원본 시각의 기록 정밀도.';
+COMMENT ON COLUMN br_tableting_log.observed_at IS '관측 시각. Lek timestamp. 10초 간격. 주말 정지(0 값) 구간도 그대로 저장, 분석 시 tbl_speed > 0으로 거름';
+
+-- 완제품 시험 항목
+CREATE TABLE fp_test_item (
+    fp_item_id SERIAL NOT NULL,
+    item_code VARCHAR(50) NOT NULL,
+    item_name VARCHAR(50) NOT NULL,
+    unit VARCHAR(20),
+    CONSTRAINT fp_test_item_pkey PRIMARY KEY (fp_item_id),
+    CONSTRAINT fp_test_item_item_code_key UNIQUE (item_code)
+);
+COMMENT ON TABLE fp_test_item IS '완제품 시험 항목';
+COMMENT ON COLUMN fp_test_item.fp_item_id IS '완제품 시험 항목 ID';
+COMMENT ON COLUMN fp_test_item.item_code IS '항목 코드. UNIQUE. Lek 컬럼명: dissolution_av, dissolution_min, residual_solvent, impurities_total, impurity_o, impurity_l';
+COMMENT ON COLUMN fp_test_item.item_name IS '항목명. 예: 30분 용출률 평균, 총불순물';
+COMMENT ON COLUMN fp_test_item.unit IS '단위. Lek 6개 항목은 모두 %';
+
+-- 제조기록서별 완제품 시험 결과
+CREATE TABLE br_fp_result (
+    test_seq INTEGER NOT NULL,
+    order_id INTEGER NOT NULL,
+    fp_item_id INTEGER NOT NULL,
+    spec VARCHAR(200),
+    measured_value NUMERIC(12,4) NOT NULL,
+    judgement VARCHAR(10),
+    tested_at TIMESTAMP,
+    tester_id INTEGER,
+    CONSTRAINT br_fp_result_pkey PRIMARY KEY (test_seq, order_id, fp_item_id),
+    CONSTRAINT br_fp_result_order_id_fkey FOREIGN KEY (order_id) REFERENCES manufacturing_order (order_id),
+    CONSTRAINT br_fp_result_fp_item_id_fkey FOREIGN KEY (fp_item_id) REFERENCES fp_test_item (fp_item_id),
+    CONSTRAINT br_fp_result_tester_id_fkey FOREIGN KEY (tester_id) REFERENCES people (person_id)
+);
+COMMENT ON TABLE br_fp_result IS '제조기록서별 완제품 시험 결과';
+COMMENT ON COLUMN br_fp_result.test_seq IS '시험 회차. 1 = 최초 시험, 2 이상 = 재시험. OOS 원래 결과도 지우지 않음';
+COMMENT ON COLUMN br_fp_result.order_id IS '제조지시서 ID. 배치. Lek batch를 manufacturing_order.batch_no로 찾아 변환. 발생보고서는 incident_report.order_id로 조회';
+COMMENT ON COLUMN br_fp_result.fp_item_id IS '완제품 시험 항목 ID';
+COMMENT ON COLUMN br_fp_result.spec IS '규격. 시험 당시 적용한 규격 (예: ≥ 80%). Lek 적재분은 NULL (원본에 규격 없음)';
+COMMENT ON COLUMN br_fp_result.measured_value IS '측정값';
+COMMENT ON COLUMN br_fp_result.judgement IS '판정. 적합 / 부적합. Lek 적재분은 NULL (원본에 판정 없음, 일괄 ''적합'' 입력 금지)';
+COMMENT ON COLUMN br_fp_result.tested_at IS '시험 일시. 원본에 없으면 NULL';
+COMMENT ON COLUMN br_fp_result.tester_id IS '시험자 ID. 원본에 없으면 NULL';
+
+-- 원료 시험 항목
+CREATE TABLE material_test_item (
+    mt_item_id SERIAL NOT NULL,
+    item_code VARCHAR(50) NOT NULL,
+    item_name VARCHAR(50) NOT NULL,
+    unit VARCHAR(20),
+    CONSTRAINT material_test_item_pkey PRIMARY KEY (mt_item_id),
+    CONSTRAINT material_test_item_item_code_key UNIQUE (item_code)
+);
+COMMENT ON TABLE material_test_item IS '원료 시험 항목';
+COMMENT ON COLUMN material_test_item.mt_item_id IS '원료 시험 항목 ID';
+COMMENT ON COLUMN material_test_item.item_code IS '항목 코드. UNIQUE. 원료 공통 코드 = Lek 컬럼명에서 원료 접두어를 뗀 값 (예: api_water, lactose_water → water)';
+COMMENT ON COLUMN material_test_item.item_name IS '항목명. 예: 수분, 입자경 D50, 체 잔류 0.045 mm';
+COMMENT ON COLUMN material_test_item.unit IS '단위. %, µm, g/ml';
+
+-- 원료 로트별 시험 결과
+CREATE TABLE material_lot_test_result (
+    test_seq INTEGER NOT NULL,
+    mt_item_id INTEGER NOT NULL,
+    material_lot_no VARCHAR(50) NOT NULL,
+    material_id INTEGER NOT NULL,
+    spec VARCHAR(200),
+    measured_value NUMERIC(12,4) NOT NULL,
+    judgement VARCHAR(10),
+    tested_at TIMESTAMP,
+    tester_id INTEGER,
+    CONSTRAINT material_lot_test_result_pkey PRIMARY KEY (test_seq, mt_item_id, material_lot_no, material_id),
+    CONSTRAINT material_lot_test_result_mt_item_id_fkey FOREIGN KEY (mt_item_id) REFERENCES material_test_item (mt_item_id),
+    CONSTRAINT material_lot_test_result_material_lot_no_fkey FOREIGN KEY (material_lot_no, material_id) REFERENCES material_lot (material_lot_no, material_id),
+    CONSTRAINT material_lot_test_result_tester_id_fkey FOREIGN KEY (tester_id) REFERENCES people (person_id)
+);
+COMMENT ON TABLE material_lot_test_result IS '원료 로트별 시험 결과';
+COMMENT ON COLUMN material_lot_test_result.test_seq IS '시험 회차. 1 = 최초 시험, 2 이상 = 재시험. OOS 원래 결과도 지우지 않음';
+COMMENT ON COLUMN material_lot_test_result.mt_item_id IS '원료 시험 항목 ID';
+COMMENT ON COLUMN material_lot_test_result.material_lot_no IS '원료 로트 번호. 같은 로트가 Lek 여러 배치 행에 나오면 한 번만 적재';
+COMMENT ON COLUMN material_lot_test_result.material_id IS '원료 ID';
+COMMENT ON COLUMN material_lot_test_result.spec IS '규격. 시험 당시 적용한 규격 (예: ≤ 0.5%). Lek 적재분은 NULL (원본에 규격 없음)';
+COMMENT ON COLUMN material_lot_test_result.measured_value IS '측정값';
+COMMENT ON COLUMN material_lot_test_result.judgement IS '판정. 적합 / 부적합. Lek 적재분은 NULL (원본에 판정 없음, 일괄 ''적합'' 입력 금지)';
+COMMENT ON COLUMN material_lot_test_result.tested_at IS '시험 일시. 원본에 없으면 NULL';
+COMMENT ON COLUMN material_lot_test_result.tester_id IS '시험자 ID. 원본에 없으면 NULL';
+
+-- 제조기록서별 타정 기록 요약
+CREATE TABLE br_tableting_summary (
+    step_no INTEGER NOT NULL,
+    order_id INTEGER NOT NULL,
+    tbl_speed_mean NUMERIC,
+    tbl_speed_change_normalized NUMERIC,
+    tbl_speed_0_duration_normalized NUMERIC,
+    total_waste_normalized NUMERIC,
+    weekend_run BOOLEAN,
+    fom_mean NUMERIC,
+    fom_change INTEGER,
+    srel_startup_mean NUMERIC,
+    srel_production_mean NUMERIC,
+    srel_production_max NUMERIC,
+    main_comp_force_mean NUMERIC,
+    main_comp_force_sd NUMERIC,
+    main_comp_force_median NUMERIC,
+    pre_comp_force_mean NUMERIC,
+    tbl_fill_mean NUMERIC,
+    tbl_fill_sd NUMERIC,
+    cyl_height_mean NUMERIC,
+    stiffness_mean NUMERIC,
+    stiffness_max NUMERIC,
+    stiffness_min NUMERIC,
+    ejection_mean NUMERIC,
+    ejection_max NUMERIC,
+    ejection_min NUMERIC,
+    startup_tbl_fill_range NUMERIC,
+    startup_main_comp_force_mean NUMERIC,
+    startup_tbl_fill_mean NUMERIC,
+    CONSTRAINT br_tableting_summary_pkey PRIMARY KEY (step_no, order_id),
+    CONSTRAINT br_tableting_summary_step_no_fkey FOREIGN KEY (step_no, order_id) REFERENCES br_step (step_no, order_id)
+);
+COMMENT ON TABLE br_tableting_summary IS '제조기록서별 타정 기록 요약';
+COMMENT ON COLUMN br_tableting_summary.step_no IS '공정 순서';
+COMMENT ON COLUMN br_tableting_summary.order_id IS '제조 ID';
+COMMENT ON COLUMN br_tableting_summary.tbl_speed_mean IS '평균 타정 속도. Process.csv tbl_speed_mean. 속도 0 제외 평균, 원본 수치 기준 천 정/시간';
+COMMENT ON COLUMN br_tableting_summary.tbl_speed_change_normalized IS '타정 속도 변경 횟수(정규화). Process.csv tbl_speed_change. 배치 크기 정규화값';
+COMMENT ON COLUMN br_tableting_summary.tbl_speed_0_duration_normalized IS '속도 0 누적 시간(정규화). Process.csv tbl_speed_0_duration. 배치 크기 정규화값, 주말·휴일 정지 제외';
+COMMENT ON COLUMN br_tableting_summary.total_waste_normalized IS '총 배제 정제 수(정규화). Process.csv total_waste. 타정기가 계수한 배제 정제 총수의 배치 크기 정규화값';
+COMMENT ON COLUMN br_tableting_summary.weekend_run IS '주말 운전 여부. Process.csv weekend. 주말에 걸친 배치 여부, yes/no를 변환';
+COMMENT ON COLUMN br_tableting_summary.fom_mean IS '평균 충전장치 회전속도. Process.csv fom_mean. 타정기 운전 중 평균, rpm';
+COMMENT ON COLUMN br_tableting_summary.fom_change IS '셋업 충전장치 회전속도 변경 횟수. Process.csv fom_change. 회';
+COMMENT ON COLUMN br_tableting_summary.srel_startup_mean IS '셋업 SREL 평균. Process.csv SREL_startup_mean. 셋업 중 본압축력 상대 표준편차의 평균, %';
+COMMENT ON COLUMN br_tableting_summary.srel_production_mean IS '본생산 SREL 평균. Process.csv SREL_production_mean. %';
+COMMENT ON COLUMN br_tableting_summary.srel_production_max IS '본생산 SREL 최댓값. Process.csv SREL_production_max. %';
+COMMENT ON COLUMN br_tableting_summary.main_comp_force_mean IS '평균 본압축력. Process.csv main_CompForce mean. 본생산 중, kN';
+COMMENT ON COLUMN br_tableting_summary.main_comp_force_sd IS '본압축력 표준편차. Process.csv main_CompForce_sd. 본생산 중, kN';
+COMMENT ON COLUMN br_tableting_summary.main_comp_force_median IS '본압축력 중앙값. Process.csv main_CompForce_median. 본생산 중, kN';
+COMMENT ON COLUMN br_tableting_summary.pre_comp_force_mean IS '평균 예압축력. Process.csv pre_CompForce_mean. 본생산 중, kN';
+COMMENT ON COLUMN br_tableting_summary.tbl_fill_mean IS '평균 충전 깊이. Process.csv tbl_fill_mean. 본생산 중, mm';
+COMMENT ON COLUMN br_tableting_summary.tbl_fill_sd IS '충전 깊이 표준편차. Process.csv tbl_fill_sd. 본생산 중, mm';
+COMMENT ON COLUMN br_tableting_summary.cyl_height_mean IS '정제 원통부 높이 평균. Process.csv cyl_height_mean. 본생산 중, mm';
+COMMENT ON COLUMN br_tableting_summary.stiffness_mean IS '하부 펀치 강성 평균. Process.csv stiffness_mean. 본생산 중, N';
+COMMENT ON COLUMN br_tableting_summary.stiffness_max IS '하부 펀치 강성 최댓값. Process.csv stiffness_max. 본생산 중, N';
+COMMENT ON COLUMN br_tableting_summary.stiffness_min IS '하부 펀치 강성 최솟값. Process.csv stiffness_min. 본생산 중, N';
+COMMENT ON COLUMN br_tableting_summary.ejection_mean IS '정제 배출력 평균. Process.csv ejection_mean. 본생산 중 시점별 최대 배출력의 평균, N';
+COMMENT ON COLUMN br_tableting_summary.ejection_max IS '정제 배출력 최댓값. Process.csv ejection_max. 본생산 중 시점별 최대 배출력의 최댓값, N';
+COMMENT ON COLUMN br_tableting_summary.ejection_min IS '정제 배출력 최솟값. Process.csv ejection_min. 본생산 중 시점별 최대 배출력의 최솟값, N';
+COMMENT ON COLUMN br_tableting_summary.startup_tbl_fill_range IS '셋업 충전 깊이 범위. Process.csv Startup_tbl_fill_maxDifference. 셋업 중 최대−최소 충전 깊이, mm';
+COMMENT ON COLUMN br_tableting_summary.startup_main_comp_force_mean IS '셋업 평균 본압축력. Process.csv Startup_main_CompForce_mean. kN';
+COMMENT ON COLUMN br_tableting_summary.startup_tbl_fill_mean IS '셋업 평균 충전 깊이. Process.csv Startup_tbl_fill_mean. mm';
+
+COMMIT;

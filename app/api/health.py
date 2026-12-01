@@ -8,4 +8,4 @@ router = APIRouter(tags=["health"])
 
 @router.get("/health", summary="Health check")
 async def health_check(service: HealthServiceDep) -> HealthResponse:
-    return service.check()
+    return await service.check()

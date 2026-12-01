@@ -27,3 +27,18 @@ class ReservedConfigKeyError(AppError):
     def __init__(self, keys: set[str]) -> None:
         super().__init__(f"agent_config contains reserved keys: {sorted(keys)}")
         self.keys = keys
+
+
+class NotFoundError(AppError):
+    pass
+
+
+class ProductNotFoundError(NotFoundError):
+    def __init__(self, product_id: int) -> None:
+        super().__init__(f"Product {product_id} not found")
+        self.product_id = product_id
+
+
+class DatabaseNotConfiguredError(AppError):
+    def __init__(self) -> None:
+        super().__init__("Database is not configured (POSTGRES_* settings are missing)")

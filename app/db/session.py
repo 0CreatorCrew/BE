@@ -1,0 +1,51 @@
+from collections.abc import AsyncIterator
+
+from sqlalchemy import URL
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+
+from app.core.exceptions import DatabaseNotConfiguredError
+
+CONNECT_TIMEOUT_SECONDS = 5
+
+
+class Database:
+    """engine / sessionmaker 홀더. lifespan에서 connect / disconnect 한다."""
+
+    def __init__(self) -> None:
+        self._engine: AsyncEngine | None = None
+        self._sessionmaker: async_sessionmaker[AsyncSession] | None = None
+
+    @property
+    def configured(self) -> bool:
+        return self._sessionmaker is not None
+
+    def connect(self, url: URL | str) -> None:
+        # create_async_engine은 실제 접속을 하지 않으므로 DB가 꺼져 있어도 기동은 된다.
+        self._engine = create_async_engine(
+            url,
+            pool_pre_ping=True,
+            # 호스트에 닿지 않을 때 /health 등이 무한 대기하지 않도록
+            connect_args={"connect_timeout": CONNECT_TIMEOUT_SECONDS},
+        )
+        self._sessionmaker = async_sessionmaker(self._engine, expire_on_commit=False)
+
+    async def disconnect(self) -> None:
+        if self._engine is not None:
+            await self._engine.dispose()
+        self._engine = None
+        self._sessionmaker = None
+
+    async def session(self) -> AsyncIterator[AsyncSession]:
+        """요청 단위 트랜잭션. 정상 종료 시 commit, 예외 시 rollback."""
+        if self._sessionmaker is None:
+            raise DatabaseNotConfiguredError()
+        async with self._sessionmaker.begin() as session:
+            yield session
+
+
+database = Database()

@@ -1,3 +1,4 @@
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -10,6 +11,9 @@ from app.api import health
 from app.api.errors import register_exception_handlers
 from app.api.v1.router import api_router
 from app.core.config import get_settings
+from app.db import database
+
+logger = logging.getLogger(__name__)
 
 # 이 환경에서만 /docs, /redoc, /openapi.json 노출
 SHOW_DOCS_IN = {"local", "dev"}
@@ -18,11 +22,17 @@ SHOW_DOCS_IN = {"local", "dev"}
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
-    # TODO: DB 연동 시 SQLAlchemy engine 생성 / 종료 시 engine.dispose()
-    async with open_checkpointer(settings) as checkpointer, open_store(settings) as store:
-        await agent_registry.load_all()
-        agent_registry.attach_memory(checkpointer, store)
-        yield
+    if settings.database_url is not None:
+        database.connect(settings.database_url)
+    else:
+        logger.warning("POSTGRES_* settings are missing; starting without a database")
+    try:
+        async with open_checkpointer(settings) as checkpointer, open_store(settings) as store:
+            await agent_registry.load_all()
+            agent_registry.attach_memory(checkpointer, store)
+            yield
+    finally:
+        await database.disconnect()
 
 
 def create_app() -> FastAPI:
