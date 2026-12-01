@@ -147,6 +147,18 @@ jobs:
           echo "issue=$KEY" >> "$GITHUB_OUTPUT"
           echo "parent=$PARENT" >> "$GITHUB_OUTPUT"
 
+      - name: Set GitHub status to Todo
+        # Status는 작업 진행 상태(Todo → In progress → In review → Done)만 관리한다.
+        # 새 이슈가 Backlog(또는 미지정)로 만들어지면 Todo로 맞춘다. 스프린트는 Jira 스프린트로 관리.
+        run: |
+          CUR=$(gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER" --jq '.status.name // ""' 2>/dev/null || true)
+          if [ -z "$CUR" ] || [ "$CUR" = "Backlog" ]; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER" -f status=Todo --jq '"Status: " + (.status.name // "-")' \
+              || echo "::warning::GitHub Status를 Todo로 바꾸지 못했습니다."
+          else
+            echo "Status 유지: $CUR"
+          fi
+
       - name: Add to Jira sprint
         if: ${{ steps.issue-parser.outputs.issueparser_sprint != '' }}
         env:
