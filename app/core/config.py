@@ -1,7 +1,7 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import URL
 
@@ -34,6 +34,16 @@ class Settings(BaseSettings):
     # LLM / Agent
     OPENAI_API_KEY: SecretStr | None = None
     DEFAULT_MODEL: OpenAIModelName = OpenAIModelName.GPT_6_LUNA
+
+    # LangSmith 트레이싱. 서비스 전체가 API 키 1개를 쓰고
+    # End-User는 run metadata(user_id)로 구분한다.
+    LANGSMITH_TRACING: bool = False
+    LANGSMITH_API_KEY: SecretStr | None = None
+    LANGSMITH_PROJECT: str | None = None  # 없으면 creatorcrew-be-{APP_ENV}
+    LANGSMITH_ENDPOINT: str = "https://api.smith.langchain.com"
+    # 입력/출력 내용을 LangSmith로 보내지 않음. None이면 prod에서만 True.
+    LANGSMITH_HIDE_CONTENT: bool | None = None
+    LANGSMITH_SAMPLING_RATE: float = Field(default=1.0, ge=0.0, le=1.0)
     # 에이전트 대화 메모리(checkpointer/store) 저장소. postgres는 DB 연동 시 구현.
     AGENT_MEMORY_BACKEND: Literal["memory", "postgres"] = "memory"
 
@@ -54,6 +64,20 @@ class Settings(BaseSettings):
         if self.OPENAI_API_KEY:
             models.update(OpenAIModelName)
         return models
+
+    @property
+    def langsmith_enabled(self) -> bool:
+        return self.LANGSMITH_TRACING and self.LANGSMITH_API_KEY is not None
+
+    @property
+    def langsmith_project(self) -> str:
+        return self.LANGSMITH_PROJECT or f"creatorcrew-be-{self.APP_ENV}"
+
+    @property
+    def langsmith_hide_content(self) -> bool:
+        if self.LANGSMITH_HIDE_CONTENT is not None:
+            return self.LANGSMITH_HIDE_CONTENT
+        return self.APP_ENV == "prod"
 
     @property
     def database_url(self) -> URL | None:

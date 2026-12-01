@@ -3,7 +3,7 @@ from collections.abc import AsyncIterator
 from fastapi import APIRouter, status
 from fastapi.responses import StreamingResponse
 
-from app.api.deps import AgentServiceDep
+from app.api.deps import AgentServiceDep, AuthenticatedUserIdDep
 from app.schemas.agent import AgentsInfoResponse, ChatMessage, StreamEvent, StreamInput, UserInput
 
 router = APIRouter(prefix="/agents", tags=["agents"])
@@ -22,8 +22,14 @@ async def list_agents(service: AgentServiceDep) -> AgentsInfoResponse:
 
 
 @router.post("/{agent_id}/invoke", summary="에이전트 실행 후 최종 메시지 반환")
-async def invoke(agent_id: str, user_input: UserInput, service: AgentServiceDep) -> ChatMessage:
-    return await service.invoke(agent_id, user_input)
+async def invoke(
+    agent_id: str,
+    user_input: UserInput,
+    service: AgentServiceDep,
+    authenticated_user_id: AuthenticatedUserIdDep,
+) -> ChatMessage:
+    end_user = service.resolve_end_user(authenticated_user_id, user_input)
+    return await service.invoke(agent_id, user_input, end_user)
 
 
 @router.post(
@@ -33,9 +39,13 @@ async def invoke(agent_id: str, user_input: UserInput, service: AgentServiceDep)
     responses=_SSE_RESPONSE,
 )
 async def stream(
-    agent_id: str, user_input: StreamInput, service: AgentServiceDep
+    agent_id: str,
+    user_input: StreamInput,
+    service: AgentServiceDep,
+    authenticated_user_id: AuthenticatedUserIdDep,
 ) -> StreamingResponse:
-    events = await service.stream(agent_id, user_input)
+    end_user = service.resolve_end_user(authenticated_user_id, user_input)
+    events = await service.stream(agent_id, user_input, end_user)
     return StreamingResponse(_to_sse(events), media_type="text/event-stream")
 
 

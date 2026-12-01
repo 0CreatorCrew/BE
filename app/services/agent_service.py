@@ -1,7 +1,7 @@
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 from uuid import UUID, uuid4
@@ -20,11 +20,12 @@ from app.agents.messages import (
 )
 from app.core.config import Settings
 from app.core.exceptions import ModelNotAvailableError, ReservedConfigKeyError
-from app.core.logging_config import bind_log_context
+from app.core.logging_config import bind_log_context, get_log_context
 from app.schemas.agent import (
     AgentInfo,
     AgentsInfoResponse,
     ChatMessage,
+    EndUser,
     StreamEvent,
     StreamInput,
     UserInput,
@@ -33,6 +34,7 @@ from app.schemas.agent import (
 logger = logging.getLogger(__name__)
 
 RESERVED_CONFIG_KEYS = {"thread_id", "user_id", "model"}
+ANONYMOUS_USER_ID = "anonymous"
 
 type RunStatus = Literal["ok", "interrupted", "error", "cancelled"]
 
@@ -55,11 +57,25 @@ class AgentService:
         registry: AgentRegistry,
         settings: Settings,
         callbacks: Sequence[BaseCallbackHandler] = (),
+        tracing_callbacks: Callable[[], list[BaseCallbackHandler]] = list,
     ) -> None:
-        """callbacks: 모든 실행에 붙일 추가 LangChain 콜백 (LangSmith/Langfuse 연결 지점)."""
+        """
+        callbacks: 모든 실행에 붙일 고정 LangChain 콜백.
+        tracing_callbacks: 실행마다 새 트레이서를 만드는 팩토리 (LangSmith: app.core.tracing).
+        """
         self._registry = registry
         self._settings = settings
         self._callbacks = list(callbacks)
+        self._tracing_callbacks = tracing_callbacks
+
+    @staticmethod
+    def resolve_end_user(authenticated_user_id: str | None, user_input: UserInput) -> EndUser:
+        """인증된 ID > 요청 body의 user_id(검증 안 됨) > anonymous 순으로 사용자를 정한다."""
+        if authenticated_user_id:
+            return EndUser(id=authenticated_user_id, source="auth")
+        if user_input.user_id:
+            return EndUser(id=user_input.user_id, source="client")
+        return EndUser(id=ANONYMOUS_USER_ID, source="anonymous")
 
     def list_agents(self) -> AgentsInfoResponse:
         return AgentsInfoResponse(
@@ -71,8 +87,8 @@ class AgentService:
             default_model=self._settings.DEFAULT_MODEL,
         )
 
-    async def invoke(self, agent_id: str, user_input: UserInput) -> ChatMessage:
-        run = await self._prepare(agent_id, user_input)
+    async def invoke(self, agent_id: str, user_input: UserInput, end_user: EndUser) -> ChatMessage:
+        run = await self._prepare(agent_id, user_input, end_user)
         status: RunStatus = "error"
         error: BaseException | None = None
         try:
@@ -101,9 +117,11 @@ class AgentService:
         message.thread_id = run.thread_id
         return message
 
-    async def stream(self, agent_id: str, user_input: StreamInput) -> AsyncIterator[StreamEvent]:
+    async def stream(
+        self, agent_id: str, user_input: StreamInput, end_user: EndUser
+    ) -> AsyncIterator[StreamEvent]:
         """검증(에이전트/모델/config)을 먼저 끝낸 뒤 이벤트 이터레이터를 돌려준다."""
-        run = await self._prepare(agent_id, user_input)
+        run = await self._prepare(agent_id, user_input, end_user)
         return self._stream_events(run, user_input)
 
     async def _stream_events(
@@ -190,7 +208,9 @@ class AgentService:
             messages.extend((updates or {}).get("messages", []))
         return messages
 
-    async def _prepare(self, agent_id: str, user_input: UserInput) -> _PreparedRun:
+    async def _prepare(
+        self, agent_id: str, user_input: UserInput, end_user: EndUser
+    ) -> _PreparedRun:
         graph = self._registry.get(agent_id)
 
         if user_input.model is not None and user_input.model not in (
@@ -202,23 +222,38 @@ class AgentService:
 
         run_id = uuid4()
         thread_id = user_input.thread_id or str(uuid4())
-        user_id = user_input.user_id or str(uuid4())
         model = user_input.model or self._settings.DEFAULT_MODEL
+        # 장기 메모리(store) 네임스페이스. 익명 사용자끼리 메모리가 섞이지 않게 실행마다 분리한다.
+        memory_user_id = (
+            f"{ANONYMOUS_USER_ID}:{uuid4()}" if end_user.source == "anonymous" else end_user.id
+        )
         # 이후 이 요청에서 남는 모든 로그(그래프 노드 안 포함)에 붙는다.
-        bind_log_context(agent_id=agent_id, thread_id=thread_id, run_id=str(run_id))
+        bind_log_context(
+            agent_id=agent_id, thread_id=thread_id, run_id=str(run_id), user_id=end_user.id
+        )
 
         configurable: dict[str, Any] = {
             **user_input.agent_config,
             "thread_id": thread_id,
-            "user_id": user_id,
+            "user_id": memory_user_id,
             "model": model,
         }
         run_logger = AgentRunLogger()
         config = RunnableConfig(
+            run_name=agent_id,
+            run_id=run_id,  # LangSmith 루트 run id = 로그의 run_id
+            # 사용자 ID는 tag에 넣지 않는다 (카디널리티). LangSmith에서는 metadata.user_id로 필터.
+            tags=[f"agent:{agent_id}", f"env:{self._settings.APP_ENV}"],
+            metadata={
+                "agent_id": agent_id,
+                "thread_id": thread_id,  # LangSmith Threads 뷰 그룹 키
+                "user_id": end_user.id,
+                "user_id_source": end_user.source,
+                "model": str(model),
+                "request_id": get_log_context().get("request_id"),
+            },
             configurable=configurable,
-            metadata={"user_id": user_id, "agent_id": agent_id},
-            run_id=run_id,
-            callbacks=[run_logger, *self._callbacks],
+            callbacks=[run_logger, *self._callbacks, *self._tracing_callbacks()],
         )
 
         # 이전 실행이 interrupt로 멈춰 있으면 이번 입력을 resume 값으로 사용한다.

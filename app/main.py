@@ -13,6 +13,7 @@ from app.api.middleware import REQUEST_ID_HEADER, RequestLoggingMiddleware
 from app.api.v1.router import api_router
 from app.core.config import get_settings
 from app.core.logging_config import configure_logging
+from app.core.tracing import tracing
 from app.db import database
 
 logger = logging.getLogger(__name__)
@@ -26,6 +27,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     # uvicorn.run(app)처럼 앱 import 후 uvicorn이 로깅을 다시 설정하는 경우에도 우리 설정이 이기도록
     configure_logging(settings)
+    tracing.configure(settings)
     if settings.database_url is not None:
         database.connect(settings.database_url)
     else:
@@ -36,6 +38,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             agent_registry.attach_memory(checkpointer, store)
             yield
     finally:
+        tracing.shutdown()
         await database.disconnect()
 
 

@@ -40,6 +40,19 @@ LLM을 쓰려면 `.env`에 `OPENAI_API_KEY`를 설정합니다. 키가 없어도
 - 요청마다 access 로그 1줄(method, path, status, duration_ms), 에이전트 실행마다 `agent run finished` 1줄(토큰·툴 호출 수 등)이 남습니다. `/health` 성공 응답은 기록하지 않습니다.
 - 요청 body와 에이전트 메시지 내용은 기록하지 않습니다.
 
+## LangSmith Tracing
+
+`.env`에 아래 두 값을 넣으면 에이전트 실행이 LangSmith 프로젝트 `creatorcrew-be-{APP_ENV}`로 추적됩니다 (`langchain-teddynote` 불필요).
+
+```bash
+LANGSMITH_TRACING=true
+LANGSMITH_API_KEY=lsv2_...
+```
+
+- 서비스 전체가 키 1개를 씁니다. 서비스 사용자는 트레이스의 `metadata.user_id`로 구분합니다 (LangSmith 필터 `metadata_key = user_id`). 지금은 요청 body의 `user_id`, 인증 도입 후에는 토큰의 사용자 ID가 쓰입니다.
+- 로그의 `run_id`로 LangSmith 트레이스를 바로 찾을 수 있습니다.
+- `APP_ENV=prod`에서는 입력/출력 내용을 보내지 않습니다 (`LANGSMITH_HIDE_CONTENT`로 변경 가능). 배포 환경의 API 키는 K8s Secret으로 주입합니다.
+
 ## Database
 
 스키마 정본은 [data/schema.sql](data/schema.sql)입니다 (ERDCloud [ERD261123](https://www.erdcloud.com/d/cw6cACeMK35PEp39Z) 기준).

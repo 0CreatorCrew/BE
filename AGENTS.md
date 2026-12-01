@@ -65,6 +65,7 @@ app/
 │   ├── config.py        # Settings(BaseSettings) + get_settings()
 │   ├── exceptions.py    # 도메인 예외 (AppError 하위)
 │   ├── logging_config.py # 로깅 설정, log context(bind_log_context), text/json 포맷터
+│   ├── tracing.py       # LangSmith Client 홀더(tracing) — 실행마다 LangChainTracer 생성
 │   ├── llm_models.py    # LLM 모델 이름 enum (OpenAIModelName)
 │   └── llm.py           # get_model() — LangChain chat model 팩토리
 ├── api/                 # [Presentation] HTTP 라우터
@@ -230,7 +231,7 @@ chatbot = builder.compile()
   `llm_calls`, `input_tokens`, `output_tokens`, `tool_calls`, `tool_errors`, `error_type` + context(`request_id`, `agent_id`, `thread_id`, `run_id`).
 - 집계는 `AgentRunLogger` 콜백이 한다. 툴은 `tool finished`(DEBUG) / `tool failed`(WARNING)로 **이름과 소요 시간만**.
 - **메시지 내용(사용자 입력, LLM 응답, 툴 인자/결과)은 절대 로그에 남기지 않는다.** `tests/test_agent_logging.py`가 검사한다.
-- LLM 트레이싱(LangSmith/Langfuse)은 `app/api/deps.py`의 `get_agent_service`에서 `AgentService(..., callbacks=[handler])`로 연결한다.
+- LLM 트레이싱은 아래 "Tracing — LangSmith" 참고. 로그의 `run_id`가 LangSmith 루트 run id와 같다.
 
 ### 로그 작성 규칙
 ```python
@@ -245,6 +246,45 @@ print("debug", payload)
 ```
 - 예외는 `logger.exception(...)` 또는 `exc_info=True`. 반복 호출되는 경로(probe 등)는 traceback 없이 `error_type`만.
 - `extra` 키로 LogRecord 기본 속성 이름(`name`, `msg`, `args`, `message` 등)을 쓰지 않는다 (KeyError).
+
+## Tracing — LangSmith (`app/core/tracing.py`)
+
+### 켜는 법
+`.env`(배포는 K8s Secret/env)에 `LANGSMITH_TRACING=true`, `LANGSMITH_API_KEY=...`. 나머지는 선택:
+
+| 키 | 기본값 | 설명 |
+|---|---|---|
+| `LANGSMITH_PROJECT` | `creatorcrew-be-{APP_ENV}` | 환경별 프로젝트 |
+| `LANGSMITH_ENDPOINT` | `https://api.smith.langchain.com` | EU·자체 호스팅 시 변경 |
+| `LANGSMITH_HIDE_CONTENT` | prod만 `true` | 입력/출력 내용 미전송 (구조·지연·토큰·에러만) |
+| `LANGSMITH_SAMPLING_RATE` | `1.0` | 트래픽 많을 때 prod에서 낮춘다 |
+
+- Settings 값으로 `langsmith.Client`를 lifespan에서 1개 만들고(`tracing.configure`), 실행마다 `LangChainTracer`를 붙인다(`tracing.callbacks`).
+  종료 시 `tracing.shutdown()`이 남은 트레이스를 전송한다.
+- `langchain-teddynote`의 `logging.langsmith()`는 쓰지 않는다 (`os.environ` 3개 설정 + `print`가 전부인데 의존성 44개, JVM 브리지 포함).
+- 키 이름은 `LANGSMITH_*`만 쓴다. 구 이름 `LANGCHAIN_TRACING_V2` / `LANGCHAIN_API_KEY`는 읽지 않는다.
+
+### 키 1개로 서비스 사용자(End-User) 구분
+서비스 전체가 LangSmith 키 1개, 환경별 프로젝트 1개를 쓴다. 사용자는 **루트 run metadata**로 구분한다.
+
+| 위치 | 값 | LangSmith에서 |
+|---|---|---|
+| run name | `agent_id` | 트레이스 이름 |
+| run id | 우리 `run_id` | 로그의 `run_id`로 트레이스 바로 검색 |
+| tags | `agent:{agent_id}`, `env:{APP_ENV}` | 태그 필터 |
+| metadata | `user_id`, `user_id_source`, `thread_id`, `request_id`, `agent_id`, `model` | `metadata_key = user_id` 필터 → 사용자별, Threads 뷰 → 대화별 |
+
+- 사용자 결정 우선순위 (`AgentService.resolve_end_user`):
+  1. `app/api/deps.py:get_authenticated_user_id()` — **지금은 항상 `None`. JWT 도입 시 이 함수만 토큰 `sub`를 반환하게 바꾼다** → `source="auth"`, body의 `user_id`는 무시
+  2. 요청 body `user_id` → `source="client"` (검증 안 된 값)
+  3. 없음 → `user_id="anonymous"`. 장기 메모리 네임스페이스(`configurable.user_id`)는 실행마다 `anonymous:{uuid}`로 분리
+- `user_id`에는 **내부 식별자만**. 이메일·이름·전화번호 등 개인정보 금지.
+- 사용자 ID를 tag로 넣지 않는다 (카디널리티가 커져 tag 목록 오염).
+- 같은 `user_id`가 우리 로그(log context)에도 붙어 access 로그·`agent run finished`와 LangSmith를 오갈 수 있다.
+
+### 에이전트 코드에서
+- 아무것도 하지 않아도 그래프 노드·LLM·툴 호출이 하위 run으로 잡힌다.
+- 그래프 안에서 `LangChainTracer`·`Client`를 직접 만들거나 `@traceable`로 별도 프로젝트에 보내지 않는다 (설정·마스킹 우회).
 
 ## Async Routes
 
@@ -675,6 +715,9 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | ORM `Base.metadata.create_all()`로 테이블 생성 | `data/schema.sql`(정본)과 어긋남, 코멘트에만 있던 제약 누락 | `schema.sql` 적용 (compose / `psql -f`) |
 | repository/service에서 `session.commit()` | 요청 단위 트랜잭션과 충돌, 부분 커밋 | `DbSessionDep`의 `begin()` 블록에 맡김 |
 | async 세션에서 `relationship` lazy load | `MissingGreenlet` 에러 | `selectinload` / `joinedload`로 명시적 로딩 |
+| `os.environ["LANGSMITH_TRACING"] = ...`, teddynote `logging.langsmith()` | 설정 우회, 마스킹(prod) 미적용, 전역 부작용 | `LANGSMITH_*` 설정 → `app/core/tracing.py` |
+| LangSmith `user_id`에 이메일·이름, 사용자 ID를 tag로 | 개인정보 외부 전송 / tag 카디널리티 폭증 | 내부 ID를 `metadata.user_id`로만 |
+| 인증 도입 후에도 body `user_id`를 신뢰 | 다른 사용자로 위장 가능 | `get_authenticated_user_id` 결과 우선 (`resolve_end_user`) |
 | `BaseHTTPMiddleware`로 미들웨어 작성 | SSE 스트리밍 응답 문제, contextvar 전달 불안정 | 순수 ASGI 미들웨어 (`app/api/middleware.py` 참고) |
 | 에이전트 메시지·프롬프트·툴 인자, 요청 body를 로그에 기록 | 제조 데이터·개인정보 유출 (CloudWatch 등) | 메타데이터만 (`AgentRunLogger`, access 로그) |
 | `logger.info(f"... {value}")`, `print()` | JSON 필드 검색 불가, 포맷 우회 | 고정 메시지 + `extra={...}` |
@@ -706,7 +749,10 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | 로컬 DB                                | `docker compose up -d` (`down -v`로 재생성)          |
 | 로그 남기기                             | `logging.getLogger(__name__)` + `extra={...}`        |
 | 요청·실행 ID를 로그에 붙이기              | `bind_log_context(...)` (요청 ID는 미들웨어가 자동)     |
-| LLM 트레이싱 연결                        | `get_agent_service`에서 `AgentService(callbacks=[...])` |
+| LangSmith 트레이싱 켜기                  | `LANGSMITH_TRACING=true` + `LANGSMITH_API_KEY`       |
+| 사용자별 트레이스 보기                    | LangSmith 필터 `metadata_key = user_id`              |
+| 로그 → 트레이스                          | 로그의 `run_id` = LangSmith 루트 run id              |
+| 다른 트레이서(Langfuse 등) 추가           | `get_agent_service`에서 `AgentService(callbacks=[...])` |
 | 새 에이전트 추가                        | `app/agents/{name}.py` → `agent_registry.register(...)` |
 | 에이전트에서 LLM 사용                   | `get_model(config["configurable"]["model"])`        |
 | 에이전트 대화 메모리                     | lifespan이 주입하는 checkpointer/store (`AGENT_MEMORY_BACKEND`) |

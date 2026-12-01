@@ -26,12 +26,23 @@ class UserInput(BaseModel):
         default=None, description="멀티턴 대화를 이어가기 위한 thread ID. 없으면 새로 생성"
     )
     user_id: str | None = Field(
-        default=None, description="여러 thread에 걸쳐 사용자를 식별하는 ID (장기 메모리용)"
+        default=None,
+        description=(
+            "서비스 사용자(End-User) 내부 ID. 트레이싱·장기 메모리에서 사용자를 구분한다. "
+            "인증이 붙으면 무시되고 토큰의 사용자 ID가 쓰인다. 이메일·이름 등 개인정보 금지"
+        ),
     )
     agent_config: dict[str, Any] = Field(
         default_factory=dict,
         description="에이전트에 그대로 전달할 추가 설정 (thread_id, user_id, model 키는 예약됨)",
     )
+
+
+class EndUser(BaseModel):
+    """실행을 요청한 서비스 사용자. source로 ID의 신뢰도를 구분한다."""
+
+    id: str
+    source: Literal["auth", "client", "anonymous"]
 
 
 class StreamInput(UserInput):
