@@ -14,13 +14,14 @@ body:
     id: sprint
     attributes:
       label: '🏃 스프린트'
-      description: '선택한 Jira 스프린트에 티켓이 등록됩니다'
+      description: '작업할 Jira 스프린트를 선택해주세요 (진행 상태는 제목 옆 Status에서 관리)'
       options:
-        - '백로그'
         - 'S4'
         - 'S5'
         - 'S6'
       default: 0
+    validations:
+      required: true
 
   - type: input
     id: branch
