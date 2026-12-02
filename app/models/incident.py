@@ -1,4 +1,4 @@
-"""발생보고서, 완료보고서, RCA, CAPA."""
+"""발생보고서, 완료보고서, RCA, CAPA(배치 연결 포함)."""
 
 from datetime import date, datetime
 from decimal import Decimal
@@ -46,6 +46,10 @@ class IncidentReport(Base):
             ["equipment_id"], ["equipment.equipment_id"], name="incident_report_equipment_id_fkey"
         ),
         UniqueConstraint("incident_no", name="incident_report_incident_no_key"),
+        CheckConstraint(
+            "yield_calc_basis IN ('MASS', 'COUNT')",
+            name="yield_calc_basis",  # 규칙 적용 후 incident_report_yield_calc_basis_check
+        ),
     )
 
     incident_id: Mapped[int] = mapped_column(Integer, comment="발생보고서 ID")
@@ -59,8 +63,8 @@ class IncidentReport(Base):
     reported_at: Mapped[datetime] = mapped_column(DateTime, comment="보고 일시")
     department: Mapped[str] = mapped_column(String(50), comment="관할 부서")
     compare_batch_count: Mapped[int] = mapped_column(Integer, comment="비교 배치 수")
-    compare_avg_yield: Mapped[Decimal] = mapped_column(
-        Numeric(5, 2), comment="비교 배치 평균 수율(%)"
+    compare_avg_yield: Mapped[Decimal | None] = mapped_column(
+        Numeric(5, 2), nullable=True, comment="비교 배치 평균 수율(%)"
     )
     input_mass_kg: Mapped[Decimal | None] = mapped_column(
         Numeric(10, 2), nullable=True, comment="투입 질량(kg)"
@@ -70,7 +74,9 @@ class IncidentReport(Base):
     )
     process_boundary: Mapped[str] = mapped_column(Text, comment="공정 경계")
     yield_lower_limit: Mapped[Decimal] = mapped_column(Numeric(5, 2), comment="허용범위 하한(%)")
-    yield_upper_limit: Mapped[Decimal] = mapped_column(Numeric(5, 2), comment="허용범위 상한(%)")
+    yield_upper_limit: Mapped[Decimal | None] = mapped_column(
+        Numeric(5, 2), nullable=True, comment="허용범위 상한(%)"
+    )
     field_check_result: Mapped[str | None] = mapped_column(
         Text, nullable=True, comment="현장 점검 결과"
     )
@@ -93,6 +99,9 @@ class IncidentReport(Base):
     step_no: Mapped[int] = mapped_column(Integer, comment="공정 순서")
     order_id: Mapped[int] = mapped_column(Integer, comment="제조 ID")
     equipment_id: Mapped[int | None] = mapped_column(Integer, nullable=True, comment="장비 ID")
+    yield_calc_basis: Mapped[str] = mapped_column(
+        String(10), server_default=text("'MASS'"), comment="수율 계산 방식"
+    )
 
 
 class IncidentLoss(Base):
@@ -331,3 +340,35 @@ class CapaAction(Base):
     )
     judgment_basis: Mapped[str | None] = mapped_column(Text, nullable=True, comment="판정 근거")
     assignee_id: Mapped[int] = mapped_column(Integer, comment="담당자 ID")
+
+
+class CapaEvalBatch(Base):
+    """CAPA 배치 연결"""
+
+    __tablename__ = "capa_eval_batch"
+    __table_args__ = (
+        PrimaryKeyConstraint(
+            "action_type",
+            "cause_no",
+            "rca_id",
+            "step_no",
+            "order_id",
+            name="capa_eval_batch_pkey",
+        ),
+        ForeignKeyConstraint(
+            ["action_type", "cause_no", "rca_id"],
+            ["capa_action.action_type", "capa_action.cause_no", "capa_action.rca_id"],
+            name="capa_eval_batch_action_type_fkey",
+        ),
+        ForeignKeyConstraint(
+            ["step_no", "order_id"],
+            ["br_step.step_no", "br_step.order_id"],
+            name="capa_eval_batch_step_no_fkey",
+        ),
+    )
+
+    action_type: Mapped[str] = mapped_column(String(10), comment="조치 유형")
+    cause_no: Mapped[int] = mapped_column(Integer, comment="원인 번호")
+    rca_id: Mapped[int] = mapped_column(Integer, comment="RCA ID")
+    step_no: Mapped[int] = mapped_column(Integer, comment="공정 순서")
+    order_id: Mapped[int] = mapped_column(Integer, comment="제조 ID")

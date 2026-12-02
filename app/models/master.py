@@ -1,6 +1,13 @@
-"""기준정보: 제품, 원료, 장비, 공정, 사람, 캠페인."""
+"""기준정보: 제품, 원료, 장비, 공정, 공정 운전 인자, 사람, 캠페인."""
 
-from sqlalchemy import Integer, PrimaryKeyConstraint, String, Text, UniqueConstraint
+from sqlalchemy import (
+    ForeignKeyConstraint,
+    Integer,
+    PrimaryKeyConstraint,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -46,6 +53,25 @@ class Process(Base):
 
     process_id: Mapped[int] = mapped_column(Integer, autoincrement=False, comment="공정 ID")
     process_name: Mapped[str] = mapped_column(String(100), comment="공정명")
+
+
+class ProcessParam(Base):
+    """공정 운전 인자 항목"""
+
+    __tablename__ = "process_param"
+    __table_args__ = (
+        PrimaryKeyConstraint("param_id", name="process_param_pkey"),
+        ForeignKeyConstraint(
+            ["process_id"], ["process.process_id"], name="process_param_process_id_fkey"
+        ),
+        UniqueConstraint("param_code", name="process_param_param_code_key"),
+    )
+
+    param_id: Mapped[int] = mapped_column(Integer, comment="운전 인자 ID")
+    param_code: Mapped[str] = mapped_column(String(50), comment="인자 코드")
+    param_name: Mapped[str] = mapped_column(String(100), comment="인자명")
+    unit: Mapped[str | None] = mapped_column(String(20), nullable=True, comment="단위")
+    process_id: Mapped[int] = mapped_column(Integer, comment="공정 ID")
 
 
 class People(Base):

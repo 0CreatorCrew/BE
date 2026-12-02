@@ -3,13 +3,16 @@
 from app.models.batch_record import (
     BatchRecord,
     BrMaterialUsage,
+    BrProcessCondition,
     BrStep,
     BrStepEquipment,
+    BrStepLoss,
     BrTabletingLog,
     BrTabletingSummary,
 )
 from app.models.incident import (
     CapaAction,
+    CapaEvalBatch,
     CapaPlan,
     CompletionReport,
     IncidentLoss,
@@ -20,8 +23,22 @@ from app.models.incident import (
     RcaRootCause,
 )
 from app.models.manufacturing_order import ManufacturingOrder, MoMaterial, MoStep
-from app.models.master import Campaign, Equipment, Material, People, Process, Product
-from app.models.product_standard import ProductStandard, PsFormula, PsProcessStep, PsStepEquipment
+from app.models.master import (
+    Campaign,
+    Equipment,
+    Material,
+    People,
+    Process,
+    ProcessParam,
+    Product,
+)
+from app.models.product_standard import (
+    ProductStandard,
+    PsFormula,
+    PsIpcSpec,
+    PsProcessStep,
+    PsStepEquipment,
+)
 from app.models.quality import (
     BrFpResult,
     BrIpcResult,
@@ -37,12 +54,15 @@ __all__ = [
     "BrFpResult",
     "BrIpcResult",
     "BrMaterialUsage",
+    "BrProcessCondition",
     "BrStep",
     "BrStepEquipment",
+    "BrStepLoss",
     "BrTabletingLog",
     "BrTabletingSummary",
     "Campaign",
     "CapaAction",
+    "CapaEvalBatch",
     "CapaPlan",
     "CompletionReport",
     "Equipment",
@@ -59,9 +79,11 @@ __all__ = [
     "MoStep",
     "People",
     "Process",
+    "ProcessParam",
     "Product",
     "ProductStandard",
     "PsFormula",
+    "PsIpcSpec",
     "PsProcessStep",
     "PsStepEquipment",
     "RcaDataSource",
