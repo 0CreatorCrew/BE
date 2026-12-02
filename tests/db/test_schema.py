@@ -23,7 +23,7 @@ def _orm_tables() -> dict[str, Table]:
 
 def test_same_tables(inspector) -> None:
     assert set(inspector.get_table_names()) == set(_orm_tables())
-    assert len(_orm_tables()) == 40
+    assert len(_orm_tables()) == 41
 
 
 @pytest.mark.parametrize("table_name", sorted(_orm_tables()))

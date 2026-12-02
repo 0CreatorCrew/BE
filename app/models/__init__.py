@@ -32,6 +32,7 @@ from app.models.master import (
     ProcessParam,
     Product,
 )
+from app.models.notification import Notification
 from app.models.product_standard import (
     ProductStandard,
     PsFormula,
@@ -77,6 +78,7 @@ __all__ = [
     "MaterialTestItem",
     "MoMaterial",
     "MoStep",
+    "Notification",
     "People",
     "Process",
     "ProcessParam",

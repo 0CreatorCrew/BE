@@ -16,11 +16,25 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    func,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
+
+INCIDENT_STATUSES = (
+    "발생보고서 작성 중",
+    "발생보고서 확인 중",
+    "RCA 진행 중",
+    "RCA 보고서 작성 중",
+    "RCA 보고서 검토 중",
+    "CAPA 진행 중",
+    "CAPA 보고서 작성 중",
+    "완료보고서 작성 중",
+    "완료",
+)
+"""incident_report.status 값. 순서대로 진행한다 (schema.sql CHECK와 같은 값)."""
 
 
 class IncidentReport(Base):
@@ -45,10 +59,17 @@ class IncidentReport(Base):
         ForeignKeyConstraint(
             ["equipment_id"], ["equipment.equipment_id"], name="incident_report_equipment_id_fkey"
         ),
+        ForeignKeyConstraint(
+            ["approver_id"], ["people.person_id"], name="incident_report_approver_id_fkey"
+        ),
         UniqueConstraint("incident_no", name="incident_report_incident_no_key"),
         CheckConstraint(
             "yield_calc_basis IN ('MASS', 'COUNT')",
             name="yield_calc_basis",  # 규칙 적용 후 incident_report_yield_calc_basis_check
+        ),
+        CheckConstraint(
+            "status IN (" + ", ".join(f"'{v}'" for v in INCIDENT_STATUSES) + ")",
+            name="status",  # 규칙 적용 후 incident_report_status_check
         ),
     )
 
@@ -102,6 +123,19 @@ class IncidentReport(Base):
     yield_calc_basis: Mapped[str] = mapped_column(
         String(10), server_default=text("'MASS'"), comment="수율 계산 방식"
     )
+    status: Mapped[str] = mapped_column(
+        String(20), server_default=text("'발생보고서 작성 중'"), comment="진행 상태"
+    )
+    approved_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True, comment="승인 일시"
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        server_default=text("CURRENT_TIMESTAMP"),
+        onupdate=func.now(),
+        comment="최근 갱신 일시",
+    )
+    approver_id: Mapped[int | None] = mapped_column(Integer, nullable=True, comment="승인자 ID")
 
 
 class IncidentLoss(Base):
@@ -197,6 +231,12 @@ class RcaReport(Base):
     )
     incident_id: Mapped[int] = mapped_column(Integer, comment="발생보고서 ID")
     investigator_id: Mapped[int] = mapped_column(Integer, comment="조사 담당자 ID")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        server_default=text("CURRENT_TIMESTAMP"),
+        onupdate=func.now(),
+        comment="최근 갱신 일시",
+    )
 
 
 class RcaDataSource(Base):
@@ -287,6 +327,12 @@ class CapaPlan(Base):
     owner_id: Mapped[int] = mapped_column(Integer, comment="CAPA 책임자 ID")
     approver_id: Mapped[int | None] = mapped_column(
         Integer, nullable=True, comment="계획 승인자 ID"
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        server_default=text("CURRENT_TIMESTAMP"),
+        onupdate=func.now(),
+        comment="최근 갱신 일시",
     )
 
 

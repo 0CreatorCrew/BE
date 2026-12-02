@@ -486,13 +486,19 @@ CREATE TABLE incident_report (
     order_id INTEGER NOT NULL,
     equipment_id INTEGER,
     yield_calc_basis VARCHAR(10) DEFAULT 'MASS' NOT NULL,
+    status VARCHAR(20) DEFAULT '발생보고서 작성 중' NOT NULL,
+    approved_at TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    approver_id INTEGER,
     CONSTRAINT incident_report_pkey PRIMARY KEY (incident_id),
     CONSTRAINT incident_report_reporter_id_fkey FOREIGN KEY (reporter_id) REFERENCES people (person_id),
     CONSTRAINT incident_report_initial_action_person_id_fkey FOREIGN KEY (initial_action_person_id) REFERENCES people (person_id),
     CONSTRAINT incident_report_step_no_fkey FOREIGN KEY (step_no, order_id) REFERENCES br_step (step_no, order_id),
     CONSTRAINT incident_report_equipment_id_fkey FOREIGN KEY (equipment_id) REFERENCES equipment (equipment_id),
+    CONSTRAINT incident_report_approver_id_fkey FOREIGN KEY (approver_id) REFERENCES people (person_id),
     CONSTRAINT incident_report_incident_no_key UNIQUE (incident_no),
-    CONSTRAINT incident_report_yield_calc_basis_check CHECK (yield_calc_basis IN ('MASS', 'COUNT'))
+    CONSTRAINT incident_report_yield_calc_basis_check CHECK (yield_calc_basis IN ('MASS', 'COUNT')),
+    CONSTRAINT incident_report_status_check CHECK (status IN ('발생보고서 작성 중', '발생보고서 확인 중', 'RCA 진행 중', 'RCA 보고서 작성 중', 'RCA 보고서 검토 중', 'CAPA 진행 중', 'CAPA 보고서 작성 중', '완료보고서 작성 중', '완료'))
 );
 COMMENT ON TABLE incident_report IS '발생보고서';
 COMMENT ON COLUMN incident_report.incident_id IS '발생보고서 ID';
@@ -525,6 +531,10 @@ COMMENT ON COLUMN incident_report.step_no IS '공정 순서. 발생 공정. (제
 COMMENT ON COLUMN incident_report.order_id IS '제조 ID. 발생 배치. 배치 번호·제품은 제조지시서에서 조회';
 COMMENT ON COLUMN incident_report.equipment_id IS '장비 ID. 발생 설비. 설비와 무관한 일탈(원료 등)이면 NULL. 그 공정에서 실제 쓴 설비인지는 앱에서 확인';
 COMMENT ON COLUMN incident_report.yield_calc_basis IS '수율 계산 방식. MASS는 회수 질량과 투입 질량으로 계산한다. COUNT는 연결된 공정 기록의 양품 수량과 수율 분모로 해당 공정 전체의 수율을 계산한다. CHECK IN (MASS, COUNT)';
+COMMENT ON COLUMN incident_report.status IS '진행 상태. 사건 전체 진행 상태 (발생·RCA·CAPA·완료가 1:1이라 여기서 하나로 관리). CHECK IN (발생보고서 작성 중, 발생보고서 확인 중, RCA 진행 중, RCA 보고서 작성 중, RCA 보고서 검토 중, CAPA 진행 중, CAPA 보고서 작성 중, 완료보고서 작성 중, 완료)';
+COMMENT ON COLUMN incident_report.approved_at IS '승인 일시. 발생보고서 승인 일시. NULL이면 승인 전';
+COMMENT ON COLUMN incident_report.updated_at IS '최근 갱신 일시. 수정 시 앱에서 갱신';
+COMMENT ON COLUMN incident_report.approver_id IS '승인자 ID. 발생보고서 승인자 ID. NULL이면 승인 전';
 
 -- 발생보고서별 손실 내역
 CREATE TABLE incident_loss (
@@ -586,6 +596,7 @@ CREATE TABLE rca_report (
     limitations TEXT,
     incident_id INTEGER NOT NULL,
     investigator_id INTEGER NOT NULL,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
     CONSTRAINT rca_report_pkey PRIMARY KEY (rca_id),
     CONSTRAINT rca_report_incident_id_fkey FOREIGN KEY (incident_id) REFERENCES incident_report (incident_id),
     CONSTRAINT rca_report_investigator_id_fkey FOREIGN KEY (investigator_id) REFERENCES people (person_id),
@@ -607,6 +618,7 @@ COMMENT ON COLUMN rca_report.five_why IS '5Why 분석 경로';
 COMMENT ON COLUMN rca_report.limitations IS '조사 한계 및 추가 확인. 원인 미확정이면 추가 조사 항목도 여기에';
 COMMENT ON COLUMN rca_report.incident_id IS '발생보고서 ID. UNIQUE: 발생보고서 1건당 RCA 1건. 제품·배치·공정·설비·수율·물질수지는 발생보고서에서 조회';
 COMMENT ON COLUMN rca_report.investigator_id IS '조사 담당자 ID';
+COMMENT ON COLUMN rca_report.updated_at IS '최근 갱신 일시. 수정 시 앱에서 갱신';
 
 -- RCA 조사 데이터
 CREATE TABLE rca_data_source (
@@ -675,6 +687,7 @@ CREATE TABLE capa_plan (
     rca_id INTEGER NOT NULL,
     owner_id INTEGER NOT NULL,
     approver_id INTEGER,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
     CONSTRAINT capa_plan_pkey PRIMARY KEY (capa_id),
     CONSTRAINT capa_plan_rca_id_fkey FOREIGN KEY (rca_id) REFERENCES rca_report (rca_id),
     CONSTRAINT capa_plan_owner_id_fkey FOREIGN KEY (owner_id) REFERENCES people (person_id),
@@ -691,6 +704,7 @@ COMMENT ON COLUMN capa_plan.approved_date IS '계획 승인일. NULL이면 승�
 COMMENT ON COLUMN capa_plan.rca_id IS 'RCA ID. UNIQUE: RCA 1건당 CAPA 1건. 발생보고서 번호는 RCA를 거쳐 조회. CAPA 조치와는 rca_id로 조인';
 COMMENT ON COLUMN capa_plan.owner_id IS 'CAPA 책임자 ID';
 COMMENT ON COLUMN capa_plan.approver_id IS '계획 승인자 ID. NULL이면 승인 전';
+COMMENT ON COLUMN capa_plan.updated_at IS '최근 갱신 일시. 수정 시 앱에서 갱신';
 
 -- CAPA 조치
 CREATE TABLE capa_action (
@@ -952,5 +966,29 @@ COMMENT ON COLUMN br_tableting_summary.ejection_min IS '정제 배출력 최솟�
 COMMENT ON COLUMN br_tableting_summary.startup_tbl_fill_range IS '셋업 충전 깊이 범위. Process.csv Startup_tbl_fill_maxDifference. 셋업 중 최대−최소 충전 깊이, mm';
 COMMENT ON COLUMN br_tableting_summary.startup_main_comp_force_mean IS '셋업 평균 본압축력. Process.csv Startup_main_CompForce_mean. kN';
 COMMENT ON COLUMN br_tableting_summary.startup_tbl_fill_mean IS '셋업 평균 충전 깊이. Process.csv Startup_tbl_fill_mean. mm';
+
+-- 알림
+CREATE TABLE notification (
+    notification_id SERIAL NOT NULL,
+    notification_type VARCHAR(20) NOT NULL,
+    title VARCHAR(100) NOT NULL,
+    summary VARCHAR(200) NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    read_at TIMESTAMP,
+    recipient_id INTEGER NOT NULL,
+    order_id INTEGER NOT NULL,
+    CONSTRAINT notification_pkey PRIMARY KEY (notification_id),
+    CONSTRAINT notification_recipient_id_fkey FOREIGN KEY (recipient_id) REFERENCES people (person_id),
+    CONSTRAINT notification_order_id_fkey FOREIGN KEY (order_id) REFERENCES manufacturing_order (order_id)
+);
+COMMENT ON TABLE notification IS '알림';
+COMMENT ON COLUMN notification.notification_id IS '알림 ID';
+COMMENT ON COLUMN notification.notification_type IS '알림 유형';
+COMMENT ON COLUMN notification.title IS '제목';
+COMMENT ON COLUMN notification.summary IS '한 줄 설명';
+COMMENT ON COLUMN notification.created_at IS '생성 일시';
+COMMENT ON COLUMN notification.read_at IS '읽은 일시. NULL이면 안 읽음';
+COMMENT ON COLUMN notification.recipient_id IS '수신자 ID. 알림 받는 사람';
+COMMENT ON COLUMN notification.order_id IS '제조 ID. 알림 대상 배치. 배치 번호·제품은 제조지시서에서 조회';
 
 COMMIT;
