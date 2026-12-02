@@ -57,6 +57,28 @@ class Settings(BaseSettings):
     # RDS는 기본적으로 SSL을 강제하므로 require 이상을 쓴다.
     POSTGRES_SSLMODE: Literal["disable", "prefer", "require", "verify-ca", "verify-full"] = "prefer"
 
+    # Vector DB (Qdrant Cloud, 읽기 전용 키). URL/키가 없으면 vector store 없이 기동한다.
+    QDRANT_URL: str | None = None
+    QDRANT_API_KEY: SecretStr | None = None
+    QDRANT_TIMEOUT_SECONDS: int = Field(default=10, gt=0)
+    # KGMP 고시(GMP 고시 + 허가·심사 고시) 청크 컬렉션의 alias.
+    # 실제 컬렉션(capa_kgmp_<해시>)은 재적재마다 이름이 바뀌고,
+    # 적재 쪽이 alias를 새 컬렉션으로 옮긴다.
+    QDRANT_COLLECTION_KGMP: str = "capa_kgmp"
+
+    # 쿼리 임베딩 (onnxruntime CPU). 컬렉션 적재에 쓴 모델과 반드시 같아야 한다.
+    EMBEDDING_MODEL: str = "intfloat/multilingual-e5-small"
+    # HF 레포 안의 FP32 ONNX 파일 경로
+    EMBEDDING_ONNX_FILE: str = "onnx/model.onnx"
+    # tokenizer.json과 ONNX 파일을 미리 받아둔 디렉터리(배포 이미지용). 없으면 HF 캐시로 다운로드.
+    EMBEDDING_MODEL_DIR: str | None = None
+    # onnxruntime intra-op 스레드 수. None이면 ORT 기본값(물리 코어 수).
+    EMBEDDING_THREADS: int | None = Field(default=None, gt=0)
+
+    @property
+    def qdrant_configured(self) -> bool:
+        return bool(self.QDRANT_URL and self.QDRANT_API_KEY)
+
     @property
     def available_models(self) -> set[AllModelEnum]:
         """API 키가 설정된 프로바이더의 모델만 허용한다."""

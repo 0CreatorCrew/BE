@@ -6,13 +6,18 @@ readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "fastapi>=0.165.0",
+    "huggingface-hub>=2.5.0",
     "langchain-core>=1.8.5",
     "langchain-openai>=1.8.5",
     "langgraph>=1.2.24",
     "langsmith>=0.16.3",
+    "numpy>=2.5.5",
+    "onnxruntime>=1.32.0",
     "psycopg[binary]>=3.3.9",
     "pydantic-settings>=2.16.3",
+    "qdrant-client>=1.20.0",
     "sqlalchemy[asyncio]>=2.1.9",
+    "tokenizers>=0.23.3",
     "uvicorn[standard]>=0.55.0",
 ]
 

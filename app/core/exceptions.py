@@ -42,3 +42,15 @@ class ProductNotFoundError(NotFoundError):
 class DatabaseNotConfiguredError(AppError):
     def __init__(self) -> None:
         super().__init__("Database is not configured (POSTGRES_* settings are missing)")
+
+
+class VectorStoreNotConfiguredError(AppError):
+    def __init__(self) -> None:
+        super().__init__("Vector store is not configured (QDRANT_* settings are missing)")
+
+
+class VectorStoreUnavailableError(AppError):
+    """Qdrant 접속 실패·타임아웃. 내부 메시지(호스트 등)는 노출하지 않는다."""
+
+    def __init__(self) -> None:
+        super().__init__("Vector store unavailable")

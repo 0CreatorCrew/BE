@@ -2,6 +2,7 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+import anyio
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -12,9 +13,10 @@ from app.api.errors import register_exception_handlers
 from app.api.middleware import REQUEST_ID_HEADER, RequestLoggingMiddleware
 from app.api.v1.router import api_router
 from app.core.config import get_settings
+from app.core.embeddings import get_embedder
 from app.core.logging_config import configure_logging
 from app.core.tracing import tracing
-from app.db import database
+from app.db import database, vector_database
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +34,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         database.connect(settings.database_url)
     else:
         logger.warning("POSTGRES_* settings are missing; starting without a database")
+    if settings.qdrant_configured:
+        vector_database.connect(
+            settings.QDRANT_URL,
+            settings.QDRANT_API_KEY.get_secret_value(),
+            timeout=settings.QDRANT_TIMEOUT_SECONDS,
+        )
+        try:
+            # 모델 로드(첫 기동 시 다운로드 포함)는 블로킹이라 스레드에서. 실패해도 기동은 계속한다.
+            await anyio.to_thread.run_sync(get_embedder)
+        except Exception:
+            logger.exception("Failed to load embedding model")
+    else:
+        logger.warning("QDRANT_* settings are missing; starting without a vector store")
     try:
         async with open_checkpointer(settings) as checkpointer, open_store(settings) as store:
             await agent_registry.load_all()
@@ -40,6 +55,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     finally:
         tracing.shutdown()
         await database.disconnect()
+        await vector_database.disconnect()
 
 
 def create_app() -> FastAPI:

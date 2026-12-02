@@ -50,6 +50,10 @@ uv add <pkg> / uv add --dev <pkg>        # 의존성 추가
 | SQLAlchemy        | 2.1 (`[asyncio]`)  | async API(`AsyncSession`, `async_sessionmaker`), 2.0 스타일 `select()` |
 | psycopg           | 3.3 (`[binary]`)   | 유일한 PostgreSQL 드라이버 (`postgresql+psycopg`). `asyncpg` 금지 |
 | testcontainers    | 4.15 (dev)         | DB 통합 테스트용 `postgres:18` 컨테이너                      |
+| qdrant-client     | 1.20               | `AsyncQdrantClient` — lifespan에서 워커당 1개 (`app/db/vector.py`) |
+| onnxruntime       | 1.32 (CPU)         | 쿼리 임베딩. `multilingual-e5-small` FP32 ONNX. torch·`onnxruntime-gpu` 미사용 |
+| tokenizers        | 0.23               | HF `tokenizer.json` 로드 (e5 토크나이저)                      |
+| huggingface-hub   | 2.5                | 임베딩 모델 다운로드(`hf_hub_download`) → HF 캐시             |
 | langgraph-checkpoint-postgres | **도입 예정** | 에이전트 메모리 Postgres 저장. psycopg v3 전용        |
 | Alembic           | **도입 예정**       | async 템플릿                                                |
 | PyJWT             | **도입 예정**       | `python-jose` 사용 금지(유지보수 중단)                       |
@@ -67,7 +71,8 @@ app/
 │   ├── logging_config.py # 로깅 설정, log context(bind_log_context), text/json 포맷터
 │   ├── tracing.py       # LangSmith Client 홀더(tracing) — 실행마다 LangChainTracer 생성
 │   ├── llm_models.py    # LLM 모델 이름 enum (OpenAIModelName)
-│   └── llm.py           # get_model() — LangChain chat model 팩토리
+│   ├── llm.py           # get_model() — LangChain chat model 팩토리
+│   └── embeddings.py    # get_embedder() — 쿼리 임베딩 (onnxruntime CPU, e5 접두사)
 ├── api/                 # [Presentation] HTTP 라우터
 │   ├── deps.py          # Annotated Depends 모음 (SettingsDep, ServiceDep, AgentRegistryDep 등)
 │   ├── errors.py        # 도메인 예외 → HTTP status 매핑
@@ -88,6 +93,7 @@ app/
 │   └── {agent_name}.py  # 에이전트 그래프 (추가 예정)
 ├── repositories/        # [Data Access] DB 쿼리. AsyncSession은 여기서만
 │   ├── product_repository.py  # 샘플 도메인
+│   ├── vector_search_repository.py  # Qdrant 검색 (범용 search + search_kgmp). 에이전트 Tool 공용
 │   └── {domain}_repository.py
 ├── models/              # SQLAlchemy ORM 모델 40개 (data/schema.sql을 따른다)
 │   ├── master.py        # product, material, equipment, process, process_param, people, campaign
@@ -95,16 +101,19 @@ app/
 │   └── __init__.py      # 전체 import → Base.metadata 등록
 ├── schemas/             # Pydantic 요청/응답 DTO
 │   ├── base.py          # 공용 CustomModel (필요 시 생성)
+│   ├── vector_search.py # KgmpChunk, KgmpSearchHit, KgmpKind
 │   └── {domain}.py
 └── db/
     ├── base.py          # Base + naming convention
-    └── session.py       # Database 홀더 (engine / 요청 단위 세션) + database 싱글톤
+    ├── session.py       # Database 홀더 (engine / 요청 단위 세션) + database 싱글톤
+    └── vector.py        # VectorDatabase 홀더 (AsyncQdrantClient) + vector_database 싱글톤
 data/
 └── schema.sql           # PostgreSQL DDL 정본 (ERDCloud ERD261123에서 생성)
 compose.yaml             # 로컬 postgres:18
 tests/
 ├── conftest.py          # anyio_backend, client, fake_registry(echo 에이전트) fixture
 ├── test_{domain}.py     # DB 불필요한 테스트
+├── vector/              # 실제 Qdrant Cloud + 실제 임베딩 모델 테스트 (QDRANT_* 없으면 skip, 읽기 전용)
 └── db/                  # testcontainers postgres:18 통합 테스트 (Docker 없으면 skip)
     ├── conftest.py      # postgres_url(세션 스코프), database(get_database override + TRUNCATE)
     └── test_schema.py   # schema.sql ↔ ORM 일치 검사
@@ -115,6 +124,7 @@ tests/
 ```
 api  ──▶  services  ──┬──▶  repositories  ──▶  db / models
                       └──▶  agents  ──▶  core/llm
+                              └─(tool)──▶  repositories/vector_search_repository (읽기 전용 검색만)
  └──────────┴── schemas (api·services·agents 공용 DTO)
 ```
 
@@ -123,6 +133,8 @@ api  ──▶  services  ──┬──▶  repositories  ──▶  db / mode
 - `repositories`만 `AsyncSession`을 사용한다. 비즈니스 판단을 넣지 않는다. `commit()`도 하지 않는다 (트랜잭션은 요청 단위).
 - `app/api/deps.py`는 조립 지점(composition root)이다. 세션 → repository → service를 여기서만 엮는다.
 - `agents`는 `services`에서만 호출한다. api는 `agents`를 import하지 않는다 (`AgentRegistry` 주입은 `app/api/deps.py`에서만).
+- 에이전트 Tool은 `vector_search_repository.get_vector_search_repository(settings)`로 검색한다 (HTTP 밖이라 deps.py 대신).
+  agents가 다른 repository나 DB 세션을 직접 쓰지는 않는다.
 - 역방향 import 금지 (예: services → api, repositories → services).
 - 라우터는 Pydantic 스키마를 반환한다. ORM 객체를 그대로 응답으로 노출하지 않는다.
 
@@ -207,6 +219,44 @@ chatbot = builder.compile()
   `open_checkpointer` / `open_store`의 postgres 분기에서 `psycopg_pool.AsyncConnectionPool`
   (`kwargs={"autocommit": True, "row_factory": dict_row}`)로 `AsyncPostgresSaver` / `AsyncPostgresStore`를 만들고
   `await .setup()` 후 yield. 접속 정보는 `POSTGRES_*` 설정을 재사용한다.
+
+## Vector Search — Qdrant (`app/db/vector.py`, `app/core/embeddings.py`, `app/repositories/vector_search_repository.py`)
+
+- **클라이언트**: `AsyncQdrantClient`는 lifespan에서 워커당 1번 `vector_database.connect()`, 종료 시 `disconnect()`(= `close()`).
+  요청/Tool 호출마다 만들지 않는다. `QDRANT_URL`·`QDRANT_API_KEY`가 없으면 vector store 없이 기동하고 검색 시 503.
+- **임베딩**: 컬렉션은 `intfloat/multilingual-e5-small`(384, Cosine)로 적재되어 있다. 서빙은 같은 모델의 **FP32 ONNX를 onnxruntime CPU**로
+  돌리고 mean pooling + L2 정규화한다 (`tests/vector/test_embeddings.py`가 적재 벡터와 코사인 ≥ 0.999를 검사).
+  - e5 규칙: 검색어 `"query: "`, 문서 `"passage: "` 접두사. 접두사는 `Embedder`가 붙이고 repository는 원문만 넘긴다.
+  - 적재 문서 텍스트 = `"\n".join(clause_context[*].text + [text])`.
+  - 모델은 `get_embedder()`로만 얻는다 (lifespan에서 threadpool로 미리 로드). 첫 기동 시 HF 캐시로 ~470MB 다운로드 →
+    배포 이미지는 파일을 미리 받아 `EMBEDDING_MODEL_DIR`로 지정한다.
+  - 임베딩은 CPU 작업이므로 async 코드에서는 `anyio.to_thread.run_sync`로 호출한다 (repository가 처리).
+- **컬렉션 이름 = alias**: `QDRANT_COLLECTION_KGMP`는 alias(`capa_kgmp`)다. 실제 컬렉션(`capa_kgmp_<해시>`)은 재적재마다
+  이름이 바뀌므로 설정에 넣지 않는다. 적재 쪽이 새 컬렉션을 다 올린 뒤 alias를 한 번에 옮긴다 → **서버 수정·재배포 불필요**.
+  `tests/vector/test_kgmp_search.py::test_kgmp_collection_is_alias`가 설정값이 alias인지 검사한다.
+  ```python
+  # 적재 쪽 (쓰기 권한 키). 처음 만들 때는 DeleteAliasOperation을 뺀다.
+  client.update_collection_aliases(
+      change_aliases_operations=[
+          models.DeleteAliasOperation(delete_alias=models.DeleteAlias(alias_name="capa_kgmp")),
+          models.CreateAliasOperation(
+              create_alias=models.CreateAlias(
+                  collection_name="capa_kgmp_<새 해시>", alias_name="capa_kgmp"
+              )
+          ),
+      ]
+  )
+  ```
+- **필터**: 컬렉션이 strict mode라 payload 인덱스가 있는 필드로만 필터할 수 있다 (KGMP는 `kind`, `document_id`). 그 외 필드는 400.
+  - 고시 종류는 `search_kgmp(kinds=[KgmpKind.MANUFACTURE | KgmpKind.APPROVAL])`로 좁힌다.
+  - `kind` 저장값은 적재 데이터 그대로(`manifacture` / `assign`)다. 코드는 `KgmpKind` 멤버 이름으로만 참조하고,
+    값이 바뀌면 enum 값만 고친다. `test_kind_values_match_enum`(facet)이 저장값과 enum의 어긋남을 잡는다.
+  - `document_id`는 의미 없는 적재 쪽 ID라 전용 인자를 두지 않는다. 필요하면 범용 `search(query_filter=...)`로 건다.
+- **재적재해도 서버를 고쳐야 하는 경우**는 데이터 자체가 바뀔 때뿐이다: `kind` 값 변경(`KgmpKind`),
+  임베딩 모델·문서 텍스트 형식 변경(`test_embeddings.py` 실패), 청크 분할 변경(라이브 테스트의 질의/정답 쌍).
+- **에러**: 접속 실패·타임아웃·429/5xx → `VectorStoreUnavailableError`(503). 없는 컬렉션(404)·잘못된 필터(400)는 `UnexpectedResponse` 그대로.
+- 로그에는 검색어·payload를 남기지 않는다 (`vector search finished`: collection, limit, hits, duration_ms).
+- Qdrant 키는 **읽기 전용**이다. 컬렉션 생성·적재·인덱스 추가는 이 서버에서 하지 않는다.
 
 ## Logging — `app/core/logging_config.py`, `app/api/middleware.py`
 
@@ -721,6 +771,10 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | `BaseHTTPMiddleware`로 미들웨어 작성 | SSE 스트리밍 응답 문제, contextvar 전달 불안정 | 순수 ASGI 미들웨어 (`app/api/middleware.py` 참고) |
 | 에이전트 메시지·프롬프트·툴 인자, 요청 body를 로그에 기록 | 제조 데이터·개인정보 유출 (CloudWatch 등) | 메타데이터만 (`AgentRunLogger`, access 로그) |
 | `logger.info(f"... {value}")`, `print()` | JSON 필드 검색 불가, 포맷 우회 | 고정 메시지 + `extra={...}` |
+| `sentence-transformers`/torch/`fastembed`로 쿼리 임베딩, `onnxruntime-gpu` | 이미지 비대화, 적재 벡터와 불일치 위험 | `app.core.embeddings.get_embedder()` (onnxruntime CPU) |
+| 검색어를 접두사 없이 임베딩, 다른 모델로 임베딩 | e5는 `query:` 없으면 검색 품질 하락, 모델이 다르면 벡터 공간 불일치 | `Embedder.embed_query()` + `EMBEDDING_MODEL`은 적재 모델과 동일하게 |
+| `QDRANT_COLLECTION_KGMP`에 해시 붙은 실제 컬렉션 이름(`capa_kgmp_<해시>`) | 재적재마다 서버 설정 수정·재배포 필요 | alias(`capa_kgmp`) — 적재 쪽이 alias를 옮긴다 |
+| 요청/Tool 호출마다 `AsyncQdrantClient(...)` 생성 | 커넥션 풀 재생성, close 누락 시 누수 | lifespan의 `vector_database.client` / `get_vector_search_repository()` |
 | `asyncpg` 추가 | LangGraph Postgres checkpointer(psycopg)와 드라이버 이원화 | `psycopg[binary,pool]` |
 | 통합 테스트에서 DB mock | mock과 실제 동작이 어긋나 운영에서 터짐 | 실제 DB(testcontainers, 임시 스키마) + 인증/외부 서비스만 `dependency_overrides` |
 
