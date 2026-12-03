@@ -54,6 +54,9 @@ uv add <pkg> / uv add --dev <pkg>        # 의존성 추가
 | onnxruntime       | 1.32 (CPU)         | 쿼리 임베딩. `multilingual-e5-small` FP32 ONNX. torch·`onnxruntime-gpu` 미사용 |
 | tokenizers        | 0.23               | HF `tokenizer.json` 로드 (e5 토크나이저)                      |
 | huggingface-hub   | 2.5                | 임베딩 모델 다운로드(`hf_hub_download`) → HF 캐시             |
+| scipy             | 1.18               | 통계 검정 (`spearmanr`, `mannwhitneyu`) — `app/core/stats`   |
+| scikit-learn      | 1.9                | RandomForest (변수 중요도) — `app/core/stats/importance.py`  |
+| shap              | 0.54               | `TreeExplainer`. numba 의존성 없음 (pandas는 따라옴). 함수 안에서 지연 import |
 | langgraph-checkpoint-postgres | **도입 예정** | 에이전트 메모리 Postgres 저장. psycopg v3 전용        |
 | Alembic           | **도입 예정**       | async 템플릿                                                |
 | PyJWT             | **도입 예정**       | `python-jose` 사용 금지(유지보수 중단)                       |
@@ -72,7 +75,13 @@ app/
 │   ├── tracing.py       # LangSmith Client 홀더(tracing) — 실행마다 LangChainTracer 생성
 │   ├── llm_models.py    # LLM 모델 이름 enum (OpenAIModelName)
 │   ├── llm.py           # get_model() — LangChain chat model 팩토리
-│   └── embeddings.py    # get_embedder() — 쿼리 임베딩 (onnxruntime CPU, e5 접두사)
+│   ├── embeddings.py    # get_embedder() — 쿼리 임베딩 (onnxruntime CPU, e5 접두사)
+│   └── stats/           # 공용 통계 분석 (순수 계산, I/O 없음) — 아래 "Statistics" 참고
+│       ├── table.py     # FeatureTable → numpy, 변수 존재 검사
+│       ├── outliers.py  # 변수별 Z-score · IQR
+│       ├── hypothesis.py # Spearman · Mann-Whitney U + Holm 보정
+│       ├── importance.py # RandomForest + SHAP
+│       └── runner.py    # async 진입점 (스레드 오프로드 + 동시 실행 제한 + 로그)
 ├── api/                 # [Presentation] HTTP 라우터
 │   ├── deps.py          # Annotated Depends 모음 (SettingsDep, ServiceDep, AgentRegistryDep 등)
 │   ├── errors.py        # 도메인 예외 → HTTP status 매핑
@@ -102,6 +111,7 @@ app/
 ├── schemas/             # Pydantic 요청/응답 DTO
 │   ├── base.py          # 공용 CustomModel (필요 시 생성)
 │   ├── vector_search.py # KgmpChunk, KgmpSearchHit, KgmpKind
+│   ├── stats.py         # FeatureTable, *Params, *Report (통계 분석 입력·옵션·결과)
 │   └── {domain}.py
 └── db/
     ├── base.py          # Base + naming convention
@@ -113,6 +123,7 @@ compose.yaml             # 로컬 postgres:18
 tests/
 ├── conftest.py          # anyio_backend, client, fake_registry(echo 에이전트) fixture
 ├── test_{domain}.py     # DB 불필요한 테스트
+├── stats/               # app/core/stats 단위 테스트 (합성 데이터, 외부 의존 없음)
 ├── vector/              # 실제 Qdrant Cloud + 실제 임베딩 모델 테스트 (QDRANT_* 없으면 skip, 읽기 전용)
 └── db/                  # testcontainers postgres:18 통합 테스트 (Docker 없으면 skip)
     ├── conftest.py      # postgres_url(세션 스코프), database(get_database override + TRUNCATE)
@@ -126,6 +137,8 @@ api  ──▶  services  ──┬──▶  repositories  ──▶  db / mode
                       └──▶  agents  ──▶  core/llm
                               └─(tool)──▶  repositories/vector_search_repository (읽기 전용 검색만)
  └──────────┴── schemas (api·services·agents 공용 DTO)
+
+services · agents  ──▶  core/stats  ──▶  schemas/stats   (순수 계산, 어느 레이어에서나 호출 가능)
 ```
 
 - `api`는 `services`만 호출한다. 라우터에서 repository·DB 세션·ORM 모델을 직접 다루지 않는다.
@@ -257,6 +270,43 @@ chatbot = builder.compile()
 - **에러**: 접속 실패·타임아웃·429/5xx → `VectorStoreUnavailableError`(503). 없는 컬렉션(404)·잘못된 필터(400)는 `UnexpectedResponse` 그대로.
 - 로그에는 검색어·payload를 남기지 않는다 (`vector search finished`: collection, limit, hits, duration_ms).
 - Qdrant 키는 **읽기 전용**이다. 컬렉션 생성·적재·인덱스 추가는 이 서버에서 하지 않는다.
+
+## Statistics — `app/core/stats/`, `app/schemas/stats.py`
+
+RCA·CAPA 등 여러 기능이 공용으로 쓰는 통계 분석 모듈. DB·HTTP·LLM과 무관한 순수 계산이라 `core`에 둔다
+(agents는 services를 import할 수 없으므로 services에 두면 에이전트 툴에서 못 쓴다).
+
+| 분석 | 함수 (동기) | async 진입점 | 용도 |
+|---|---|---|---|
+| Z-score · IQR | `outliers.score_outliers` | `runner.run_outliers` | focus 배치가 평소 분포에서 벗어났는지 / 전체 이상치 탐색 |
+| Spearman + Holm | `hypothesis.spearman` | `runner.run_spearman` | 변수 ↔ 연속 결과(수율 등) 순위상관 |
+| Mann-Whitney + Holm | `hypothesis.mann_whitney` | `runner.run_mann_whitney` | 사례 vs 대조 그룹 분포 차이 (이상 배치 vs 정상, 조치 후 vs 전) |
+| RF + SHAP | `importance.rf_shap` | `runner.run_rf_shap` | 다변량 변수 중요도 + focus 배치별 기여 변수 |
+
+### 규칙
+- 모든 분석은 `(table: FeatureTable, params: *Params) -> *Report`. **데이터(`FeatureTable`)와 옵션(`*Params`)을 분리**한다.
+  - `FeatureTable`은 호출하는 쪽이 만든다 (예: 서비스가 repository의 SQL 결과로). stats 모듈은 DB를 모른다.
+  - `focus_row_ids`: 비교 대상 행. Z-score·IQR은 focus 행을 **뺀** 나머지로 기준 분포를 만든다(leave-out).
+    Mann-Whitney는 `groups`를 생략하면 focus 행 vs 나머지. RF+SHAP은 focus 행마다 기여 변수를 낸다.
+- async 코드(서비스, 에이전트 툴)에서는 **`runner.run_*`만** 쓴다. 동기 함수를 이벤트 루프에서 직접 부르지 않는다.
+  `runner`가 `anyio.to_thread.run_sync`로 오프로드하고 `CapacityLimiter(2)`로 워커당 동시 분석 수를 제한한다.
+  - AGENTS.md의 "CPU-bound >50ms → 워커 프로세스" 규칙의 예외다. 배치 단위 표(1000행 × 30변수)에서
+    RF+SHAP이 약 1~2초라 스레드로 충분하다고 판단했다. 수 초를 넘는 입력이 생기면 Arq 등 워커로 분리한다.
+- 결측은 변수마다 pairwise 삭제 (RF만 학습 행 중앙값으로 대체). 표본 부족·상수 변수는 예외 없이 `skipped`에 사유와 함께 남긴다.
+  분석 자체가 불가능하면(없는 변수, RF 학습 행 < 10, 분류 outcome이 0/1이 아님 등) `StatsInputError` → HTTP 422.
+- Holm 보정 family = 한 번 호출에서 실제로 검정한 변수 (skip 제외). `significant`는 `p_adjusted <= alpha`.
+- RF는 고정 `random_state`, `n_jobs=1`, 기본 `min_samples_leaf=5`. 잎 수가 SHAP 계산 시간을 좌우한다
+  (sklearn 기본값 1이면 1000행에서 SHAP만 ~15초). OOB 점수가 낮으면 `warnings`에 해석 주의를 남긴다.
+- 결과에는 `skipped`·`warnings`·표본 수가 항상 들어간다. 해석(보고서·LLM 응답)에 그대로 전달한다.
+  상관·중요도는 인과가 아니다 — 원인 판단은 5 Why·기록 확인과 함께 한다.
+- 로그는 `runner`가 `stats analysis finished` 1줄 (`method`, `n_rows`, `n_variables`, `skipped`, `duration_ms`).
+  **변수명·값·결과는 로그에 남기지 않는다.**
+- 반올림·top-k 자르기는 호출하는 쪽(API 응답, 추후 에이전트 툴)에서 한다. stats 모듈은 full precision을 돌려준다.
+
+### 에이전트 툴로 감쌀 때 (추후)
+- `*Params`를 툴 `args_schema`로 쓰고, `FeatureTable`은 그래프 state에서 `InjectedState`로 주입한다.
+  LLM이 숫자 배열을 툴 인자로 넘기게 하지 않는다 (토큰 낭비·환각).
+- 툴 안에서는 `runner.run_*`를 호출하고, `StatsInputError`는 `ToolException`으로 바꿔 LLM이 변수명을 고쳐 재시도하게 한다.
 
 ## Logging — `app/core/logging_config.py`, `app/api/middleware.py`
 
@@ -776,6 +826,10 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | `QDRANT_COLLECTION_KGMP`에 해시 붙은 실제 컬렉션 이름(`capa_kgmp_<해시>`) | 재적재마다 서버 설정 수정·재배포 필요 | alias(`capa_kgmp`) — 적재 쪽이 alias를 옮긴다 |
 | 요청/Tool 호출마다 `AsyncQdrantClient(...)` 생성 | 커넥션 풀 재생성, close 누락 시 누수 | lifespan의 `vector_database.client` / `get_vector_search_repository()` |
 | `asyncpg` 추가 | LangGraph Postgres checkpointer(psycopg)와 드라이버 이원화 | `psycopg[binary,pool]` |
+| async 코드에서 `outliers.score_outliers`/`importance.rf_shap` 등을 직접 호출 | RF+SHAP 수 초 동안 이벤트 루프 블로킹 | `app.core.stats.runner.run_*` |
+| 통계 툴 인자로 LLM이 숫자 배열을 넘기게 설계 | 토큰 낭비, 값 환각 | `FeatureTable`은 state(`InjectedState`), LLM은 `*Params`만 |
+| Holm 보정 하나 때문에 `statsmodels` 추가 | 의존성 증가 | `app.core.stats.hypothesis.holm` |
+| RF `min_samples_leaf=1`(sklearn 기본)로 SHAP 계산 | 트리가 깊어 SHAP이 10배 이상 느려짐 | `RfShapParams` 기본값(5) 유지 |
 | 통합 테스트에서 DB mock | mock과 실제 동작이 어긋나 운영에서 터짐 | 실제 DB(testcontainers, 임시 스키마) + 인증/외부 서비스만 `dependency_overrides` |
 
 ## Quick reference
@@ -807,6 +861,7 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | 사용자별 트레이스 보기                    | LangSmith 필터 `metadata_key = user_id`              |
 | 로그 → 트레이스                          | 로그의 `run_id` = LangSmith 루트 run id              |
 | 다른 트레이서(Langfuse 등) 추가           | `get_agent_service`에서 `AgentService(callbacks=[...])` |
+| 이상치·검정·변수 중요도 분석             | `app.core.stats.runner.run_*(FeatureTable, *Params)` |
 | 새 에이전트 추가                        | `app/agents/{name}.py` → `agent_registry.register(...)` |
 | 에이전트에서 LLM 사용                   | `get_model(config["configurable"]["model"])`        |
 | 에이전트 대화 메모리                     | lifespan이 주입하는 checkpointer/store (`AGENT_MEMORY_BACKEND`) |

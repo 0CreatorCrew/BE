@@ -54,3 +54,7 @@ class VectorStoreUnavailableError(AppError):
 
     def __init__(self) -> None:
         super().__init__("Vector store unavailable")
+
+
+class StatsInputError(AppError):
+    """통계 분석 입력이 조건에 맞지 않음 (없는 변수, 분석 불가능한 표본 등)."""
