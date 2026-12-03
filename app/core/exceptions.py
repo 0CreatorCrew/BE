@@ -39,6 +39,12 @@ class ProductNotFoundError(NotFoundError):
         self.product_id = product_id
 
 
+class IncidentNotFoundError(NotFoundError):
+    def __init__(self, incident_id: int) -> None:
+        super().__init__(f"Incident {incident_id} not found")
+        self.incident_id = incident_id
+
+
 class DatabaseNotConfiguredError(AppError):
     def __init__(self) -> None:
         super().__init__("Database is not configured (POSTGRES_* settings are missing)")

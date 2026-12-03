@@ -76,6 +76,7 @@ app/
 │   ├── llm_models.py    # LLM 모델 이름 enum (OpenAIModelName)
 │   ├── llm.py           # get_model() — LangChain chat model 팩토리
 │   ├── embeddings.py    # get_embedder() — 쿼리 임베딩 (onnxruntime CPU, e5 접두사)
+│   ├── batch_variables.py # 배치 비교 변수 카탈로그 (열 이름 → 화면 이름·단위·6M·출처)
 │   └── stats/           # 공용 통계 분석 (순수 계산, I/O 없음) — 아래 "Statistics" 참고
 │       ├── table.py     # FeatureTable → numpy, 변수 존재 검사
 │       ├── outliers.py  # 변수별 Z-score · IQR
@@ -92,6 +93,7 @@ app/
 │       └── {domain}.py  # 도메인 라우터
 ├── services/            # [Business] 도메인 로직
 │   ├── agent_service.py # 에이전트 실행(invoke/stream) 오케스트레이션
+│   ├── investigation_context_service.py # 발생보고서 → InvestigationContext (RCA·CAPA 에이전트 입력)
 │   └── {domain}_service.py
 ├── agents/              # [Agent] LangGraph 그래프와 실행 인프라
 │   ├── registry.py      # AgentRegistry + agent_registry (에이전트 등록 위치)
@@ -99,10 +101,16 @@ app/
 │   ├── lazy.py          # LazyLoadingAgent (async 초기화가 필요한 에이전트용)
 │   ├── memory.py        # checkpointer / store 생성 (memory | postgres)
 │   ├── messages.py      # LangChain 메시지 ↔ ChatMessage 변환
+│   ├── progress.py      # emit_step() — 진행 단계 custom 스트림 이벤트 (RCA 화면 4 등)
+│   ├── tools/           # RCA·CAPA 공용 툴 — 아래 "Agent Tools" 참고
+│   │   ├── analysis.py      # 통계 툴 계산층 (InvestigationContext, 인자) -> dict. state 무관
+│   │   ├── stats_tools.py   # build_stats_tools(context_key) — InjectedState 래퍼 6개
+│   │   └── document_tools.py # search_regulation — KGMP 고시 검색
 │   └── {agent_name}.py  # 에이전트 그래프 (추가 예정)
 ├── repositories/        # [Data Access] DB 쿼리. AsyncSession은 여기서만
 │   ├── product_repository.py  # 샘플 도메인
 │   ├── vector_search_repository.py  # Qdrant 검색 (범용 search + search_kgmp). 에이전트 Tool 공용
+│   ├── batch_analysis_repository.py # 배치 비교 분석 행 (focus 배치, 같은 제품·공정 배치, 원료 시험, IPC)
 │   └── {domain}_repository.py
 ├── models/              # SQLAlchemy ORM 모델 45개 (data/schema.sql을 따른다)
 │   ├── master.py        # product, material, equipment, process, process_param, people, campaign
@@ -112,6 +120,7 @@ app/
 │   ├── base.py          # 공용 CustomModel (필요 시 생성)
 │   ├── vector_search.py # KgmpChunk, KgmpSearchHit, KgmpKind
 │   ├── stats.py         # FeatureTable, *Params, *Report (통계 분석 입력·옵션·결과)
+│   ├── investigation.py # InvestigationContext, VariableInfo, FocusBatch, EvidenceRef, AgentStep
 │   └── {domain}.py
 └── db/
     ├── base.py          # Base + naming convention
@@ -124,6 +133,7 @@ tests/
 ├── conftest.py          # anyio_backend, client, fake_registry(echo 에이전트) fixture
 ├── test_{domain}.py     # DB 불필요한 테스트
 ├── stats/               # app/core/stats 단위 테스트 (합성 데이터, 외부 의존 없음)
+├── agents/              # 공용 툴·progress 테스트 (합성 InvestigationContext, 외부 의존 없음)
 ├── vector/              # 실제 Qdrant Cloud + 실제 임베딩 모델 테스트 (QDRANT_* 없으면 skip, 읽기 전용)
 └── db/                  # testcontainers postgres:18 통합 테스트 (Docker 없으면 skip)
     ├── conftest.py      # postgres_url(세션 스코프), database(get_database override + TRUNCATE)
@@ -136,6 +146,7 @@ tests/
 api  ──▶  services  ──┬──▶  repositories  ──▶  db / models
                       └──▶  agents  ──▶  core/llm
                               └─(tool)──▶  repositories/vector_search_repository (읽기 전용 검색만)
+                              └─(tool)──▶  core/stats  (데이터는 서비스가 만든 state의 InvestigationContext)
  └──────────┴── schemas (api·services·agents 공용 DTO)
 
 services · agents  ──▶  core/stats  ──▶  schemas/stats   (순수 계산, 어느 레이어에서나 호출 가능)
@@ -303,10 +314,48 @@ RCA·CAPA 등 여러 기능이 공용으로 쓰는 통계 분석 모듈. DB·HTT
   **변수명·값·결과는 로그에 남기지 않는다.**
 - 반올림·top-k 자르기는 호출하는 쪽(API 응답, 추후 에이전트 툴)에서 한다. stats 모듈은 full precision을 돌려준다.
 
-### 에이전트 툴로 감쌀 때 (추후)
-- `*Params`를 툴 `args_schema`로 쓰고, `FeatureTable`은 그래프 state에서 `InjectedState`로 주입한다.
+### 에이전트 툴 — `app/agents/tools/` (아래 "Agent Tools")
+- `FeatureTable`은 `InvestigationContext`에 담겨 그래프 state에서 `InjectedState`로 주입된다.
   LLM이 숫자 배열을 툴 인자로 넘기게 하지 않는다 (토큰 낭비·환각).
 - 툴 안에서는 `runner.run_*`를 호출하고, `StatsInputError`는 `ToolException`으로 바꿔 LLM이 변수명을 고쳐 재시도하게 한다.
+
+## Agent Tools — RCA·CAPA 공용 (`app/agents/tools/`, `app/schemas/investigation.py`)
+
+### 데이터 흐름
+```
+RCA/CAPA 서비스 ─ InvestigationContextService.build_context(incident_id)
+                   (BatchAnalysisRepository: focus 배치 + 같은 제품·공정 최근 배치 + 원료 시험 + IPC → FeatureTable)
+      └─▶ 그래프 입력 state[context_key] = InvestigationContext
+             └─▶ 툴: InjectedState(context_key)로 읽기만 → analysis.* → core.stats.runner.run_*
+```
+- 툴은 DB 세션을 열지 않는다. 사건 단위 데이터는 서비스가 실행 전에 만들어 state로 넘긴다.
+- `InvestigationContext` = `focus`(배치 카드 값) + `table`(row_ids=배치 번호, focus_row_ids=[조사 배치])
+  + `variables`(열 → 화면 이름·단위·6M·출처) + `scope`(비교 범위). 변수 카탈로그는 `app/core/batch_variables.py`
+  (원료 시험 `api_*`, IPC `ipc_*`는 DB 항목 마스터에서 자동 생성).
+- CAPA 조치 후 배치처럼 기준 범위 밖 배치는 `build_context(..., include_order_ids=[...])`로 넣는다.
+
+### 툴 목록
+| 툴 | 화면 용도 |
+|---|---|
+| `list_variables` | 쓸 수 있는 변수 이름 확인 (다른 툴 전에) |
+| `compare_to_usual` | 이번 값 vs 평소 값(비교 배치 중앙값) — 근거 자료 표, RCA 근거, 유효성 카드 |
+| `detect_outliers` | Z·IQR 이상치 — 가설 후보 |
+| `correlate_with_outcome` | Spearman + Holm — 수율과의 관계 확인 |
+| `compare_groups` | Mann-Whitney + Holm — 그룹 비교, 조치 전후 |
+| `rank_factors` | RF + SHAP — 영향을 준 인자 |
+| `search_regulation` | KGMP 고시 검색 — 문서 근거 (검색 문서·문서 위치·원문 발췌·chunk_id) |
+
+### 규칙
+- **에이전트 state는 에이전트마다 정의한다.** 공용 툴은 state에서 컨텍스트 키 하나만 읽는다:
+  `build_stats_tools("rca_context")`. state의 다른 필드가 바뀌어도 툴은 그대로다.
+- 계산 로직은 `analysis.py`(state·LangChain 무관)에 두고, `stats_tools.py`는 얇은 래퍼만. 테스트도 계산층 위주.
+- 결과는 JSON 문자열. 변수마다 `label`·`unit`·`category_6m`을 붙이고 반올림·top-k로 줄인다. `skipped`·`warnings`·n은 항상.
+- 입력 오류 → `ToolException`(`handle_tool_error=True`) → ToolMessage(status="error")로 LLM에 돌아가 재시도.
+  state에 컨텍스트가 없는 것은 그래프 구성 오류라 `RuntimeError`로 그대로 올린다.
+- 벡터 저장소 미설정·장애 시 `search_regulation`은 "확인 필요로 남기라"는 메시지를 돌려준다. SOP·제조지시서는 아직 미적재.
+- 진행 단계는 노드에서 `emit_step(stage, text, **data)` — custom 스트림 → `AgentService`가 SSE `message`(type=custom)로 전달.
+  반환된 `AgentStep`을 state에 쌓아 두면 서비스가 끝난 뒤 `rca_agent_run.steps`에 저장한다. 로그에는 남기지 않는다.
+- 결과 저장(rca_hypothesis·rca_five_why·capa_action 등)은 그래프가 아니라 서비스가 최종 state로 한다.
 
 ## Logging — `app/core/logging_config.py`, `app/api/middleware.py`
 
@@ -828,6 +877,9 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | `asyncpg` 추가 | LangGraph Postgres checkpointer(psycopg)와 드라이버 이원화 | `psycopg[binary,pool]` |
 | async 코드에서 `outliers.score_outliers`/`importance.rf_shap` 등을 직접 호출 | RF+SHAP 수 초 동안 이벤트 루프 블로킹 | `app.core.stats.runner.run_*` |
 | 통계 툴 인자로 LLM이 숫자 배열을 넘기게 설계 | 토큰 낭비, 값 환각 | `FeatureTable`은 state(`InjectedState`), LLM은 `*Params`만 |
+| 에이전트 툴 안에서 DB 세션을 열어 조회 | 레이어 위반, 트랜잭션·세션 관리 분산 | 서비스가 `InvestigationContextService.build_context`로 미리 만들어 state로 |
+| 공용 툴이 에이전트 state 전체 모양(TypedDict)에 의존 | state 설계가 바뀔 때마다 툴 수정 | `build_stats_tools(context_key)` — 컨텍스트 키 하나만 |
+| 진행 단계를 dict 그대로 `get_stream_writer()`에 쓰기 | `AgentService`가 메시지 변환 실패 → SSE error | `app.agents.progress.emit_step()` |
 | Holm 보정 하나 때문에 `statsmodels` 추가 | 의존성 증가 | `app.core.stats.hypothesis.holm` |
 | RF `min_samples_leaf=1`(sklearn 기본)로 SHAP 계산 | 트리가 깊어 SHAP이 10배 이상 느려짐 | `RfShapParams` 기본값(5) 유지 |
 | 통합 테스트에서 DB mock | mock과 실제 동작이 어긋나 운영에서 터짐 | 실제 DB(testcontainers, 임시 스키마) + 인증/외부 서비스만 `dependency_overrides` |
@@ -862,6 +914,9 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | 로그 → 트레이스                          | 로그의 `run_id` = LangSmith 루트 run id              |
 | 다른 트레이서(Langfuse 등) 추가           | `get_agent_service`에서 `AgentService(callbacks=[...])` |
 | 이상치·검정·변수 중요도 분석             | `app.core.stats.runner.run_*(FeatureTable, *Params)` |
+| RCA·CAPA 에이전트 입력 데이터            | `InvestigationContextService.build_context(incident_id)` |
+| 에이전트에 통계·규정 검색 툴 붙이기        | `build_stats_tools(context_key)` + `search_regulation` |
+| 에이전트 진행 단계 화면 갱신              | `emit_step(stage, text, **data)` (`app/agents/progress.py`) |
 | 새 에이전트 추가                        | `app/agents/{name}.py` → `agent_registry.register(...)` |
 | 에이전트에서 LLM 사용                   | `get_model(config["configurable"]["model"])`        |
 | 에이전트 대화 메모리                     | lifespan이 주입하는 checkpointer/store (`AGENT_MEMORY_BACKEND`) |

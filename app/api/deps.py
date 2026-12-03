@@ -8,10 +8,12 @@ from app.agents import AgentRegistry, agent_registry
 from app.core.config import Settings, get_settings
 from app.core.tracing import tracing
 from app.db import Database, database
+from app.repositories.batch_analysis_repository import BatchAnalysisRepository
 from app.repositories.health_repository import HealthRepository
 from app.repositories.product_repository import ProductRepository
 from app.services.agent_service import AgentService
 from app.services.health_service import HealthService
+from app.services.investigation_context_service import InvestigationContextService
 from app.services.product_service import ProductService
 
 SettingsDep = Annotated[Settings, Depends(get_settings)]
@@ -66,6 +68,18 @@ async def get_product_service(session: DbSessionDep) -> ProductService:
 
 
 ProductServiceDep = Annotated[ProductService, Depends(get_product_service)]
+
+
+# --- Investigation (RCA·CAPA 분석 컨텍스트) -------------------------------
+
+
+async def get_investigation_context_service(session: DbSessionDep) -> InvestigationContextService:
+    return InvestigationContextService(BatchAnalysisRepository(session))
+
+
+InvestigationContextServiceDep = Annotated[
+    InvestigationContextService, Depends(get_investigation_context_service)
+]
 
 
 # --- Auth -------------------------------------------------------------------
