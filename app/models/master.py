@@ -1,12 +1,14 @@
 """기준정보: 제품, 원료, 장비, 공정, 공정 운전 인자, 사람, 캠페인."""
 
 from sqlalchemy import (
+    Boolean,
     ForeignKeyConstraint,
     Integer,
     PrimaryKeyConstraint,
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -17,12 +19,16 @@ class Product(Base):
     """제품 정보"""
 
     __tablename__ = "product"
-    __table_args__ = (PrimaryKeyConstraint("product_id", name="product_pkey"),)
+    __table_args__ = (
+        PrimaryKeyConstraint("product_id", name="product_pkey"),
+        UniqueConstraint("product_code", name="product_product_code_key"),
+    )
 
     product_id: Mapped[int] = mapped_column(Integer, comment="제품 ID")
     product_name: Mapped[str] = mapped_column(String(200), comment="제품명")
     dosage_form: Mapped[str] = mapped_column(String(50), comment="제형")
     description: Mapped[str] = mapped_column(Text, comment="성상")
+    product_code: Mapped[str] = mapped_column(String(20), comment="제품 코드")
 
 
 class Material(Base):
@@ -33,6 +39,9 @@ class Material(Base):
 
     material_id: Mapped[int] = mapped_column(Integer, comment="원료 ID")
     material_name: Mapped[str] = mapped_column(String(200), comment="원료명")
+    is_active_ingredient: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("false"), comment="주성분 여부"
+    )
 
 
 class Equipment(Base):

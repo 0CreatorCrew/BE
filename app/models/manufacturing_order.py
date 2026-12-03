@@ -96,9 +96,9 @@ class MoStep(Base):
     step_no: Mapped[int] = mapped_column(Integer, comment="공정 순서")
     order_id: Mapped[int] = mapped_column(Integer, comment="제조 ID")
     yield_lower_limit: Mapped[Decimal] = mapped_column(
-        Numeric(5, 2), comment="공정별 수율 하한 기준(%)"
+        Numeric(6, 3), comment="공정별 수율 하한 기준(%)"
     )
     process_id: Mapped[int] = mapped_column(Integer, comment="공정 ID")
     yield_upper_limit: Mapped[Decimal | None] = mapped_column(
-        Numeric(5, 2), nullable=True, comment="공정별 수율 상한 기준(%)"
+        Numeric(6, 3), nullable=True, comment="공정별 수율 상한 기준(%)"
     )

@@ -14,6 +14,7 @@ async def _insert_products(db: Database, count: int) -> None:
             insert(Product),
             [
                 {
+                    "product_code": str(10 + i),
                     "product_name": f"제품 {i}",
                     "dosage_form": "정제",
                     "description": "흰색 원형 정제",
@@ -42,6 +43,7 @@ async def test_get_product(client: AsyncClient, database: Database) -> None:
     assert response.status_code == 200
     assert response.json() == {
         "product_id": 1,
+        "product_code": "11",
         "product_name": "제품 1",
         "dosage_form": "정제",
         "description": "흰색 원형 정제",

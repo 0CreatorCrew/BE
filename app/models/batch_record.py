@@ -321,6 +321,19 @@ class BrTabletingSummary(Base):
     startup_tbl_fill_mean: Mapped[Decimal | None] = mapped_column(
         Numeric, nullable=True, comment="셋업 평균 충전 깊이"
     )
+    setup_duration_min: Mapped[Decimal | None] = mapped_column(
+        Numeric, nullable=True, comment="셋업 시간(분)"
+    )
+    setup_stop_min: Mapped[Decimal | None] = mapped_column(
+        Numeric, nullable=True, comment="셋업 중 정지 시간(분)"
+    )
+    production_stop_min: Mapped[Decimal | None] = mapped_column(
+        Numeric, nullable=True, comment="본생산 중 정지 시간(분)"
+    )
+    trial_run_count: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, comment="시운전 횟수(회)"
+    )
+    stop_reason: Mapped[str | None] = mapped_column(Text, nullable=True, comment="정지 사유")
 
 
 class BrProcessCondition(Base):

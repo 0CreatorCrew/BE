@@ -39,3 +39,6 @@ class Notification(Base):
     read_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, comment="읽은 일시")
     recipient_id: Mapped[int] = mapped_column(Integer, comment="수신자 ID")
     order_id: Mapped[int] = mapped_column(Integer, comment="제조 ID")
+    dismissed_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True, comment="목록에서 뺀 일시"
+    )

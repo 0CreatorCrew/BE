@@ -95,9 +95,9 @@ app/
 │   ├── product_repository.py  # 샘플 도메인
 │   ├── vector_search_repository.py  # Qdrant 검색 (범용 search + search_kgmp). 에이전트 Tool 공용
 │   └── {domain}_repository.py
-├── models/              # SQLAlchemy ORM 모델 41개 (data/schema.sql을 따른다)
+├── models/              # SQLAlchemy ORM 모델 45개 (data/schema.sql을 따른다)
 │   ├── master.py        # product, material, equipment, process, process_param, people, campaign
-│   ├── product_standard.py / manufacturing_order.py / batch_record.py / quality.py / incident.py / notification.py
+│   ├── product_standard.py / manufacturing_order.py / batch_record.py / quality.py / incident.py / notification.py / chat.py
 │   └── __init__.py      # 전체 import → Base.metadata 등록
 ├── schemas/             # Pydantic 요청/응답 DTO
 │   ├── base.py          # 공용 CustomModel (필요 시 생성)
@@ -537,7 +537,7 @@ def decode_token(token: str) -> dict:
 ## Database — PostgreSQL + SQLAlchemy 2.x async
 
 ### 스키마
-- **정본은 `data/schema.sql`** (ERDCloud [ERD261123](https://www.erdcloud.com/d/cw6cACeMK35PEp39Z)에서 생성, 테이블 41개).
+- **정본은 `data/schema.sql`** (ERDCloud [ERD261123](https://www.erdcloud.com/d/cw6cACeMK35PEp39Z)에서 생성, 테이블 45개).
   ERD 컬럼 코멘트에만 있던 UNIQUE·CHECK·복합 FK(`rca_root_cause → rca_hypothesis`)도 들어 있다.
 - ORM(`app/models/`)은 SQL을 **따라간다**. ORM으로 DDL을 만들지 않는다 (`Base.metadata.create_all` 금지).
 - `tests/db/test_schema.py`가 실제 PostgreSQL 18에 `schema.sql`을 적용해 ORM과 컬럼·타입·nullable·PK·FK·UNIQUE·CHECK를 비교한다.

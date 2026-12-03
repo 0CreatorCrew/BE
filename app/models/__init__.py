@@ -10,6 +10,7 @@ from app.models.batch_record import (
     BrTabletingLog,
     BrTabletingSummary,
 )
+from app.models.chat import ChatThread
 from app.models.incident import (
     CapaAction,
     CapaEvalBatch,
@@ -17,9 +18,12 @@ from app.models.incident import (
     CompletionReport,
     IncidentLoss,
     IncidentReport,
+    RcaAgentRun,
     RcaDataSource,
+    RcaFiveWhy,
     RcaHypothesis,
     RcaReport,
+    RcaReportFieldEdit,
     RcaRootCause,
 )
 from app.models.manufacturing_order import ManufacturingOrder, MoMaterial, MoStep
@@ -65,6 +69,7 @@ __all__ = [
     "CapaAction",
     "CapaEvalBatch",
     "CapaPlan",
+    "ChatThread",
     "CompletionReport",
     "Equipment",
     "FpTestItem",
@@ -88,8 +93,11 @@ __all__ = [
     "PsIpcSpec",
     "PsProcessStep",
     "PsStepEquipment",
+    "RcaAgentRun",
     "RcaDataSource",
+    "RcaFiveWhy",
     "RcaHypothesis",
     "RcaReport",
+    "RcaReportFieldEdit",
     "RcaRootCause",
 ]
