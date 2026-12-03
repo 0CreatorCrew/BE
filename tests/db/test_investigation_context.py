@@ -14,6 +14,7 @@ from app.models import (
     BrIpcResult,
     BrMaterialUsage,
     BrStep,
+    BrStepEquipment,
     BrTabletingSummary,
     Campaign,
     Equipment,
@@ -129,8 +130,18 @@ async def _seed(db: Database) -> None:
                     "startup_waste_count": 24254 if oid == N_BATCHES else 5700,
                     "work_start": t0 + timedelta(days=oid, hours=4),
                     "work_end": t0 + timedelta(days=oid, hours=20),
+                    "yield_out_reason": "셋업 장기화" if oid == N_BATCHES else None,
                 }
                 for oid in [*orders, OTHER_PRODUCT_ORDER]
+            ],
+        ),
+        # B1~B7은 타정기 2를 쓴 기록이 있고, B8은 설비 기록 없음
+        _rows(
+            BrStepEquipment,
+            [
+                {"equipment_id": 1, "step_no": TABLETING, "order_id": oid}
+                for oid in orders
+                if oid != N_BATCHES
             ],
         ),
         # B5는 타정 요약 없음 → 그 배치의 요약 변수는 결측
@@ -142,6 +153,7 @@ async def _seed(db: Database) -> None:
                     "order_id": oid,
                     "setup_duration_min": 212 if oid == N_BATCHES else 48,
                     "weekend_run": oid == 2,
+                    "stop_reason": "펀치 교체" if oid == 1 else None,
                 }
                 for oid in orders
                 if oid != 5
@@ -306,6 +318,17 @@ async def test_build_context(database: Database) -> None:
     assert ctx.variables["api_water"].category_6m == "자재"
     assert ctx.variables["ipc_weight_var"].label == "질량편차"
     assert table.units["setup_duration_min"] == "분"
+
+    # 숫자가 아닌 기록은 records로
+    assert set(ctx.records) == set(table.row_ids)
+    b1, b5, b8 = ctx.records["B1"], ctx.records["B5"], ctx.records["B8"]
+    assert b1.stop_reason == "펀치 교체"
+    assert b1.equipment == ["타정기 2"]
+    assert b1.material_lots == ["204"]  # 부형제 로트(L9)는 빠짐
+    assert b5.stop_reason is None  # 타정 요약 없음 → 기록 없음
+    assert b8.yield_out_reason == "셋업 장기화"
+    assert b8.equipment == []
+    assert b8.work_start == datetime(2021, 1, 9, 12, 0)
 
 
 async def test_build_context_limits_and_includes_batches(database: Database) -> None:

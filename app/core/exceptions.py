@@ -64,3 +64,7 @@ class VectorStoreUnavailableError(AppError):
 
 class StatsInputError(AppError):
     """통계 분석 입력이 조건에 맞지 않음 (없는 변수, 분석 불가능한 표본 등)."""
+
+
+class ContextLookupError(AppError):
+    """에이전트 조회 툴 입력이 분석 컨텍스트와 맞지 않음 (표에 없는 배치, 빈 조건 등)."""

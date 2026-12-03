@@ -5,6 +5,7 @@ repository의 SQL 결과(배치 행, 원료 시험값, IPC 값)를 배치 × 변
 에이전트 서비스는 이 결과를 그래프 입력 state에 넣고, 툴은 state에서 읽기만 한다.
 """
 
+from collections import defaultdict
 from collections.abc import Iterable
 from decimal import Decimal
 from typing import Any
@@ -13,6 +14,7 @@ from app.core import batch_variables
 from app.core.exceptions import IncidentNotFoundError
 from app.repositories.batch_analysis_repository import BatchAnalysisRepository, Row
 from app.schemas.investigation import (
+    BatchFacts,
     ComparisonScope,
     FocusBatch,
     InvestigationContext,
@@ -21,6 +23,15 @@ from app.schemas.investigation import (
 from app.schemas.stats import FeatureTable
 
 DEFAULT_MAX_BATCHES = 200
+
+
+def _group(rows: list[Row]) -> dict[int, list[str]]:
+    """(order_id, 값) 행 → order_id별 값 목록 (중복 제거, 순서 유지)."""
+    grouped: dict[int, list[str]] = defaultdict(list)
+    for order_id, value in (tuple(row.values()) for row in rows):
+        if value not in grouped[order_id]:
+            grouped[order_id].append(value)
+    return grouped
 
 
 def _to_float(value: Any) -> float | None:
@@ -48,18 +59,34 @@ class InvestigationContextService:
         focus_row = await self._repository.get_focus_batch(incident_id)
         if focus_row is None:
             raise IncidentNotFoundError(incident_id)
-        focus = self._focus_batch(
-            focus_row, await self._repository.list_active_ingredient_lots(focus_row["order_id"])
-        )
+        process_id = focus_row["process_id"]
 
-        batch_rows = await self._batch_rows(focus, max_batches, include_order_ids)
+        batch_rows = await self._batch_rows(focus_row, max_batches, include_order_ids)
         order_ids = [row["order_id"] for row in batch_rows]
+        lots = _group(await self._repository.list_active_ingredient_lots(order_ids))
+        equipment = _group(
+            await self._repository.list_step_equipment(order_ids=order_ids, process_id=process_id)
+        )
         material_rows = await self._repository.list_material_test_values(order_ids)
         ipc_rows = await self._repository.list_ipc_values(
-            order_ids=order_ids, process_id=focus.process_id
+            order_ids=order_ids, process_id=process_id
         )
 
+        focus = self._focus_batch(focus_row, lots.get(focus_row["order_id"], []))
         table, variables = self._pivot(batch_rows, material_rows, ipc_rows, focus.batch_no)
+        records = {
+            row["batch_no"]: BatchFacts(
+                batch_no=row["batch_no"],
+                work_start=row["work_start"],
+                work_end=row["work_end"],
+                equipment=equipment.get(row["order_id"], []),
+                material_lots=lots.get(row["order_id"], []),
+                yield_out_reason=row["yield_out_reason"],
+                stop_reason=row["stop_reason"],
+                startup_waste_source=row["startup_waste_source"],
+            )
+            for row in batch_rows
+        }
         return InvestigationContext(
             focus=focus,
             table=table,
@@ -71,6 +98,7 @@ class InvestigationContextService:
                 n_reference_batches=len(table.row_ids) - len(table.focus_row_ids),
                 batch_nos=table.row_ids,
             ),
+            records=records,
         )
 
     @staticmethod
@@ -85,16 +113,15 @@ class InvestigationContextService:
         )
 
     async def _batch_rows(
-        self, focus: FocusBatch, max_batches: int, include_order_ids: Iterable[int]
+        self, focus_row: Row, max_batches: int, include_order_ids: Iterable[int]
     ) -> list[Row]:
+        process_id = focus_row["process_id"]
         recent = await self._repository.list_recent_batch_rows(
-            product_id=focus.product_id, process_id=focus.process_id, limit=max_batches
+            product_id=focus_row["product_id"], process_id=process_id, limit=max_batches
         )
         have = {row["order_id"] for row in recent}
-        extra_ids = [i for i in {focus.order_id, *include_order_ids} if i not in have]
-        extra = await self._repository.get_batch_rows(
-            order_ids=extra_ids, process_id=focus.process_id
-        )
+        extra_ids = [i for i in {focus_row["order_id"], *include_order_ids} if i not in have]
+        extra = await self._repository.get_batch_rows(order_ids=extra_ids, process_id=process_id)
         # 한 배치에 같은 공정이 둘 이상이면 앞의 것만. 표는 order_id(적재·생산 순) 오름차순.
         rows: dict[int, Row] = {}
         for row in [*recent, *extra]:

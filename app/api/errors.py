@@ -10,6 +10,7 @@ from app.core.exceptions import (
     AgentNotFoundError,
     AgentNotReadyError,
     AppError,
+    ContextLookupError,
     DatabaseNotConfiguredError,
     ModelNotAvailableError,
     NotFoundError,
@@ -30,6 +31,7 @@ _STATUS_BY_ERROR: dict[type[AppError], int] = {
     ModelNotAvailableError: status.HTTP_400_BAD_REQUEST,
     ReservedConfigKeyError: status.HTTP_422_UNPROCESSABLE_CONTENT,
     StatsInputError: status.HTTP_422_UNPROCESSABLE_CONTENT,
+    ContextLookupError: status.HTTP_422_UNPROCESSABLE_CONTENT,
     VectorStoreNotConfiguredError: status.HTTP_503_SERVICE_UNAVAILABLE,
     VectorStoreUnavailableError: status.HTTP_503_SERVICE_UNAVAILABLE,
 }

@@ -9,23 +9,20 @@ tools = build_stats_tools("rca_context")
 - 에이전트 state의 다른 필드(가설, 6M 칸, 단계 …)는 툴과 무관하다. state를 바꿔도 키만 맞추면 된다.
 - 입력 오류는 `ToolException` → `handle_tool_error=True`라
   ToolMessage(status="error")로 LLM에 돌아간다.
-- 결과는 JSON 문자열 (ensure_ascii=False — 한국어 label 그대로).
+- 공통 처리(컨텍스트 변환, 오류 변환, JSON)는 `_tooling.py`.
 """
 
-import json
-from collections.abc import Awaitable, Callable
 from typing import Annotated, Any
 
-from langchain_core.tools import BaseTool, ToolException, tool
+from langchain_core.tools import BaseTool, tool
 from langgraph.prebuilt import InjectedState
 from pydantic import Field
 
 from app.agents.tools import analysis
-from app.core.exceptions import StatsInputError
-from app.schemas.investigation import Category6M, InvestigationContext
+from app.agents.tools._tooling import DEFAULT_CONTEXT_KEY
+from app.agents.tools._tooling import run_tool as _run
+from app.schemas.investigation import Category6M
 from app.schemas.stats import GroupSplit, RfTask
-
-DEFAULT_CONTEXT_KEY = "context"
 
 VariablesArg = Annotated[
     list[str] | None,
@@ -36,29 +33,6 @@ VariablesArg = Annotated[
 ]
 OutcomeArg = Annotated[str | None, Field(description="결과 변수. 생략하면 공정 수율(yield_pct)")]
 AlphaArg = Annotated[float, Field(gt=0, lt=1, description="Holm 보정 후 유의수준")]
-
-
-def _as_context(value: Any, context_key: str) -> InvestigationContext:
-    if isinstance(value, InvestigationContext):
-        return value
-    if value is None:
-        # 그래프 구성 오류 — LLM이 고칠 수 있는 문제가 아니므로 ToolException으로 감추지 않는다.
-        raise RuntimeError(f"graph state has no '{context_key}' (InvestigationContext)")
-    return InvestigationContext.model_validate(value)
-
-
-async def _run(
-    fn: Callable[..., Awaitable[dict[str, Any]]],
-    ctx_value: Any,
-    context_key: str,
-    **kwargs: Any,
-) -> str:
-    ctx = _as_context(ctx_value, context_key)
-    try:
-        result = await fn(ctx, **kwargs)
-    except StatsInputError as exc:
-        raise ToolException(str(exc)) from exc
-    return json.dumps(result, ensure_ascii=False)
 
 
 def build_stats_tools(context_key: str = DEFAULT_CONTEXT_KEY) -> list[BaseTool]:

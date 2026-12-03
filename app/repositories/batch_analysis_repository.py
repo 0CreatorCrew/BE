@@ -16,6 +16,7 @@ from app.models import (
     BrIpcResult,
     BrMaterialUsage,
     BrStep,
+    BrStepEquipment,
     BrTabletingSummary,
     Equipment,
     IncidentReport,
@@ -36,6 +37,7 @@ ir = IncidentReport.__table__
 mo = ManufacturingOrder.__table__
 ms = MoStep.__table__
 bs = BrStep.__table__
+bse = BrStepEquipment.__table__
 ts = BrTabletingSummary.__table__
 br = BatchRecord.__table__
 mu = BrMaterialUsage.__table__
@@ -90,16 +92,33 @@ class BatchAnalysisRepository:
         row = (await self._session.execute(stmt)).mappings().first()
         return dict(row) if row is not None else None
 
-    async def list_active_ingredient_lots(self, order_id: int) -> list[str]:
+    async def list_active_ingredient_lots(self, order_ids: Sequence[int]) -> list[Row]:
+        """배치별 주성분 로트 번호 (order_id, material_lot_no)."""
+        if not order_ids:
+            return []
         stmt = (
-            select(mu.c.material_lot_no)
+            select(br.c.order_id, mu.c.material_lot_no)
             .select_from(mu)
             .join(br, br.c.record_id == mu.c.record_id)
             .join(mat, mat.c.material_id == mu.c.material_id)
-            .where(br.c.order_id == order_id, mat.c.is_active_ingredient.is_(True))
-            .order_by(mu.c.material_lot_no)
+            .where(br.c.order_id.in_(order_ids), mat.c.is_active_ingredient.is_(True))
+            .order_by(br.c.order_id, mu.c.material_lot_no)
         )
-        return list(await self._session.scalars(stmt))
+        return [dict(r) for r in (await self._session.execute(stmt)).mappings()]
+
+    async def list_step_equipment(self, *, order_ids: Sequence[int], process_id: int) -> list[Row]:
+        """배치별 해당 공정에서 쓴 설비 이름 (order_id, equipment_name)."""
+        if not order_ids:
+            return []
+        stmt = (
+            select(bse.c.order_id, eq.c.equipment_name)
+            .select_from(bse)
+            .join(eq, eq.c.equipment_id == bse.c.equipment_id)
+            .join(ms, and_(ms.c.step_no == bse.c.step_no, ms.c.order_id == bse.c.order_id))
+            .where(bse.c.order_id.in_(order_ids), ms.c.process_id == process_id)
+            .order_by(bse.c.order_id, eq.c.equipment_name)
+        )
+        return [dict(r) for r in (await self._session.execute(stmt)).mappings()]
 
     async def list_recent_batch_rows(
         self, *, product_id: int, process_id: int, limit: int
@@ -179,7 +198,10 @@ class BatchAnalysisRepository:
 
     @staticmethod
     def _batch_rows_stmt(process_id: int) -> Select:
-        """배치 × (공정 기록 + 타정 요약) 한 행. 타정 요약이 없으면 그 열은 NULL."""
+        """배치 × (공정 기록 + 타정 요약) 한 행. 타정 요약이 없으면 그 열은 NULL.
+
+        숫자 열은 FeatureTable로, 텍스트·시각 열(work_*, *_reason, *_source)은 BatchFacts로 간다.
+        """
         start_hour = extract("hour", bs.c.work_start) + extract("minute", bs.c.work_start) / 60.0
         tableting_cols = [
             cast(ts.c[name], Integer).label(name) if name == "weekend_run" else ts.c[name]
@@ -194,6 +216,11 @@ class BatchAnalysisRepository:
                 bs.c.startup_waste_count,
                 start_hour.label("work_start_hour"),
                 *tableting_cols,
+                bs.c.work_start,
+                bs.c.work_end,
+                bs.c.yield_out_reason,
+                bs.c.startup_waste_source,
+                ts.c.stop_reason,
             )
             .select_from(bs)
             .join(ms, and_(ms.c.step_no == bs.c.step_no, ms.c.order_id == bs.c.order_id))

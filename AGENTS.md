@@ -103,8 +103,11 @@ app/
 │   ├── messages.py      # LangChain 메시지 ↔ ChatMessage 변환
 │   ├── progress.py      # emit_step() — 진행 단계 custom 스트림 이벤트 (RCA 화면 4 등)
 │   ├── tools/           # RCA·CAPA 공용 툴 — 아래 "Agent Tools" 참고
+│   │   ├── _tooling.py      # 공통: state 값 → InvestigationContext, 입력 오류 → ToolException, JSON
 │   │   ├── analysis.py      # 통계 툴 계산층 (InvestigationContext, 인자) -> dict. state 무관
 │   │   ├── stats_tools.py   # build_stats_tools(context_key) — InjectedState 래퍼 6개
+│   │   ├── lookup.py        # 조회 툴 계산층 (배치 값·기록·같은 로트/설비 배치)
+│   │   ├── context_tools.py # build_context_tools(context_key) — 조회 툴 4개
 │   │   └── document_tools.py # search_regulation — KGMP 고시 검색
 │   └── {agent_name}.py  # 에이전트 그래프 (추가 예정)
 ├── repositories/        # [Data Access] DB 쿼리. AsyncSession은 여기서만
@@ -120,7 +123,7 @@ app/
 │   ├── base.py          # 공용 CustomModel (필요 시 생성)
 │   ├── vector_search.py # KgmpChunk, KgmpSearchHit, KgmpKind
 │   ├── stats.py         # FeatureTable, *Params, *Report (통계 분석 입력·옵션·결과)
-│   ├── investigation.py # InvestigationContext, VariableInfo, FocusBatch, EvidenceRef, AgentStep
+│   ├── investigation.py # InvestigationContext, VariableInfo, FocusBatch, BatchFacts, EvidenceRef, AgentStep
 │   └── {domain}.py
 └── db/
     ├── base.py          # Base + naming convention
@@ -330,13 +333,20 @@ RCA/CAPA 서비스 ─ InvestigationContextService.build_context(incident_id)
 ```
 - 툴은 DB 세션을 열지 않는다. 사건 단위 데이터는 서비스가 실행 전에 만들어 state로 넘긴다.
 - `InvestigationContext` = `focus`(배치 카드 값) + `table`(row_ids=배치 번호, focus_row_ids=[조사 배치])
-  + `variables`(열 → 화면 이름·단위·6M·출처) + `scope`(비교 범위). 변수 카탈로그는 `app/core/batch_variables.py`
-  (원료 시험 `api_*`, IPC `ipc_*`는 DB 항목 마스터에서 자동 생성).
+  + `variables`(열 → 화면 이름·단위·6M·출처) + `scope`(비교 범위)
+  + `records`(배치 번호 → 숫자가 아닌 기록: 설비, 주성분 로트, 작업 시각, 정지 사유, 이탈 사유).
+  변수 카탈로그는 `app/core/batch_variables.py` (원료 시험 `api_*`, IPC `ipc_*`는 DB 항목 마스터에서 자동 생성).
 - CAPA 조치 후 배치처럼 기준 범위 밖 배치는 `build_context(..., include_order_ids=[...])`로 넣는다.
 
 ### 툴 목록
+`build_investigation_tools(context_key)` = 조회 4개 + 통계 6개. 따로 쓰려면 `build_context_tools` / `build_stats_tools`.
+
 | 툴 | 화면 용도 |
 |---|---|
+| `get_focus_batch` | 조사 배치 카드 값(설비, 작업 시각, 수율, 하한, 부족분, 주성분 로트)과 비교 범위 |
+| `get_batch_values` | 여러 배치 값을 나란히 + 평소 값 — 유사 사례 비교 표 (최대 10배치) |
+| `get_batch_records` | 숫자가 아닌 기록 — 5 Why 근거 (정지 사유 null = 기록 없음) |
+| `find_batches` | 같은 주성분 로트·설비를 쓴 배치 — 유사 사례 후보 |
 | `list_variables` | 쓸 수 있는 변수 이름 확인 (다른 툴 전에) |
 | `compare_to_usual` | 이번 값 vs 평소 값(비교 배치 중앙값) — 근거 자료 표, RCA 근거, 유효성 카드 |
 | `detect_outliers` | Z·IQR 이상치 — 가설 후보 |
@@ -350,7 +360,10 @@ RCA/CAPA 서비스 ─ InvestigationContextService.build_context(incident_id)
   `build_stats_tools("rca_context")`. state의 다른 필드가 바뀌어도 툴은 그대로다.
 - 계산 로직은 `analysis.py`(state·LangChain 무관)에 두고, `stats_tools.py`는 얇은 래퍼만. 테스트도 계산층 위주.
 - 결과는 JSON 문자열. 변수마다 `label`·`unit`·`category_6m`을 붙이고 반올림·top-k로 줄인다. `skipped`·`warnings`·n은 항상.
-- 입력 오류 → `ToolException`(`handle_tool_error=True`) → ToolMessage(status="error")로 LLM에 돌아가 재시도.
+- 입력 오류(`StatsInputError`, `ContextLookupError`) → `ToolException`(`handle_tool_error=True`)
+  → ToolMessage(status="error")로 LLM에 돌아가 재시도.
+- 조회 툴은 표에 있는 배치만 본다 (같은 제품·공정 최근 배치 + `include_order_ids`). 그 밖의 데이터가 필요하면
+  툴에서 DB를 열지 말고 서비스가 컨텍스트에 더 적재한다.
   state에 컨텍스트가 없는 것은 그래프 구성 오류라 `RuntimeError`로 그대로 올린다.
 - 벡터 저장소 미설정·장애 시 `search_regulation`은 "확인 필요로 남기라"는 메시지를 돌려준다. SOP·제조지시서는 아직 미적재.
 - 진행 단계는 노드에서 `emit_step(stage, text, **data)` — custom 스트림 → `AgentService`가 SSE `message`(type=custom)로 전달.
@@ -915,7 +928,7 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | 다른 트레이서(Langfuse 등) 추가           | `get_agent_service`에서 `AgentService(callbacks=[...])` |
 | 이상치·검정·변수 중요도 분석             | `app.core.stats.runner.run_*(FeatureTable, *Params)` |
 | RCA·CAPA 에이전트 입력 데이터            | `InvestigationContextService.build_context(incident_id)` |
-| 에이전트에 통계·규정 검색 툴 붙이기        | `build_stats_tools(context_key)` + `search_regulation` |
+| 에이전트에 조회·통계·규정 검색 툴 붙이기   | `build_investigation_tools(context_key)` + `search_regulation` |
 | 에이전트 진행 단계 화면 갱신              | `emit_step(stage, text, **data)` (`app/agents/progress.py`) |
 | 새 에이전트 추가                        | `app/agents/{name}.py` → `agent_registry.register(...)` |
 | 에이전트에서 LLM 사용                   | `get_model(config["configurable"]["model"])`        |

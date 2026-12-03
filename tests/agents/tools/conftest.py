@@ -7,7 +7,12 @@ import numpy as np
 import pytest
 
 from app.core.batch_variables import FIXED_VARIABLES, material_variable
-from app.schemas.investigation import ComparisonScope, FocusBatch, InvestigationContext
+from app.schemas.investigation import (
+    BatchFacts,
+    ComparisonScope,
+    FocusBatch,
+    InvestigationContext,
+)
 from app.schemas.stats import FeatureTable
 
 FOCUS = "851"
@@ -39,6 +44,18 @@ def make_context(*, with_focus: bool = True, seed: int = 0) -> InvestigationCont
     }
     variables["setup_stop_min"] = FIXED_VARIABLES["setup_stop_min"]
     variables["api_water"] = material_variable("water", "수분", "%")
+
+    # 850·851은 주성분 로트 205 (화면의 유사 사례). 짝수 배치는 타정기 1, 나머지는 타정기 2.
+    records = {
+        batch: BatchFacts(
+            batch_no=batch,
+            equipment=["타정기 1" if int(batch) % 2 == 0 and batch != "850" else "타정기 2"],
+            material_lots=["205" if batch in ("850", FOCUS) else "204"],
+            stop_reason=None if batch == FOCUS else "점검",
+            yield_out_reason="셋업 장기화" if batch == FOCUS else None,
+        )
+        for batch in row_ids
+    }
 
     return InvestigationContext(
         focus=FocusBatch(
@@ -76,6 +93,7 @@ def make_context(*, with_focus: bool = True, seed: int = 0) -> InvestigationCont
             n_reference_batches=N_ROWS - 1 if with_focus else N_ROWS,
             batch_nos=row_ids,
         ),
+        records=records,
     )
 
 

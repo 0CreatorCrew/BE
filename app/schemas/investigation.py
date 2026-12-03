@@ -74,12 +74,28 @@ class ComparisonScope(BaseModel):
     batch_nos: list[str] = Field(description="표에 들어간 배치 번호 (row_ids와 같은 순서)")
 
 
+class BatchFacts(BaseModel):
+    """배치 한 개의 숫자가 아닌 기록 (FeatureTable에 못 넣는 값). 5 Why·유사 사례 근거에 쓴다."""
+
+    batch_no: str
+    work_start: datetime | None = None
+    work_end: datetime | None = None
+    equipment: list[str] = Field(default=[], description="그 공정에서 쓴 설비 이름")
+    material_lots: list[str] = Field(default=[], description="주성분 로트 번호")
+    yield_out_reason: str | None = Field(default=None, description="수율관리기준 이탈 사유")
+    stop_reason: str | None = Field(default=None, description="정지 사유. null = 기록 없음")
+    startup_waste_source: str | None = Field(default=None, description="셋업 폐기 수량의 출처")
+
+
 class InvestigationContext(BaseModel):
     focus: FocusBatch
     table: FeatureTable = Field(description="row_ids = 배치 번호, focus_row_ids = 조사 대상 배치")
     variables: dict[str, VariableInfo] = Field(description="열 이름 → 표시 정보 (표의 모든 열)")
     outcome: str = Field(default="yield_pct", description="결과 변수 열 이름")
     scope: ComparisonScope
+    records: dict[str, BatchFacts] = Field(
+        default={}, description="배치 번호 → 숫자가 아닌 기록 (표의 배치만)"
+    )
 
     @model_validator(mode="after")
     def _check_variables(self) -> Self:
@@ -91,6 +107,9 @@ class InvestigationContext(BaseModel):
             raise ValueError(f"variables not in table: {sorted(unknown)}")
         if self.outcome not in self.table.features:
             raise ValueError(f"outcome '{self.outcome}' not in table")
+        unknown_batches = set(self.records) - set(self.table.row_ids)
+        if unknown_batches:
+            raise ValueError(f"records for batches not in table: {sorted(unknown_batches)}")
         return self
 
     def factor_names(self) -> list[str]:
