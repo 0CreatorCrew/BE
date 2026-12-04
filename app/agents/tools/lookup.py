@@ -6,6 +6,10 @@
 - `get_batch_values` — 여러 배치의 변수 값을 나란히 (유사 사례 비교 표) + 평소 값
 - `get_batch_records` — 숫자가 아닌 기록 (설비, 주성분 로트, 정지 사유, 이탈 사유)
 - `find_batches`     — 같은 주성분 로트·설비를 쓴 배치 찾기 (유사 사례 후보)
+- `compare_batches`  — 기준 배치 대비 대상 배치의 차이·변화율 (계산)
+- `aggregate_values` — 여러 배치의 평균·중앙값·최솟값·최댓값 (계산)
+
+누락값(null)은 "기록 없음"이다. 0으로 바꿔 계산하지 않고, 차이·통계에서 빼고 `missing`에 알린다.
 
 표 밖(다른 제품·공정, 기준 범위 밖 배치)은 볼 수 없다. 표에 없는 배치를 물으면 `ContextLookupError`.
 """
@@ -13,14 +17,24 @@
 import difflib
 import re
 import statistics
-from collections.abc import Sequence
-from typing import Any
+from collections.abc import Callable, Sequence
+from typing import Any, Literal
 
 from app.agents.tools.analysis import _num, _resolve, _var
 from app.core.exceptions import ContextLookupError
 from app.schemas.investigation import InvestigationContext
 
 MAX_BATCHES_PER_CALL = 10
+MISSING_NOTE = "null = 기록 없음. 누락값은 0으로 계산하지 않고 차이·통계에서 뺀다"
+
+type AggregateStat = Literal["mean", "median", "min", "max"]
+
+_STATS: dict[str, Callable[[list[float]], float]] = {
+    "mean": statistics.fmean,
+    "median": statistics.median,
+    "min": min,
+    "max": max,
+}
 _BATCH_PREFIX = re.compile(r"^\s*batch\s*", re.IGNORECASE)
 
 
@@ -109,11 +123,17 @@ async def get_batch_values(
                 "usual": _num(statistics.median(reference)) if reference else None,
             }
         )
+    missing = [
+        {"variable": row["variable"], "label": row["label"], "batches": absent}
+        for row in rows
+        if (absent := [b for b, v in row["values"].items() if v is None])
+    ]
     return {
         "batches": batches,
         "focus_batches": [b for b in batches if b in focus],
         "rows": rows,
-        "note": "null = 기록 없음. usual = 조사 대상 배치를 뺀 비교 배치 중앙값",
+        "missing": missing,
+        "note": f"{MISSING_NOTE}. usual = 조사 대상 배치를 뺀 비교 배치 중앙값",
     }
 
 
@@ -174,4 +194,111 @@ async def find_batches(
         "outcome": _var(ctx, ctx.outcome),
         "batches": matches[-limit:],
         "n_matches_total": len(matches),
+    }
+
+
+def _value(ctx: InvestigationContext, name: str, batch: str) -> float | None:
+    return ctx.table.features[name][ctx.table.row_ids.index(batch)]
+
+
+async def compare_batches(
+    ctx: InvestigationContext,
+    *,
+    base_batch_no: str,
+    batch_nos: Sequence[str],
+    variables: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """기준 배치 대비 대상 배치들의 값 차이. `diff = 대상 − 기준`, `pct_change = diff / 기준 × 100`.
+
+    `variables`를 생략하면 결과 변수(수율). 한쪽이라도 기록이 없으면 diff·pct_change는 null이고
+    `missing`에 남는다. 기준값이 0이면 변화율은 null.
+    """
+    [base, *others] = _resolve_batches(ctx, [base_batch_no, *batch_nos])
+    others = [b for b in others if b != base]
+    if not others:
+        raise ContextLookupError("비교할 대상 배치가 없습니다 (기준 배치와 다른 배치를 주세요).")
+    names = [ctx.outcome] if variables is None else _resolve(ctx, variables)
+
+    rows = []
+    missing = []
+    for name in names:
+        base_value = _value(ctx, name, base)
+        for batch in others:
+            value = _value(ctx, name, batch)
+            absent = [b for b, v in ((base, base_value), (batch, value)) if v is None]
+            diff = None if absent else value - base_value
+            pct = None if diff is None or base_value == 0 else diff / abs(base_value) * 100
+            rows.append(
+                {
+                    **_var(ctx, name),
+                    "base_batch": base,
+                    "base_value": _num(base_value),
+                    "batch": batch,
+                    "value": _num(value),
+                    "diff": _num(diff),
+                    "pct_change": _num(pct),
+                }
+            )
+            if absent:
+                missing.append({**_var(ctx, name), "batches": absent})
+    return {
+        "base_batch": base,
+        "batches": others,
+        "direction": f"diff = 대상 배치 값 − 기준 배치({base}) 값",
+        "rows": rows,
+        "missing": missing,
+        "note": MISSING_NOTE,
+    }
+
+
+async def aggregate_values(
+    ctx: InvestigationContext,
+    *,
+    variables: Sequence[str],
+    batch_nos: Sequence[str] | None = None,
+    last_n: int | None = None,
+    stat: AggregateStat = "mean",
+) -> dict[str, Any]:
+    """여러 배치 값의 요약 통계.
+
+    대상은 `batch_nos` 또는 표의 최근 `last_n`개 (둘 다 없으면 표 전체).
+
+    기록 없는 배치는 빼고 계산하며 `n_used`·`missing_batches`로 알린다. 하나도 없으면 value=null.
+    """
+    if batch_nos is not None and last_n is not None:
+        raise ContextLookupError("batch_nos와 last_n 중 하나만 주세요.")
+    if stat not in _STATS:
+        raise ContextLookupError(f"stat은 {sorted(_STATS)} 중 하나입니다.")
+    if batch_nos is not None:
+        batches = _resolve_batches(ctx, batch_nos)
+    elif last_n is not None:
+        if last_n < 1:
+            raise ContextLookupError("last_n은 1 이상이어야 합니다.")
+        batches = ctx.table.row_ids[-last_n:]
+    else:
+        batches = list(ctx.table.row_ids)
+    names = _resolve(ctx, variables)
+
+    rows = []
+    for name in names:
+        pairs = [(b, _value(ctx, name, b)) for b in batches]
+        present = [v for _, v in pairs if v is not None]
+        absent = [b for b, v in pairs if v is None]
+        rows.append(
+            {
+                **_var(ctx, name),
+                "stat": stat,
+                "value": _num(_STATS[stat](present)) if present else None,
+                "n_used": len(present),
+                "n_missing": len(absent),
+                "missing_batches": absent[:MAX_BATCHES_PER_CALL],
+            }
+        )
+    return {
+        "batches": {"n": len(batches), "first": batches[0], "last": batches[-1]}
+        if len(batches) > MAX_BATCHES_PER_CALL
+        else batches,
+        "stat": stat,
+        "rows": rows,
+        "note": MISSING_NOTE,
     }

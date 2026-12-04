@@ -1,7 +1,8 @@
 """RCA·CAPA 에이전트 공용 툴.
 
 - 통계 툴: `build_stats_tools(context_key)` — 계산은 `analysis` 모듈.
-- 조회 툴: `build_context_tools(context_key)` — 배치 값·기록 찾기. 계산은 `lookup` 모듈.
+- 조회·계산 툴: `build_context_tools(context_key)` — 배치 값·기록 찾기, 배치 차이·집계.
+  계산은 `lookup` 모듈.
 - 둘 다: `build_investigation_tools(context_key)`.
 - 문서 툴: `search_regulation` — KGMP 고시 검색 (state 불필요).
 
@@ -21,7 +22,7 @@ from app.agents.tools.stats_tools import build_stats_tools
 
 
 def build_investigation_tools(context_key: str = DEFAULT_CONTEXT_KEY) -> list[BaseTool]:
-    """통계 툴 6개 + 조회 툴 4개."""
+    """조회·계산 툴 6개 + 통계 툴 6개."""
     return [*build_context_tools(context_key), *build_stats_tools(context_key)]
 
 

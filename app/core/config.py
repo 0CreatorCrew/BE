@@ -73,6 +73,8 @@ class Settings(BaseSettings):
     # 실제 컬렉션(capa_kgmp_<해시>)은 재적재마다 이름이 바뀌고,
     # 적재 쪽이 alias를 새 컬렉션으로 옮긴다.
     QDRANT_COLLECTION_KGMP: str = "capa_kgmp"
+    # 규정 검색 최소 점수(코사인). 비우면 거르지 않는다. 이보다 낮으면 '문헌 결과 없음'으로 본다.
+    KGMP_SEARCH_MIN_SCORE: float | None = Field(default=None, ge=0, le=1)
 
     # 쿼리 임베딩 (onnxruntime CPU). 컬렉션 적재에 쓴 모델과 반드시 같아야 한다.
     EMBEDDING_MODEL: str = "intfloat/multilingual-e5-small"

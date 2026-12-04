@@ -94,7 +94,7 @@ async def gather(state: RcaState) -> dict:
 
 def _resolve_variable(ctx: InvestigationContext, name: str) -> str | None:
     try:
-        resolved = analysis._resolve_name(ctx, name)
+        resolved = analysis.resolve_variable_name(ctx, name)
     except StatsInputError:
         return None
     return resolved if ctx.variables[resolved].role == "factor" else None

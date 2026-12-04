@@ -1,6 +1,7 @@
 """컨텍스트 조회 툴 계산층 + ToolNode 경유 1건."""
 
 import json
+import statistics
 from typing import Any
 
 import pytest
@@ -128,6 +129,99 @@ async def test_unknown_batch_errors_are_distinguished(ctx: InvestigationContext)
     assert outside.value.code == "batch_out_of_scope"
 
 
+# ── 계산 툴 ────────────────────────────────────────────────────────────────────
+
+
+def _raw(ctx: InvestigationContext, name: str, batch: str) -> float | None:
+    return ctx.table.features[name][ctx.table.row_ids.index(batch)]
+
+
+async def test_compare_batches_diff_and_direction(ctx: InvestigationContext) -> None:
+    result = await lookup.compare_batches(
+        ctx, base_batch_no="850", batch_nos=["Batch 851"], variables=["공정 수율"]
+    )
+
+    base, target = _raw(ctx, "yield_pct", "850"), _raw(ctx, "yield_pct", FOCUS)
+    [row] = result["rows"]
+    assert result["base_batch"] == "850" and result["batches"] == [FOCUS]
+    assert "대상 배치 값 − 기준 배치(850) 값" in result["direction"]
+    assert (row["base_value"], row["value"]) == (round(base, 3), round(target, 3))
+    assert row["diff"] == round(target - base, 3)
+    assert row["pct_change"] == round((target - base) / base * 100, 3)
+    assert result["missing"] == []
+
+
+async def test_compare_batches_missing_value_is_not_zero(ctx: InvestigationContext) -> None:
+    # setup_stop_min은 851에만 기록이 있다 → 850은 기록 없음
+    result = await lookup.compare_batches(
+        ctx, base_batch_no="850", batch_nos=[FOCUS], variables=["setup_stop_min"]
+    )
+
+    [row] = result["rows"]
+    assert row["base_value"] is None and row["value"] == 203.0
+    assert row["diff"] is None and row["pct_change"] is None  # 203 − 0 이 아니다
+    assert result["missing"] == [
+        {
+            "variable": "setup_stop_min",
+            "label": "셋업 중 정지",
+            "unit": "분",
+            "category_6m": "설비",
+            "batches": ["850"],
+        }
+    ]
+
+
+async def test_compare_batches_needs_another_batch(ctx: InvestigationContext) -> None:
+    with pytest.raises(ContextLookupError, match="대상 배치"):
+        await lookup.compare_batches(ctx, base_batch_no="850", batch_nos=["850"])
+
+
+async def test_aggregate_values_last_n(ctx: InvestigationContext) -> None:
+    result = await lookup.aggregate_values(ctx, variables=["yield_pct"], last_n=3)
+
+    expected = statistics.fmean(ctx.table.features["yield_pct"][-3:])
+    [row] = result["rows"]
+    assert result["batches"] == ctx.table.row_ids[-3:]
+    assert row["value"] == round(expected, 3)
+    assert (row["n_used"], row["n_missing"]) == (3, 0)
+
+
+async def test_aggregate_values_skips_missing(ctx: InvestigationContext) -> None:
+    result = await lookup.aggregate_values(ctx, variables=["setup_stop_min"])
+
+    [row] = result["rows"]
+    # 누락 129개를 0으로 채우면 평균이 1.56이 된다 — 기록 있는 1개만 쓴다
+    assert row["value"] == 203.0
+    assert (row["n_used"], row["n_missing"]) == (1, N_ROWS - 1)
+    assert result["batches"] == {"n": N_ROWS, "first": "722", "last": FOCUS}
+
+
+async def test_aggregate_values_all_missing_gives_null(ctx: InvestigationContext) -> None:
+    result = await lookup.aggregate_values(
+        ctx, variables=["setup_stop_min"], batch_nos=["849", "850"], stat="max"
+    )
+
+    [row] = result["rows"]
+    assert row["value"] is None
+    assert row["missing_batches"] == ["849", "850"]
+
+
+async def test_aggregate_values_rejects_both_scopes(ctx: InvestigationContext) -> None:
+    with pytest.raises(ContextLookupError, match="하나만"):
+        await lookup.aggregate_values(ctx, variables=["yield_pct"], batch_nos=["850"], last_n=2)
+
+
+async def test_get_batch_values_lists_missing(ctx: InvestigationContext) -> None:
+    result = await lookup.get_batch_values(
+        ctx, batch_nos=["850", FOCUS], variables=["setup_stop_min"]
+    )
+
+    assert result["rows"][0]["values"] == {"850": None, FOCUS: 203.0}
+    assert result["missing"] == [
+        {"variable": "setup_stop_min", "label": "셋업 중 정지", "batches": ["850"]}
+    ]
+
+
 async def test_find_batches_needs_a_condition(ctx: InvestigationContext) -> None:
     with pytest.raises(ContextLookupError, match="material_lot"):
         await lookup.find_batches(ctx)
@@ -177,6 +271,15 @@ async def test_tool_error_carries_code(ctx: InvestigationContext) -> None:
     assert text.startswith("존재하지 않는 배치 '999'")
 
 
+async def test_compare_batches_via_tool_node(ctx: InvestigationContext) -> None:
+    message = await _run(
+        ctx, "compare_batches", {"base_batch_no": "850", "batch_nos": ["851"], "variables": None}
+    )
+
+    assert message.status == "success"
+    assert json.loads(message.content)["rows"][0]["variable"] == "yield_pct"
+
+
 def test_parse_tool_error_plain_text() -> None:
     assert parse_tool_error("그냥 오류") == (None, "그냥 오류")
 
@@ -189,6 +292,8 @@ def test_build_investigation_tools_names() -> None:
         "get_batch_values",
         "get_batch_records",
         "find_batches",
+        "compare_batches",
+        "aggregate_values",
         "list_variables",
         "compare_to_usual",
         "detect_outliers",
