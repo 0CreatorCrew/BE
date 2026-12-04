@@ -8,7 +8,7 @@
 ## 프로젝트 개요 & 명령어
 
 - FastAPI 기반 API 서버, **Layered Architecture** (`app/` 아래 레이어별 패키지)
-- **LangGraph 에이전트 서비스** 골격 포함 ([agent-service-toolkit](https://github.com/JoshuaC215/agent-service-toolkit) 구조 차용) — 실제 에이전트는 아직 없음
+- **LangGraph 에이전트 서비스** 골격 포함 ([agent-service-toolkit](https://github.com/JoshuaC215/agent-service-toolkit) 구조 차용). 등록된 에이전트: `rca`(근본원인 분석, 백그라운드 전용)
 - Python **3.12** 고정, 환경/의존성 관리는 **uv만** 사용
 - DB: PostgreSQL — 로컬은 Docker `postgres:18`(`compose.yaml`), 배포는 AWS RDS. 스키마 정본은 `data/schema.sql`
 
@@ -50,6 +50,13 @@ uv add <pkg> / uv add --dev <pkg>        # 의존성 추가
 | SQLAlchemy        | 2.1 (`[asyncio]`)  | async API(`AsyncSession`, `async_sessionmaker`), 2.0 스타일 `select()` |
 | psycopg           | 3.3 (`[binary]`)   | 유일한 PostgreSQL 드라이버 (`postgresql+psycopg`). `asyncpg` 금지 |
 | testcontainers    | 4.15 (dev)         | DB 통합 테스트용 `postgres:18` 컨테이너                      |
+| qdrant-client     | 1.20               | `AsyncQdrantClient` — lifespan에서 워커당 1개 (`app/db/vector.py`) |
+| onnxruntime       | 1.32 (CPU)         | 쿼리 임베딩. `multilingual-e5-small` FP32 ONNX. torch·`onnxruntime-gpu` 미사용 |
+| tokenizers        | 0.23               | HF `tokenizer.json` 로드 (e5 토크나이저)                      |
+| huggingface-hub   | 2.5                | 임베딩 모델 다운로드(`hf_hub_download`) → HF 캐시             |
+| scipy             | 1.18               | 통계 검정 (`spearmanr`, `mannwhitneyu`) — `app/core/stats`   |
+| scikit-learn      | 1.9                | RandomForest (변수 중요도) — `app/core/stats/importance.py`  |
+| shap              | 0.54               | `TreeExplainer`. numba 의존성 없음 (pandas는 따라옴). 함수 안에서 지연 import |
 | langgraph-checkpoint-postgres | **도입 예정** | 에이전트 메모리 Postgres 저장. psycopg v3 전용        |
 | Alembic           | **도입 예정**       | async 템플릿                                                |
 | PyJWT             | **도입 예정**       | `python-jose` 사용 금지(유지보수 중단)                       |
@@ -67,7 +74,15 @@ app/
 │   ├── logging_config.py # 로깅 설정, log context(bind_log_context), text/json 포맷터
 │   ├── tracing.py       # LangSmith Client 홀더(tracing) — 실행마다 LangChainTracer 생성
 │   ├── llm_models.py    # LLM 모델 이름 enum (OpenAIModelName)
-│   └── llm.py           # get_model() — LangChain chat model 팩토리
+│   ├── llm.py           # get_model() — LangChain chat model 팩토리
+│   ├── embeddings.py    # get_embedder() — 쿼리 임베딩 (onnxruntime CPU, e5 접두사)
+│   ├── batch_variables.py # 배치 비교 변수 카탈로그 (열 이름 → 화면 이름·단위·6M·출처)
+│   └── stats/           # 공용 통계 분석 (순수 계산, I/O 없음) — 아래 "Statistics" 참고
+│       ├── table.py     # FeatureTable → numpy, 변수 존재 검사
+│       ├── outliers.py  # 변수별 Z-score · IQR
+│       ├── hypothesis.py # Spearman · Mann-Whitney U + Holm 보정
+│       ├── importance.py # RandomForest + SHAP
+│       └── runner.py    # async 진입점 (스레드 오프로드 + 동시 실행 제한 + 로그)
 ├── api/                 # [Presentation] HTTP 라우터
 │   ├── deps.py          # Annotated Depends 모음 (SettingsDep, ServiceDep, AgentRegistryDep 등)
 │   ├── errors.py        # 도메인 예외 → HTTP status 매핑
@@ -75,9 +90,12 @@ app/
 │   ├── health.py        # GET /health (버전 prefix 없음)
 │   └── v1/
 │       ├── router.py    # api_router — 도메인 라우터를 여기서 include (prefix /api/v1)
+│       ├── rca.py       # RCA 시작(202)·진행·결과·근거 자료
 │       └── {domain}.py  # 도메인 라우터
 ├── services/            # [Business] 도메인 로직
 │   ├── agent_service.py # 에이전트 실행(invoke/stream) 오케스트레이션
+│   ├── investigation_context_service.py # 발생보고서 → InvestigationContext (RCA·CAPA 에이전트 입력)
+│   ├── rca_service.py   # RCA 백그라운드 실행(rca_runs)·진행 접기·결과 저장/재구성
 │   └── {domain}_service.py
 ├── agents/              # [Agent] LangGraph 그래프와 실행 인프라
 │   ├── registry.py      # AgentRegistry + agent_registry (에이전트 등록 위치)
@@ -85,29 +103,60 @@ app/
 │   ├── lazy.py          # LazyLoadingAgent (async 초기화가 필요한 에이전트용)
 │   ├── memory.py        # checkpointer / store 생성 (memory | postgres)
 │   ├── messages.py      # LangChain 메시지 ↔ ChatMessage 변환
-│   └── {agent_name}.py  # 에이전트 그래프 (추가 예정)
+│   ├── progress.py      # emit_step() — 진행 단계 custom 스트림 이벤트 (RCA 화면 4 등)
+│   ├── tools/           # RCA·CAPA 공용 툴 — 아래 "Agent Tools" 참고
+│   │   ├── _tooling.py      # 공통: state 값 → InvestigationContext, 입력 오류 → ToolException, JSON
+│   │   ├── analysis.py      # 통계 툴 계산층 (InvestigationContext, 인자) -> dict. state 무관
+│   │   ├── stats_tools.py   # build_stats_tools(context_key) — InjectedState 래퍼 6개
+│   │   ├── lookup.py        # 조회 툴 계산층 (배치 값·기록·같은 로트/설비 배치)
+│   │   ├── context_tools.py # build_context_tools(context_key) — 조회 툴 4개
+│   │   └── document_tools.py # search_regulation — KGMP 고시 검색
+│   ├── rca/             # RCA Agent — 아래 "RCA Agent" 참고
+│   │   ├── graph.py         # build_rca_graph(model_factory) / rca_graph
+│   │   ├── state.py         # RcaState (CONTEXT_KEY="rca_context"), FiveWhyTask
+│   │   ├── nodes.py         # 단계 노드 (gather·hypothesize·five_why·relate·consolidate·prioritize·draft)
+│   │   ├── five_why.py      # 가설 하나의 5 Why 서브그래프 + 근거 검증(verify_chain)
+│   │   ├── screening.py     # 1단계 결정적 분석, 유사 사례, 인자 차트 series
+│   │   ├── scoring.py       # 근거 점수·판정 가드·우선순위 (순수 함수)
+│   │   └── prompts.py       # 프롬프트 + 6M별 툴 playbook
+│   └── {agent_name}.py  # 에이전트 그래프
 ├── repositories/        # [Data Access] DB 쿼리. AsyncSession은 여기서만
 │   ├── product_repository.py  # 샘플 도메인
+│   ├── vector_search_repository.py  # Qdrant 검색 (범용 search + search_kgmp). 에이전트 Tool 공용
+│   ├── batch_analysis_repository.py # 배치 비교 분석 행 (focus 배치, 같은 제품·공정 배치, 원료 시험, IPC)
+│   ├── rca_repository.py # rca_agent_run·rca_report·가설·5 Why·근본원인·조사 데이터
 │   └── {domain}_repository.py
-├── models/              # SQLAlchemy ORM 모델 35개 (data/schema.sql을 따른다)
-│   ├── master.py        # product, material, equipment, process, people, campaign
-│   ├── product_standard.py / manufacturing_order.py / batch_record.py / quality.py / incident.py
+├── models/              # SQLAlchemy ORM 모델 45개 (data/schema.sql을 따른다)
+│   ├── master.py        # product, material, equipment, process, process_param, people, campaign
+│   ├── product_standard.py / manufacturing_order.py / batch_record.py / quality.py / incident.py / notification.py / chat.py
 │   └── __init__.py      # 전체 import → Base.metadata 등록
 ├── schemas/             # Pydantic 요청/응답 DTO
 │   ├── base.py          # 공용 CustomModel (필요 시 생성)
+│   ├── vector_search.py # KgmpChunk, KgmpSearchHit, KgmpKind
+│   ├── stats.py         # FeatureTable, *Params, *Report (통계 분석 입력·옵션·결과)
+│   ├── investigation.py # InvestigationContext, VariableInfo, FocusBatch, BatchFacts, EvidenceRef, AgentStep
+│   ├── rca_agent.py     # RCA 그래프 내부 모델 (LLM 구조화 출력 *Draft, 검증된 FiveWhyChain, RcaResult)
+│   ├── rca.py           # RCA API DTO (진행·결과·근거 자료)
 │   └── {domain}.py
 └── db/
     ├── base.py          # Base + naming convention
-    └── session.py       # Database 홀더 (engine / 요청 단위 세션) + database 싱글톤
+    ├── session.py       # Database 홀더 (engine / 요청 단위 세션 / 짧은 transaction()) + database 싱글톤
+    └── vector.py        # VectorDatabase 홀더 (AsyncQdrantClient) + vector_database 싱글톤
 data/
-└── schema.sql           # PostgreSQL DDL 정본 (ERDCloud ERD261123에서 생성)
+├── schema.sql           # PostgreSQL DDL 정본 (ERDCloud ERD261123에서 생성)
+└── alter/               # 이미 데이터가 있는 DB용 ALTER 스크립트 (날짜_설명.sql)
 compose.yaml             # 로컬 postgres:18
 tests/
 ├── conftest.py          # anyio_backend, client, fake_registry(echo 에이전트) fixture
 ├── test_{domain}.py     # DB 불필요한 테스트
+├── stats/               # app/core/stats 단위 테스트 (합성 데이터, 외부 의존 없음)
+├── agents/              # 공용 툴·progress 테스트 (합성 InvestigationContext, 외부 의존 없음)
+│   └── rca/             # RCA 그래프 — 대본 모델(fake_model.ScriptedModel) + 실제 툴·통계
+├── vector/              # 실제 Qdrant Cloud + 실제 임베딩 모델 테스트 (QDRANT_* 없으면 skip, 읽기 전용)
 └── db/                  # testcontainers postgres:18 통합 테스트 (Docker 없으면 skip)
     ├── conftest.py      # postgres_url(세션 스코프), database(get_database override + TRUNCATE)
-    └── test_schema.py   # schema.sql ↔ ORM 일치 검사
+    ├── test_schema.py   # schema.sql ↔ ORM 일치 검사
+    └── test_rca.py      # RCA API — 대본 RCA 그래프로 시작·진행·저장·다시 분석
 ```
 
 ### 레이어 의존 규칙
@@ -115,7 +164,11 @@ tests/
 ```
 api  ──▶  services  ──┬──▶  repositories  ──▶  db / models
                       └──▶  agents  ──▶  core/llm
+                              └─(tool)──▶  repositories/vector_search_repository (읽기 전용 검색만)
+                              └─(tool)──▶  core/stats  (데이터는 서비스가 만든 state의 InvestigationContext)
  └──────────┴── schemas (api·services·agents 공용 DTO)
+
+services · agents  ──▶  core/stats  ──▶  schemas/stats   (순수 계산, 어느 레이어에서나 호출 가능)
 ```
 
 - `api`는 `services`만 호출한다. 라우터에서 repository·DB 세션·ORM 모델을 직접 다루지 않는다.
@@ -123,6 +176,8 @@ api  ──▶  services  ──┬──▶  repositories  ──▶  db / mode
 - `repositories`만 `AsyncSession`을 사용한다. 비즈니스 판단을 넣지 않는다. `commit()`도 하지 않는다 (트랜잭션은 요청 단위).
 - `app/api/deps.py`는 조립 지점(composition root)이다. 세션 → repository → service를 여기서만 엮는다.
 - `agents`는 `services`에서만 호출한다. api는 `agents`를 import하지 않는다 (`AgentRegistry` 주입은 `app/api/deps.py`에서만).
+- 에이전트 Tool은 `vector_search_repository.get_vector_search_repository(settings)`로 검색한다 (HTTP 밖이라 deps.py 대신).
+  agents가 다른 repository나 DB 세션을 직접 쓰지는 않는다.
 - 역방향 import 금지 (예: services → api, repositories → services).
 - 라우터는 Pydantic 스키마를 반환한다. ORM 객체를 그대로 응답으로 노출하지 않는다.
 
@@ -207,6 +262,198 @@ chatbot = builder.compile()
   `open_checkpointer` / `open_store`의 postgres 분기에서 `psycopg_pool.AsyncConnectionPool`
   (`kwargs={"autocommit": True, "row_factory": dict_row}`)로 `AsyncPostgresSaver` / `AsyncPostgresStore`를 만들고
   `await .setup()` 후 yield. 접속 정보는 `POSTGRES_*` 설정을 재사용한다.
+
+## Vector Search — Qdrant (`app/db/vector.py`, `app/core/embeddings.py`, `app/repositories/vector_search_repository.py`)
+
+- **클라이언트**: `AsyncQdrantClient`는 lifespan에서 워커당 1번 `vector_database.connect()`, 종료 시 `disconnect()`(= `close()`).
+  요청/Tool 호출마다 만들지 않는다. `QDRANT_URL`·`QDRANT_API_KEY`가 없으면 vector store 없이 기동하고 검색 시 503.
+- **임베딩**: 컬렉션은 `intfloat/multilingual-e5-small`(384, Cosine)로 적재되어 있다. 서빙은 같은 모델의 **FP32 ONNX를 onnxruntime CPU**로
+  돌리고 mean pooling + L2 정규화한다 (`tests/vector/test_embeddings.py`가 적재 벡터와 코사인 ≥ 0.999를 검사).
+  - e5 규칙: 검색어 `"query: "`, 문서 `"passage: "` 접두사. 접두사는 `Embedder`가 붙이고 repository는 원문만 넘긴다.
+  - 적재 문서 텍스트 = `"\n".join(clause_context[*].text + [text])`.
+  - 모델은 `get_embedder()`로만 얻는다 (lifespan에서 threadpool로 미리 로드). 첫 기동 시 HF 캐시로 ~470MB 다운로드 →
+    배포 이미지는 파일을 미리 받아 `EMBEDDING_MODEL_DIR`로 지정한다.
+  - 임베딩은 CPU 작업이므로 async 코드에서는 `anyio.to_thread.run_sync`로 호출한다 (repository가 처리).
+- **컬렉션 이름 = alias**: `QDRANT_COLLECTION_KGMP`는 alias(`capa_kgmp`)다. 실제 컬렉션(`capa_kgmp_<해시>`)은 재적재마다
+  이름이 바뀌므로 설정에 넣지 않는다. 적재 쪽이 새 컬렉션을 다 올린 뒤 alias를 한 번에 옮긴다 → **서버 수정·재배포 불필요**.
+  `tests/vector/test_kgmp_search.py::test_kgmp_collection_is_alias`가 설정값이 alias인지 검사한다.
+  ```python
+  # 적재 쪽 (쓰기 권한 키). 처음 만들 때는 DeleteAliasOperation을 뺀다.
+  client.update_collection_aliases(
+      change_aliases_operations=[
+          models.DeleteAliasOperation(delete_alias=models.DeleteAlias(alias_name="capa_kgmp")),
+          models.CreateAliasOperation(
+              create_alias=models.CreateAlias(
+                  collection_name="capa_kgmp_<새 해시>", alias_name="capa_kgmp"
+              )
+          ),
+      ]
+  )
+  ```
+- **필터**: 컬렉션이 strict mode라 payload 인덱스가 있는 필드로만 필터할 수 있다 (KGMP는 `kind`, `document_id`). 그 외 필드는 400.
+  - 고시 종류는 `search_kgmp(kinds=[KgmpKind.MANUFACTURE | KgmpKind.APPROVAL])`로 좁힌다.
+  - `kind` 저장값은 적재 데이터 그대로(`manifacture` / `assign`)다. 코드는 `KgmpKind` 멤버 이름으로만 참조하고,
+    값이 바뀌면 enum 값만 고친다. `test_kind_values_match_enum`(facet)이 저장값과 enum의 어긋남을 잡는다.
+  - `document_id`는 의미 없는 적재 쪽 ID라 전용 인자를 두지 않는다. 필요하면 범용 `search(query_filter=...)`로 건다.
+- **재적재해도 서버를 고쳐야 하는 경우**는 데이터 자체가 바뀔 때뿐이다: `kind` 값 변경(`KgmpKind`),
+  임베딩 모델·문서 텍스트 형식 변경(`test_embeddings.py` 실패), 청크 분할 변경(라이브 테스트의 질의/정답 쌍).
+- **에러**: 접속 실패·타임아웃·429/5xx → `VectorStoreUnavailableError`(503). 없는 컬렉션(404)·잘못된 필터(400)는 `UnexpectedResponse` 그대로.
+- 로그에는 검색어·payload를 남기지 않는다 (`vector search finished`: collection, limit, hits, duration_ms).
+- Qdrant 키는 **읽기 전용**이다. 컬렉션 생성·적재·인덱스 추가는 이 서버에서 하지 않는다.
+
+## Statistics — `app/core/stats/`, `app/schemas/stats.py`
+
+RCA·CAPA 등 여러 기능이 공용으로 쓰는 통계 분석 모듈. DB·HTTP·LLM과 무관한 순수 계산이라 `core`에 둔다
+(agents는 services를 import할 수 없으므로 services에 두면 에이전트 툴에서 못 쓴다).
+
+| 분석 | 함수 (동기) | async 진입점 | 용도 |
+|---|---|---|---|
+| Z-score · IQR | `outliers.score_outliers` | `runner.run_outliers` | focus 배치가 평소 분포에서 벗어났는지 / 전체 이상치 탐색 |
+| Spearman + Holm | `hypothesis.spearman` | `runner.run_spearman` | 변수 ↔ 연속 결과(수율 등) 순위상관 |
+| Mann-Whitney + Holm | `hypothesis.mann_whitney` | `runner.run_mann_whitney` | 사례 vs 대조 그룹 분포 차이 (이상 배치 vs 정상, 조치 후 vs 전) |
+| RF + SHAP | `importance.rf_shap` | `runner.run_rf_shap` | 다변량 변수 중요도 + focus 배치별 기여 변수 |
+
+### 규칙
+- 모든 분석은 `(table: FeatureTable, params: *Params) -> *Report`. **데이터(`FeatureTable`)와 옵션(`*Params`)을 분리**한다.
+  - `FeatureTable`은 호출하는 쪽이 만든다 (예: 서비스가 repository의 SQL 결과로). stats 모듈은 DB를 모른다.
+  - `focus_row_ids`: 비교 대상 행. Z-score·IQR은 focus 행을 **뺀** 나머지로 기준 분포를 만든다(leave-out).
+    Mann-Whitney는 `groups`를 생략하면 focus 행 vs 나머지. RF+SHAP은 focus 행마다 기여 변수를 낸다.
+- async 코드(서비스, 에이전트 툴)에서는 **`runner.run_*`만** 쓴다. 동기 함수를 이벤트 루프에서 직접 부르지 않는다.
+  `runner`가 `anyio.to_thread.run_sync`로 오프로드하고 `CapacityLimiter(2)`로 워커당 동시 분석 수를 제한한다.
+  - AGENTS.md의 "CPU-bound >50ms → 워커 프로세스" 규칙의 예외다. 배치 단위 표(1000행 × 30변수)에서
+    RF+SHAP이 약 1~2초라 스레드로 충분하다고 판단했다. 수 초를 넘는 입력이 생기면 Arq 등 워커로 분리한다.
+- 결측은 변수마다 pairwise 삭제 (RF만 학습 행 중앙값으로 대체). 표본 부족·상수 변수는 예외 없이 `skipped`에 사유와 함께 남긴다.
+  분석 자체가 불가능하면(없는 변수, RF 학습 행 < 10, 분류 outcome이 0/1이 아님 등) `StatsInputError` → HTTP 422.
+- Holm 보정 family = 한 번 호출에서 실제로 검정한 변수 (skip 제외). `significant`는 `p_adjusted <= alpha`.
+- RF는 고정 `random_state`, `n_jobs=1`, 기본 `min_samples_leaf=5`. 잎 수가 SHAP 계산 시간을 좌우한다
+  (sklearn 기본값 1이면 1000행에서 SHAP만 ~15초). OOB 점수가 낮으면 `warnings`에 해석 주의를 남긴다.
+- 결과에는 `skipped`·`warnings`·표본 수가 항상 들어간다. 해석(보고서·LLM 응답)에 그대로 전달한다.
+  상관·중요도는 인과가 아니다 — 원인 판단은 5 Why·기록 확인과 함께 한다.
+- 로그는 `runner`가 `stats analysis finished` 1줄 (`method`, `n_rows`, `n_variables`, `skipped`, `duration_ms`).
+  **변수명·값·결과는 로그에 남기지 않는다.**
+- 반올림·top-k 자르기는 호출하는 쪽(API 응답, 추후 에이전트 툴)에서 한다. stats 모듈은 full precision을 돌려준다.
+
+### 에이전트 툴 — `app/agents/tools/` (아래 "Agent Tools")
+- `FeatureTable`은 `InvestigationContext`에 담겨 그래프 state에서 `InjectedState`로 주입된다.
+  LLM이 숫자 배열을 툴 인자로 넘기게 하지 않는다 (토큰 낭비·환각).
+- 툴 안에서는 `runner.run_*`를 호출하고, `StatsInputError`는 `ToolException`으로 바꿔 LLM이 변수명을 고쳐 재시도하게 한다.
+
+## Agent Tools — RCA·CAPA 공용 (`app/agents/tools/`, `app/schemas/investigation.py`)
+
+### 데이터 흐름
+```
+RCA/CAPA 서비스 ─ InvestigationContextService.build_context(incident_id)
+                   (BatchAnalysisRepository: focus 배치 + 같은 제품·공정 최근 배치 + 원료 시험 + IPC → FeatureTable)
+      └─▶ 그래프 입력 state[context_key] = InvestigationContext
+             └─▶ 툴: InjectedState(context_key)로 읽기만 → analysis.* → core.stats.runner.run_*
+```
+- 툴은 DB 세션을 열지 않는다. 사건 단위 데이터는 서비스가 실행 전에 만들어 state로 넘긴다.
+- `InvestigationContext` = `focus`(배치 카드 값) + `table`(row_ids=배치 번호, focus_row_ids=[조사 배치])
+  + `variables`(열 → 화면 이름·단위·6M·출처) + `scope`(비교 범위)
+  + `records`(배치 번호 → 숫자가 아닌 기록: 설비, 주성분 로트, 작업 시각, 정지 사유, 이탈 사유).
+  변수 카탈로그는 `app/core/batch_variables.py` (원료 시험 `api_*`, IPC `ipc_*`는 DB 항목 마스터에서 자동 생성).
+- CAPA 조치 후 배치처럼 기준 범위 밖 배치는 `build_context(..., include_order_ids=[...])`로 넣는다.
+
+### 툴 목록
+`build_investigation_tools(context_key)` = 조회 4개 + 통계 6개. 따로 쓰려면 `build_context_tools` / `build_stats_tools`.
+
+| 툴 | 화면 용도 |
+|---|---|
+| `get_focus_batch` | 조사 배치 카드 값(설비, 작업 시각, 수율, 하한, 부족분, 주성분 로트)과 비교 범위 |
+| `get_batch_values` | 여러 배치 값을 나란히 + 평소 값 — 유사 사례 비교 표 (최대 10배치) |
+| `get_batch_records` | 숫자가 아닌 기록 — 5 Why 근거 (정지 사유 null = 기록 없음) |
+| `find_batches` | 같은 주성분 로트·설비를 쓴 배치 — 유사 사례 후보 |
+| `list_variables` | 쓸 수 있는 변수 이름 확인 (다른 툴 전에) |
+| `compare_to_usual` | 이번 값 vs 평소 값(비교 배치 중앙값) — 근거 자료 표, RCA 근거, 유효성 카드 |
+| `detect_outliers` | Z·IQR 이상치 — 가설 후보 |
+| `correlate_with_outcome` | Spearman + Holm — 수율과의 관계 확인 |
+| `compare_groups` | Mann-Whitney + Holm — 그룹 비교, 조치 전후 |
+| `rank_factors` | RF + SHAP — 영향을 준 인자 |
+| `search_regulation` | KGMP 고시 검색 — 문서 근거 (검색 문서·문서 위치·원문 발췌·chunk_id) |
+
+### 규칙
+- **에이전트 state는 에이전트마다 정의한다.** 공용 툴은 state에서 컨텍스트 키 하나만 읽는다:
+  `build_stats_tools("rca_context")`. state의 다른 필드가 바뀌어도 툴은 그대로다.
+- 계산 로직은 `analysis.py`(state·LangChain 무관)에 두고, `stats_tools.py`는 얇은 래퍼만. 테스트도 계산층 위주.
+- 결과는 JSON 문자열. 변수마다 `label`·`unit`·`category_6m`을 붙이고 반올림·top-k로 줄인다. `skipped`·`warnings`·n은 항상.
+- 입력 오류(`StatsInputError`, `ContextLookupError`) → `ToolException`(`handle_tool_error=True`)
+  → ToolMessage(status="error")로 LLM에 돌아가 재시도.
+- 조회 툴은 표에 있는 배치만 본다 (같은 제품·공정 최근 배치 + `include_order_ids`). 그 밖의 데이터가 필요하면
+  툴에서 DB를 열지 말고 서비스가 컨텍스트에 더 적재한다.
+  state에 컨텍스트가 없는 것은 그래프 구성 오류라 `RuntimeError`로 그대로 올린다.
+- 벡터 저장소 미설정·장애 시 `search_regulation`은 "확인 필요로 남기라"는 메시지를 돌려준다. SOP·제조지시서는 아직 미적재.
+- 진행 단계는 노드에서 `emit_step(stage, text, **data)` — custom 스트림 → `AgentService`가 SSE `message`(type=custom)로 전달.
+  백그라운드 실행(`AgentService.run_state`)은 `on_custom`으로 받아 이벤트마다 `rca_agent_run.steps`에 저장한다.
+  반환된 `AgentStep`은 state(`steps`)에도 쌓는다. 로그에는 남기지 않는다.
+- 결과 저장(rca_hypothesis·rca_five_why·capa_action 등)은 그래프가 아니라 서비스가 최종 state로 한다.
+
+## RCA Agent — `app/agents/rca/`, `app/services/rca_service.py`, `app/api/v1/rca.py`
+
+수율 일탈·이상 발생보고서의 근본원인을 6M 가설 → 가설별 5 Why → 우선순위로 분석한다.
+화면: 4 진행, 5·10 결과, 13 근거 자료.
+
+### 그래프 (진행 단계 = 화면 4의 6단계)
+```
+START → gather(1) → hypothesize(2) ─Send×N→ five_why(3) → relate(4) → consolidate(5) → prioritize(6) → draft → END
+```
+| 단계 | 노드 | 방식 |
+|---|---|---|
+| 1 자료 모으기 | `gather` | 결정적. 전체 인자 compare_to_usual + rank_factors + focus 기록 + 유사 사례 → `Screening` |
+| 2 가설 세우기 | `hypothesize` | LLM 구조화 + `normalize_hypotheses`: 6M 칸 6개 보장, 범주당 2개·전체 8개, 없는 변수 제거, 데이터 없는 범주는 `data_gap` 자리 가설 |
+| 3 5 Why | `five_why` | 가설마다 서브그래프(`five_why.py`): 6M별 playbook 툴 ReAct → 구조화 → `verify_chain`. `data_gap` 가설은 LLM 없이 미확인 |
+| 4 수율과의 관계 | `relate` | 결정적. 모든 가설의 핵심 변수를 한 Holm family로 Spearman + Mann-Whitney(하한 미만 vs 이상) |
+| 5 겹치는지 확인 | `consolidate` | LLM이 같은 메커니즘의 가설을 원인 그룹으로 묶음 (`normalize_groups`로 누락·중복 정리) |
+| 6 원인 번호 | `prioritize` | `scoring.score_hypothesis` + LLM 판정 제안 + `scoring.guard_status` → 채택 그룹에 R1..Rn |
+| — | `draft` | 보고서 서술 칸 LLM 1회 + 근거 행·결과 결정적 조립 → `RcaResult` |
+
+### 근거 규칙 (`verify_chain`, 결정적)
+- Why의 evidence는 `tool_call_id`가 **이 5 Why 루프에서 성공한 툴 호출**을 가리킬 때만 stat/record/document 근거가 된다
+  (툴 이름·변수·배치·`EvidenceRef`를 서버가 붙인다). 없는 ID·오류 호출이면 `domain`으로 내린다.
+- `확인`은 domain이 아닌 근거가 1개 이상일 때만. 아니면 `추정`. 근거가 없으면 5단계 전에 멈추고 `stop_reason`.
+- 판정 가드: 데이터 없음 → 미확인, `채택`은 확인 Why ≥ 1 그리고 점수 ≥ `ADOPT_THRESHOLD`(0.45), 근거 없는 `기각` → 보류.
+  점수 가중치는 `scoring.WEIGHTS` (근거 .40, 이탈 .25, 수율 관계 .20, 중요도 .15).
+
+### 실행 (백그라운드)
+```
+POST /api/v1/rca/{incident_id}  → RcaService.start  [tx] incident FOR UPDATE, 상태·실행 중·CAPA 검사 → rca_agent_run(running) → 202
+  rca_runs.spawn(_execute)       [tx] build_context → AgentService.run_state("rca", {rca_context: ctx})
+                                   └ emit_step 이벤트마다 [tx] rca_agent_run.steps에 append
+                                 [tx] 결과 저장 + run done + incident 'RCA 보고서 작성 중'
+GET  /rca/{id}/progress → steps를 접어 stage·6M 칸·5 Why done/total
+GET  /rca/{id}/events   → 같은 스냅샷을 SSE로 (연결 직후 1번 + 바뀔 때마다, 끝나면 [DONE])
+GET  /rca/{id}          → 저장된 결과 + 컨텍스트로 인자 차트 재구성
+GET  /rca/{id}/evidence?category_6m=방법
+```
+- `rca`는 `Agent(chat=False)`로 등록한다. `/agents` 목록에 안 나오고 `/agents/rca/invoke|stream`은 404
+  (입력 state 없이 실행되는 것을 막는다). 대화 메모리(checkpointer)도 붙이지 않는다.
+- **트랜잭션 예외**: RCA는 요청 단위 `DbSessionDep`를 쓰지 않고 `Database.transaction()`으로 단계마다 짧게 커밋한다.
+  LLM이 도는 수 분 동안 트랜잭션을 열어 두지 않고, 진행 단계를 바로 보여 주기 위해서다. repository는 여전히 commit하지 않는다.
+- 시작 가능 상태: `RCA 진행 중`, `RCA 보고서 작성 중`. 실행 중·CAPA 계획 있음 → 409. 조사자는 body → 기존 보고서 → 승인자 → 보고자.
+- 실패 → `failed` + 오류 step, 종료 시 남은 실행 → `cancelled` (lifespan `rca_runs.cancel_all()`).
+  `RCA_RUN_TIMEOUT_SECONDS`가 지나도 running인 실행(워커가 죽은 경우)은 시작·진행 조회 때 `failed`로 정리한다.
+- 다시 분석: 가설·5 Why·근본원인·조사 데이터는 교체하고 `root_cause:*` 편집 기록도 지운다.
+  보고서 서술 칸은 `rca_report_field_edit`에 있는 칸(사람이 고친 칸)이면 덮어쓰지 않는다.
+- 설정: `RCA_MAX_TOOL_CALLS_PER_HYPOTHESIS`(configurable `rca_max_tool_calls`), `RCA_MAX_CONCURRENCY`(동시 5 Why 수), `RCA_RUN_TIMEOUT_SECONDS`,
+  `RCA_PROGRESS_POLL_SECONDS`(진행 SSE의 DB 확인 간격).
+
+### 진행 구독 (SSE) — 실행과 분리
+- **SSE는 DB에 저장된 진행 기록(`rca_agent_run.steps`·status)만 보낸다.** 그래프의 진행 이벤트는 전부 `on_custom`이
+  이벤트마다 저장하고, 구독은 그것을 `fold_progress`로 접어 보낸다. 그래서 실시간으로 보던 화면과 페이지를 벗어났다
+  다시 들어와 받은 화면이 정의상 같다. 워커 메모리에서 SSE로 바로 밀어 주는 경로를 만들지 않는다.
+- 구독이 끊겨도 분석(`rca_runs`)은 계속된다. 분석 태스크와 SSE 연결은 서로를 모른다.
+- `RcaService.watch_progress`: 첫 스냅샷을 먼저 읽어 404를 스트림 전에 낸다 → `RCA_PROGRESS_POLL_SECONDS`마다
+  가벼운 표식(`progress_marker`: run_id·status·steps 수·경과 초)만 보고, 바뀌었을 때만 전체 run을 읽는다.
+  틱마다 짧은 트랜잭션, 스트림 동안 세션을 붙잡지 않는다. 오래된 running 정리는 경과가 타임아웃을 넘었을 때만.
+- 형식: `retry: 3000` → `data: {"type": "progress", "content": RcaProgressResponse}`(매번 **전체 스냅샷**) …
+  → 실행이 끝나면 `data: [DONE]`. 변화가 없으면 15초마다 `: ping`. 한 연결은 최대 600초, 지나면 `[DONE]` 없이 닫혀
+  EventSource가 재연결하고 스냅샷부터 다시 받는다.
+- 경과 시간은 `run.elapsed_sec`(DB 시계 기준). `started_at`은 tz 없는 DB 시각이라 브라우저에서 빼면 어긋난다.
+
+### 테스트
+- 그래프: `tests/agents/rca/fake_model.ScriptedModel`(bind_tools·with_structured_output만 흉내)로 LLM만 대본으로 바꾸고 툴·통계는 실제로 돈다.
+- API: `tests/db/test_rca.py`는 대본 RCA 그래프를 `get_agent_registry` override로 넣고 `rca_runs.wait(incident_id)`로 끝을 기다린다.
+  진행 SSE의 이탈·재진입은 `asyncio.Event`로 멈추는 대본 그래프 + `RcaService.watch_progress` 직접 소비로 확인한다
+  (httpx `ASGITransport`는 끝나지 않는 스트림을 점진적으로 읽지 못한다).
 
 ## Logging — `app/core/logging_config.py`, `app/api/middleware.py`
 
@@ -487,7 +734,7 @@ def decode_token(token: str) -> dict:
 ## Database — PostgreSQL + SQLAlchemy 2.x async
 
 ### 스키마
-- **정본은 `data/schema.sql`** (ERDCloud [ERD261123](https://www.erdcloud.com/d/cw6cACeMK35PEp39Z)에서 생성, 테이블 35개).
+- **정본은 `data/schema.sql`** (ERDCloud [ERD261123](https://www.erdcloud.com/d/cw6cACeMK35PEp39Z)에서 생성, 테이블 45개).
   ERD 컬럼 코멘트에만 있던 UNIQUE·CHECK·복합 FK(`rca_root_cause → rca_hypothesis`)도 들어 있다.
 - ORM(`app/models/`)은 SQL을 **따라간다**. ORM으로 DDL을 만들지 않는다 (`Base.metadata.create_all` 금지).
 - `tests/db/test_schema.py`가 실제 PostgreSQL 18에 `schema.sql`을 적용해 ORM과 컬럼·타입·nullable·PK·FK·UNIQUE·CHECK를 비교한다.
@@ -507,6 +754,7 @@ def decode_token(token: str) -> dict:
   engine 생성은 접속하지 않으므로 DB가 꺼져 있어도 서버는 뜬다. 접속 타임아웃 5초.
 - 세션은 `DbSessionDep`로 주입한다. **요청 단위 트랜잭션**(`sessionmaker.begin()`): 정상 종료 시 commit, 예외 시 rollback.
   repository/service에서 `commit()`을 호출하지 않는다.
+  예외: 요청보다 오래 도는 백그라운드 작업(RCA)은 `database.transaction()`으로 단계마다 짧은 트랜잭션을 연다.
 - DB 접속 실패(`sqlalchemy.exc.OperationalError`)는 `app/api/errors.py`가 503 `Database unavailable`로 변환한다.
 - `/health`는 항상 200이고 `database: ok | unavailable | not_configured`로 DB 상태만 알려준다 (liveness가 DB 장애로 재시작하지 않도록).
 
@@ -721,7 +969,24 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | `BaseHTTPMiddleware`로 미들웨어 작성 | SSE 스트리밍 응답 문제, contextvar 전달 불안정 | 순수 ASGI 미들웨어 (`app/api/middleware.py` 참고) |
 | 에이전트 메시지·프롬프트·툴 인자, 요청 body를 로그에 기록 | 제조 데이터·개인정보 유출 (CloudWatch 등) | 메타데이터만 (`AgentRunLogger`, access 로그) |
 | `logger.info(f"... {value}")`, `print()` | JSON 필드 검색 불가, 포맷 우회 | 고정 메시지 + `extra={...}` |
+| `sentence-transformers`/torch/`fastembed`로 쿼리 임베딩, `onnxruntime-gpu` | 이미지 비대화, 적재 벡터와 불일치 위험 | `app.core.embeddings.get_embedder()` (onnxruntime CPU) |
+| 검색어를 접두사 없이 임베딩, 다른 모델로 임베딩 | e5는 `query:` 없으면 검색 품질 하락, 모델이 다르면 벡터 공간 불일치 | `Embedder.embed_query()` + `EMBEDDING_MODEL`은 적재 모델과 동일하게 |
+| `QDRANT_COLLECTION_KGMP`에 해시 붙은 실제 컬렉션 이름(`capa_kgmp_<해시>`) | 재적재마다 서버 설정 수정·재배포 필요 | alias(`capa_kgmp`) — 적재 쪽이 alias를 옮긴다 |
+| 요청/Tool 호출마다 `AsyncQdrantClient(...)` 생성 | 커넥션 풀 재생성, close 누락 시 누수 | lifespan의 `vector_database.client` / `get_vector_search_repository()` |
 | `asyncpg` 추가 | LangGraph Postgres checkpointer(psycopg)와 드라이버 이원화 | `psycopg[binary,pool]` |
+| async 코드에서 `outliers.score_outliers`/`importance.rf_shap` 등을 직접 호출 | RF+SHAP 수 초 동안 이벤트 루프 블로킹 | `app.core.stats.runner.run_*` |
+| 통계 툴 인자로 LLM이 숫자 배열을 넘기게 설계 | 토큰 낭비, 값 환각 | `FeatureTable`은 state(`InjectedState`), LLM은 `*Params`만 |
+| 에이전트 툴 안에서 DB 세션을 열어 조회 | 레이어 위반, 트랜잭션·세션 관리 분산 | 서비스가 `InvestigationContextService.build_context`로 미리 만들어 state로 |
+| LLM이 낸 5 Why `확인`·근거를 그대로 저장 | 툴로 확인하지 않은 답이 확인으로 보고됨 | `verify_chain` — 성공한 tool_call_id를 가리킨 근거만 인정, 아니면 추정 |
+| RCA 그래프 노드에서 DB 조회·결과 저장 | 레이어 위반, LLM 도중 트랜잭션 장기 점유 | 입력은 서비스가 컨텍스트로, 저장은 서비스가 최종 `result`로 |
+| 백그라운드 RCA를 요청 단위 세션(`DbSessionDep`) 하나로 실행 | 수 분간 트랜잭션 점유, 진행 단계가 커밋 전까지 안 보임 | `database.transaction()` 단계별 짧은 트랜잭션 |
+| 입력 state가 필요한 에이전트를 chat 에이전트로 등록 | `/agents/{id}/invoke`로 컨텍스트 없이 실행됨 | `Agent(..., chat=False)` + 전용 서비스(`run_state`) |
+| RCA 진행을 워커 메모리 큐로 SSE에 직접 전달 | 다른 워커의 구독자는 못 받고, 재진입 시 화면이 실제 진행과 어긋남 | DB 진행 기록 기반 스냅샷 (`RcaService.watch_progress`) |
+| 분석 실행을 SSE 연결 안에서 돌리기 | 페이지를 벗어나면 분석이 취소되거나 진행을 잃음 | `POST`로 백그라운드 시작 + `GET …/events` 구독 분리 |
+| 공용 툴이 에이전트 state 전체 모양(TypedDict)에 의존 | state 설계가 바뀔 때마다 툴 수정 | `build_stats_tools(context_key)` — 컨텍스트 키 하나만 |
+| 진행 단계를 dict 그대로 `get_stream_writer()`에 쓰기 | `AgentService`가 메시지 변환 실패 → SSE error | `app.agents.progress.emit_step()` |
+| Holm 보정 하나 때문에 `statsmodels` 추가 | 의존성 증가 | `app.core.stats.hypothesis.holm` |
+| RF `min_samples_leaf=1`(sklearn 기본)로 SHAP 계산 | 트리가 깊어 SHAP이 10배 이상 느려짐 | `RfShapParams` 기본값(5) 유지 |
 | 통합 테스트에서 DB mock | mock과 실제 동작이 어긋나 운영에서 터짐 | 실제 DB(testcontainers, 임시 스키마) + 인증/외부 서비스만 `dependency_overrides` |
 
 ## Quick reference
@@ -753,6 +1018,12 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | 사용자별 트레이스 보기                    | LangSmith 필터 `metadata_key = user_id`              |
 | 로그 → 트레이스                          | 로그의 `run_id` = LangSmith 루트 run id              |
 | 다른 트레이서(Langfuse 등) 추가           | `get_agent_service`에서 `AgentService(callbacks=[...])` |
+| 이상치·검정·변수 중요도 분석             | `app.core.stats.runner.run_*(FeatureTable, *Params)` |
+| RCA·CAPA 에이전트 입력 데이터            | `InvestigationContextService.build_context(incident_id)` |
+| 에이전트에 조회·통계·규정 검색 툴 붙이기   | `build_investigation_tools(context_key)` + `search_regulation` |
+| 에이전트 진행 단계 화면 갱신              | `emit_step(stage, text, **data)` (`app/agents/progress.py`) |
+| RCA 분석 시작·진행·결과                   | `POST /api/v1/rca/{id}` → `GET …/events`(SSE) 또는 `…/progress` → `GET /api/v1/rca/{id}` |
+| 입력 state로 에이전트 끝까지 실행          | `AgentService.run_state(agent_id, state, on_custom=...)` |
 | 새 에이전트 추가                        | `app/agents/{name}.py` → `agent_registry.register(...)` |
 | 에이전트에서 LLM 사용                   | `get_model(config["configurable"]["model"])`        |
 | 에이전트 대화 메모리                     | lifespan이 주입하는 checkpointer/store (`AGENT_MEMORY_BACKEND`) |

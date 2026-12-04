@@ -4,6 +4,7 @@ from datetime import date
 from decimal import Decimal
 
 from sqlalchemy import (
+    CheckConstraint,
     Date,
     ForeignKeyConstraint,
     Integer,
@@ -33,18 +34,29 @@ class ManufacturingOrder(Base):
             ["campaign_id"], ["campaign.campaign_id"], name="manufacturing_order_campaign_id_fkey"
         ),
         UniqueConstraint("batch_no", name="manufacturing_order_batch_no_key"),
+        CheckConstraint(
+            "source_type IN ('lek', 'synthetic')",
+            name="source_type",  # 규칙 적용 후 manufacturing_order_source_type_check
+        ),
     )
 
     order_id: Mapped[int] = mapped_column(Integer, comment="제조지시서 ID")
     ps_id: Mapped[int] = mapped_column(Integer, comment="제품표준서 ID")
-    instructor_id: Mapped[int] = mapped_column(Integer, comment="제조지시자 ID")
+    instructor_id: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, comment="제조지시자 ID"
+    )
     batch_no: Mapped[str] = mapped_column(String(50), comment="제조 번호")
     batch_size: Mapped[Decimal] = mapped_column(Numeric, comment="배치 당 제조 수량")
     batch_size_unit: Mapped[str] = mapped_column(
-        String(20), comment="제조 수량의 실단위 (e.g. 한 정)"
+        String(20), comment="제조 수량의 실단위 (e.g. 만 정)"
     )
-    instructed_date: Mapped[date] = mapped_column(Date, comment="제조지시일자")
+    instructed_date: Mapped[date | None] = mapped_column(
+        Date, nullable=True, comment="제조지시일자"
+    )
     campaign_id: Mapped[int] = mapped_column(Integer, comment="캠페인 ID")
+    source_type: Mapped[str | None] = mapped_column(
+        String(20), nullable=True, comment="데이터 출처"
+    )
 
 
 class MoMaterial(Base):
@@ -84,6 +96,9 @@ class MoStep(Base):
     step_no: Mapped[int] = mapped_column(Integer, comment="공정 순서")
     order_id: Mapped[int] = mapped_column(Integer, comment="제조 ID")
     yield_lower_limit: Mapped[Decimal] = mapped_column(
-        Numeric(5, 2), comment="공정별 수율 하한 기준(%)"
+        Numeric(6, 3), comment="공정별 수율 하한 기준(%)"
     )
     process_id: Mapped[int] = mapped_column(Integer, comment="공정 ID")
+    yield_upper_limit: Mapped[Decimal | None] = mapped_column(
+        Numeric(6, 3), nullable=True, comment="공정별 수율 상한 기준(%)"
+    )

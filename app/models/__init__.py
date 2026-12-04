@@ -3,25 +3,47 @@
 from app.models.batch_record import (
     BatchRecord,
     BrMaterialUsage,
+    BrProcessCondition,
     BrStep,
     BrStepEquipment,
+    BrStepLoss,
     BrTabletingLog,
     BrTabletingSummary,
 )
+from app.models.chat import ChatThread
 from app.models.incident import (
     CapaAction,
+    CapaEvalBatch,
     CapaPlan,
     CompletionReport,
     IncidentLoss,
     IncidentReport,
+    RcaAgentRun,
     RcaDataSource,
+    RcaFiveWhy,
     RcaHypothesis,
     RcaReport,
+    RcaReportFieldEdit,
     RcaRootCause,
 )
 from app.models.manufacturing_order import ManufacturingOrder, MoMaterial, MoStep
-from app.models.master import Campaign, Equipment, Material, People, Process, Product
-from app.models.product_standard import ProductStandard, PsFormula, PsProcessStep, PsStepEquipment
+from app.models.master import (
+    Campaign,
+    Equipment,
+    Material,
+    People,
+    Process,
+    ProcessParam,
+    Product,
+)
+from app.models.notification import Notification
+from app.models.product_standard import (
+    ProductStandard,
+    PsFormula,
+    PsIpcSpec,
+    PsProcessStep,
+    PsStepEquipment,
+)
 from app.models.quality import (
     BrFpResult,
     BrIpcResult,
@@ -37,13 +59,17 @@ __all__ = [
     "BrFpResult",
     "BrIpcResult",
     "BrMaterialUsage",
+    "BrProcessCondition",
     "BrStep",
     "BrStepEquipment",
+    "BrStepLoss",
     "BrTabletingLog",
     "BrTabletingSummary",
     "Campaign",
     "CapaAction",
+    "CapaEvalBatch",
     "CapaPlan",
+    "ChatThread",
     "CompletionReport",
     "Equipment",
     "FpTestItem",
@@ -57,15 +83,21 @@ __all__ = [
     "MaterialTestItem",
     "MoMaterial",
     "MoStep",
+    "Notification",
     "People",
     "Process",
+    "ProcessParam",
     "Product",
     "ProductStandard",
     "PsFormula",
+    "PsIpcSpec",
     "PsProcessStep",
     "PsStepEquipment",
+    "RcaAgentRun",
     "RcaDataSource",
+    "RcaFiveWhy",
     "RcaHypothesis",
     "RcaReport",
+    "RcaReportFieldEdit",
     "RcaRootCause",
 ]

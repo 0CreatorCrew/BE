@@ -1,4 +1,4 @@
-"""제조기록서와 공정 기록, 원료 투입, 타정기 운전 기록."""
+"""제조기록서와 공정 기록, 운전 인자, 손실 실적, 원료 투입, 타정기 운전 기록."""
 
 from datetime import date, datetime
 from decimal import Decimal
@@ -37,7 +37,7 @@ class BatchRecord(Base):
     )
 
     record_id: Mapped[int] = mapped_column(Integer, comment="제조기록서 ID")
-    recorder_id: Mapped[int] = mapped_column(Integer, comment="제조기록자 ID")
+    recorder_id: Mapped[int | None] = mapped_column(Integer, nullable=True, comment="제조기록자 ID")
     mfg_date: Mapped[date | None] = mapped_column(Date, nullable=True, comment="제조완료일자")
     order_id: Mapped[int] = mapped_column(Integer, comment="제조지시서 ID")
     batch_yield: Mapped[Decimal | None] = mapped_column(
@@ -66,21 +66,43 @@ class BrStep(Base):
 
     step_no: Mapped[int] = mapped_column(Integer, comment="공정 순서")
     order_id: Mapped[int] = mapped_column(Integer, comment="제조 ID")
-    operator_id: Mapped[int] = mapped_column(Integer, comment="주요 작업자 ID")
-    verifier_id: Mapped[int] = mapped_column(Integer, comment="확인자 ID")
-    work_desc: Mapped[str] = mapped_column(Text, comment="작업 내용")
-    actual_output: Mapped[Decimal] = mapped_column(Numeric, comment="작업 결과")
-    yield_pct: Mapped[Decimal] = mapped_column(Numeric(6, 3), comment="측정된 수율")
+    operator_id: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, comment="주요 작업자 ID"
+    )
+    verifier_id: Mapped[int | None] = mapped_column(Integer, nullable=True, comment="확인자 ID")
+    work_desc: Mapped[str | None] = mapped_column(Text, nullable=True, comment="작업 내용")
+    actual_output: Mapped[Decimal | None] = mapped_column(
+        Numeric, nullable=True, comment="작업 결과"
+    )
+    yield_pct: Mapped[Decimal | None] = mapped_column(
+        Numeric(6, 3), nullable=True, comment="측정된 수율"
+    )
     yield_out_reason: Mapped[str | None] = mapped_column(
         Text, nullable=True, comment="수율관리기준 이탈시 사유"
     )
-    work_start: Mapped[datetime] = mapped_column(DateTime, comment="작업시작 시간")
-    work_end: Mapped[datetime] = mapped_column(DateTime, comment="작업끝 시간")
+    work_start: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True, comment="작업시작 시간"
+    )
+    work_end: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True, comment="작업끝 시간"
+    )
     startup_waste_count: Mapped[int | None] = mapped_column(
         Integer, nullable=True, comment="셋업 폐기 수량(정)"
     )
     startup_waste_source: Mapped[str | None] = mapped_column(
         Text, nullable=True, comment="셋업 폐기 출처"
+    )
+    reject_count: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, comment="선별 불량 수량"
+    )
+    yield_basis_qty: Mapped[Decimal | None] = mapped_column(
+        Numeric, nullable=True, comment="수율 분모 수량"
+    )
+    yield_basis_unit: Mapped[str | None] = mapped_column(
+        String(20), nullable=True, comment="수율 계산 단위"
+    )
+    yield_basis_type: Mapped[str | None] = mapped_column(
+        String(30), nullable=True, comment="수율 분모 유형"
     )
 
 
@@ -299,3 +321,92 @@ class BrTabletingSummary(Base):
     startup_tbl_fill_mean: Mapped[Decimal | None] = mapped_column(
         Numeric, nullable=True, comment="셋업 평균 충전 깊이"
     )
+    setup_duration_min: Mapped[Decimal | None] = mapped_column(
+        Numeric, nullable=True, comment="셋업 시간(분)"
+    )
+    setup_stop_min: Mapped[Decimal | None] = mapped_column(
+        Numeric, nullable=True, comment="셋업 중 정지 시간(분)"
+    )
+    production_stop_min: Mapped[Decimal | None] = mapped_column(
+        Numeric, nullable=True, comment="본생산 중 정지 시간(분)"
+    )
+    trial_run_count: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, comment="시운전 횟수(회)"
+    )
+    stop_reason: Mapped[str | None] = mapped_column(Text, nullable=True, comment="정지 사유")
+
+
+class BrProcessCondition(Base):
+    """제조기록서별 공정 운전 인자"""
+
+    __tablename__ = "br_process_condition"
+    __table_args__ = (
+        PrimaryKeyConstraint(
+            "value_kind",
+            "seq",
+            "step_no",
+            "order_id",
+            "param_id",
+            name="br_process_condition_pkey",
+        ),
+        ForeignKeyConstraint(
+            ["step_no", "order_id"],
+            ["br_step.step_no", "br_step.order_id"],
+            name="br_process_condition_step_no_fkey",
+        ),
+        ForeignKeyConstraint(
+            ["param_id"],
+            ["process_param.param_id"],
+            name="br_process_condition_param_id_fkey",
+        ),
+        CheckConstraint(
+            "value_kind IN ('설정', '실측')",
+            name="value_kind",  # 규칙 적용 후 br_process_condition_value_kind_check
+        ),
+    )
+
+    value_kind: Mapped[str] = mapped_column(String(10), comment="값 구분")
+    seq: Mapped[int] = mapped_column(Integer, autoincrement=False, comment="순번")
+    step_no: Mapped[int] = mapped_column(Integer, comment="공정 순서")
+    order_id: Mapped[int] = mapped_column(Integer, comment="제조 ID")
+    param_id: Mapped[int] = mapped_column(Integer, comment="운전 인자 ID")
+    value: Mapped[Decimal | None] = mapped_column(Numeric, nullable=True, comment="값")
+    observed_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True, comment="관측 일시"
+    )
+
+
+class BrStepLoss(Base):
+    """공정별 손실 실적"""
+
+    __tablename__ = "br_step_loss"
+    __table_args__ = (
+        PrimaryKeyConstraint("loss_seq", "step_no", "order_id", name="br_step_loss_pkey"),
+        ForeignKeyConstraint(
+            ["step_no", "order_id"],
+            ["br_step.step_no", "br_step.order_id"],
+            name="br_step_loss_step_no_fkey",
+        ),
+        CheckConstraint(
+            "scope_type IN ('STEP_TOTAL', 'WINDOW', 'OUTSIDE_WINDOW')",
+            name="scope_type",  # 규칙 적용 후 br_step_loss_scope_type_check
+        ),
+    )
+
+    loss_seq: Mapped[int] = mapped_column(Integer, autoincrement=False, comment="손실 순번")
+    step_no: Mapped[int] = mapped_column(Integer, comment="공정 순서")
+    order_id: Mapped[int] = mapped_column(Integer, comment="제조 ID")
+    loss_type: Mapped[str] = mapped_column(String(50), comment="손실 유형")
+    loss_qty: Mapped[Decimal] = mapped_column(Numeric, comment="손실 수량")
+    loss_unit: Mapped[str] = mapped_column(String(20), comment="손실 단위")
+    scope_type: Mapped[str] = mapped_column(String(20), comment="집계 범위")
+    elapsed_from_min: Mapped[Decimal | None] = mapped_column(
+        Numeric, nullable=True, comment="구간 시작(분)"
+    )
+    elapsed_to_min: Mapped[Decimal | None] = mapped_column(
+        Numeric, nullable=True, comment="구간 종료(분)"
+    )
+    detection_point: Mapped[str | None] = mapped_column(
+        String(50), nullable=True, comment="검출 위치"
+    )
+    source_ref: Mapped[str] = mapped_column(Text, comment="출처 참조")

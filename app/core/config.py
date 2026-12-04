@@ -47,6 +47,14 @@ class Settings(BaseSettings):
     # 에이전트 대화 메모리(checkpointer/store) 저장소. postgres는 DB 연동 시 구현.
     AGENT_MEMORY_BACKEND: Literal["memory", "postgres"] = "memory"
 
+    # RCA Agent. 가설 하나의 5 Why에서 부를 수 있는 툴 호출 수, 동시에 도는 5 Why 수,
+    # running으로 남은 실행을 실패로 볼 시간(워커가 죽은 경우).
+    RCA_MAX_TOOL_CALLS_PER_HYPOTHESIS: int = Field(default=10, ge=1, le=30)
+    RCA_MAX_CONCURRENCY: int = Field(default=3, ge=1, le=8)
+    RCA_RUN_TIMEOUT_SECONDS: int = Field(default=900, ge=60)
+    # 진행 SSE(GET /rca/{id}/events)가 DB의 진행 기록을 확인하는 간격(초).
+    RCA_PROGRESS_POLL_SECONDS: float = Field(default=1.0, gt=0, le=10)
+
     # Database (PostgreSQL). 로컬은 compose.yaml의 postgres:18, 배포는 RDS.
     # 값이 하나라도 비어 있으면 DB 없이 기동한다 (DB 의존 API는 503).
     POSTGRES_HOST: str | None = None
@@ -56,6 +64,28 @@ class Settings(BaseSettings):
     POSTGRES_DB: str | None = None
     # RDS는 기본적으로 SSL을 강제하므로 require 이상을 쓴다.
     POSTGRES_SSLMODE: Literal["disable", "prefer", "require", "verify-ca", "verify-full"] = "prefer"
+
+    # Vector DB (Qdrant Cloud, 읽기 전용 키). URL/키가 없으면 vector store 없이 기동한다.
+    QDRANT_URL: str | None = None
+    QDRANT_API_KEY: SecretStr | None = None
+    QDRANT_TIMEOUT_SECONDS: int = Field(default=10, gt=0)
+    # KGMP 고시(GMP 고시 + 허가·심사 고시) 청크 컬렉션의 alias.
+    # 실제 컬렉션(capa_kgmp_<해시>)은 재적재마다 이름이 바뀌고,
+    # 적재 쪽이 alias를 새 컬렉션으로 옮긴다.
+    QDRANT_COLLECTION_KGMP: str = "capa_kgmp"
+
+    # 쿼리 임베딩 (onnxruntime CPU). 컬렉션 적재에 쓴 모델과 반드시 같아야 한다.
+    EMBEDDING_MODEL: str = "intfloat/multilingual-e5-small"
+    # HF 레포 안의 FP32 ONNX 파일 경로
+    EMBEDDING_ONNX_FILE: str = "onnx/model.onnx"
+    # tokenizer.json과 ONNX 파일을 미리 받아둔 디렉터리(배포 이미지용). 없으면 HF 캐시로 다운로드.
+    EMBEDDING_MODEL_DIR: str | None = None
+    # onnxruntime intra-op 스레드 수. None이면 ORT 기본값(물리 코어 수).
+    EMBEDDING_THREADS: int | None = Field(default=None, gt=0)
+
+    @property
+    def qdrant_configured(self) -> bool:
+        return bool(self.QDRANT_URL and self.QDRANT_API_KEY)
 
     @property
     def available_models(self) -> set[AllModelEnum]:

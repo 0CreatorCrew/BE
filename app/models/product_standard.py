@@ -1,4 +1,4 @@
-"""제품표준서와 표준서별 원료·공정·장비 기준."""
+"""제품표준서와 표준서별 원료·공정·장비·IPC 기준."""
 
 from datetime import date
 from decimal import Decimal
@@ -71,14 +71,17 @@ class PsProcessStep(Base):
         ),
     )
 
-    step_no: Mapped[int] = mapped_column(Integer, comment="재품표준서 공정별 ID")
+    step_no: Mapped[int] = mapped_column(Integer, comment="제품표준서 공정별 ID")
     ps_id: Mapped[int] = mapped_column(Integer, comment="제품표준서 ID")
     theoretical_output: Mapped[Decimal] = mapped_column(Numeric, comment="공정별 이론 생산량")
     output_unit: Mapped[str] = mapped_column(String(20), comment="이론 생산량 단위")
     yield_lower_limit: Mapped[Decimal] = mapped_column(
-        Numeric(5, 2), comment="공정별 수율 하한 기준(%)"
+        Numeric(6, 3), comment="공정별 수율 하한 기준(%)"
     )
     process_id: Mapped[int] = mapped_column(Integer, comment="공정 ID")
+    yield_upper_limit: Mapped[Decimal | None] = mapped_column(
+        Numeric(6, 3), nullable=True, comment="공정별 수율 상한 기준(%)"
+    )
 
 
 class PsStepEquipment(Base):
@@ -97,6 +100,29 @@ class PsStepEquipment(Base):
         ),
     )
 
-    step_no: Mapped[int] = mapped_column(Integer, comment="재품표준서 공정별 ID")
+    step_no: Mapped[int] = mapped_column(Integer, comment="제품표준서 공정별 ID")
     ps_id: Mapped[int] = mapped_column(Integer, comment="제품표준서 ID")
     equipment_id: Mapped[int] = mapped_column(Integer, comment="장비 ID")
+
+
+class PsIpcSpec(Base):
+    """제품표준서별 공정 IPC 기준"""
+
+    __tablename__ = "ps_ipc_spec"
+    __table_args__ = (
+        PrimaryKeyConstraint("step_no", "ps_id", "ipc_item_id", name="ps_ipc_spec_pkey"),
+        ForeignKeyConstraint(
+            ["step_no", "ps_id"],
+            ["ps_process_step.step_no", "ps_process_step.ps_id"],
+            name="ps_ipc_spec_step_no_fkey",
+        ),
+        ForeignKeyConstraint(
+            ["ipc_item_id"], ["ipc_item.ipc_item_id"], name="ps_ipc_spec_ipc_item_id_fkey"
+        ),
+    )
+
+    step_no: Mapped[int] = mapped_column(Integer, comment="공정 순서")
+    ps_id: Mapped[int] = mapped_column(Integer, comment="제품표준서 ID")
+    ipc_item_id: Mapped[int] = mapped_column(Integer, comment="IPC 항목 ID")
+    lower_limit: Mapped[Decimal | None] = mapped_column(Numeric, nullable=True, comment="하한")
+    upper_limit: Mapped[Decimal | None] = mapped_column(Numeric, nullable=True, comment="상한")

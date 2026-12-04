@@ -1,7 +1,9 @@
-"""발생보고서, 완료보고서, RCA, CAPA."""
+"""발생보고서, 완료보고서, RCA, CAPA(배치 연결 포함)."""
 
+import uuid
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Any
 
 from sqlalchemy import (
     Boolean,
@@ -13,14 +15,50 @@ from sqlalchemy import (
     Integer,
     Numeric,
     PrimaryKeyConstraint,
+    SmallInteger,
     String,
     Text,
     UniqueConstraint,
+    Uuid,
+    func,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
+
+INCIDENT_STATUSES = (
+    "발생보고서 작성 중",
+    "발생보고서 확인 중",
+    "RCA 진행 중",
+    "RCA 보고서 작성 중",
+    "RCA 보고서 검토 중",
+    "CAPA 진행 중",
+    "CAPA 보고서 작성 중",
+    "완료보고서 작성 중",
+    "완료",
+)
+"""incident_report.status 값. 순서대로 진행한다 (schema.sql CHECK와 같은 값)."""
+
+INCIDENT_TYPES = ("수율 이상", "수율 일탈")
+"""incident_report.incident_type 저장값. 화면 이름(수율 이상 → 이상 추세)은 API에서 바꾼다."""
+
+CATEGORIES_6M = ("자재", "설비", "방법", "측정", "인력", "환경")
+"""6M 범주 값 (rca_hypothesis, rca_data_source CHECK와 같은 값)."""
+
+HYPOTHESIS_REVIEW_STATUSES = ("채택", "보류", "기각", "미확인")
+"""rca_hypothesis.review_status 값."""
+
+FIVE_WHY_CONFIRMATIONS = ("확인", "추정")
+"""rca_five_why.confirmation 값. 확인은 기록·통계·문서 근거가 있을 때만."""
+
+RCA_AGENT_RUN_STATUSES = ("running", "done", "failed", "cancelled")
+"""rca_agent_run.status 값."""
+
+
+def _in(column: str, values: tuple[str, ...]) -> str:
+    return f"{column} IN (" + ", ".join(f"'{v}'" for v in values) + ")"
 
 
 class IncidentReport(Base):
@@ -45,7 +83,22 @@ class IncidentReport(Base):
         ForeignKeyConstraint(
             ["equipment_id"], ["equipment.equipment_id"], name="incident_report_equipment_id_fkey"
         ),
+        ForeignKeyConstraint(
+            ["approver_id"], ["people.person_id"], name="incident_report_approver_id_fkey"
+        ),
         UniqueConstraint("incident_no", name="incident_report_incident_no_key"),
+        CheckConstraint(
+            _in("incident_type", INCIDENT_TYPES),
+            name="incident_type",  # 규칙 적용 후 incident_report_incident_type_check
+        ),
+        CheckConstraint(
+            "yield_calc_basis IN ('MASS', 'COUNT')",
+            name="yield_calc_basis",  # 규칙 적용 후 incident_report_yield_calc_basis_check
+        ),
+        CheckConstraint(
+            "status IN (" + ", ".join(f"'{v}'" for v in INCIDENT_STATUSES) + ")",
+            name="status",  # 규칙 적용 후 incident_report_status_check
+        ),
     )
 
     incident_id: Mapped[int] = mapped_column(Integer, comment="발생보고서 ID")
@@ -56,11 +109,13 @@ class IncidentReport(Base):
         DateTime, nullable=True, comment="발생 종료 일시"
     )
     discovered_at: Mapped[datetime] = mapped_column(DateTime, comment="최초 발견 일시")
-    reported_at: Mapped[datetime] = mapped_column(DateTime, comment="보고 일시")
-    department: Mapped[str] = mapped_column(String(50), comment="관할 부서")
+    reported_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True, comment="보고 일시"
+    )
+    department: Mapped[str | None] = mapped_column(String(50), nullable=True, comment="관할 부서")
     compare_batch_count: Mapped[int] = mapped_column(Integer, comment="비교 배치 수")
-    compare_avg_yield: Mapped[Decimal] = mapped_column(
-        Numeric(5, 2), comment="비교 배치 평균 수율(%)"
+    compare_avg_yield: Mapped[Decimal | None] = mapped_column(
+        Numeric(5, 2), nullable=True, comment="비교 배치 평균 수율(%)"
     )
     input_mass_kg: Mapped[Decimal | None] = mapped_column(
         Numeric(10, 2), nullable=True, comment="투입 질량(kg)"
@@ -69,30 +124,56 @@ class IncidentReport(Base):
         Numeric(10, 2), nullable=True, comment="회수 질량(kg)"
     )
     process_boundary: Mapped[str] = mapped_column(Text, comment="공정 경계")
-    yield_lower_limit: Mapped[Decimal] = mapped_column(Numeric(5, 2), comment="허용범위 하한(%)")
-    yield_upper_limit: Mapped[Decimal] = mapped_column(Numeric(5, 2), comment="허용범위 상한(%)")
+    yield_lower_limit: Mapped[Decimal] = mapped_column(Numeric(6, 3), comment="허용범위 하한(%)")
+    yield_upper_limit: Mapped[Decimal | None] = mapped_column(
+        Numeric(6, 3), nullable=True, comment="허용범위 상한(%)"
+    )
     field_check_result: Mapped[str | None] = mapped_column(
         Text, nullable=True, comment="현장 점검 결과"
     )
     occurrence_detail: Mapped[str] = mapped_column(Text, comment="발생 내용 상세")
     initial_assessment: Mapped[str | None] = mapped_column(
-        Text, nullable=True, comment="초기 원인 추정 및 공정 영향"
+        Text, nullable=True, comment="초기 원인 추정, 공정 및 제품 품질 영향"
     )
-    initial_action: Mapped[str] = mapped_column(Text, comment="초기 조치 내용")
-    initial_action_from: Mapped[datetime] = mapped_column(DateTime, comment="초기 조치 시작 일시")
+    initial_action: Mapped[str | None] = mapped_column(
+        Text, nullable=True, comment="초기 조치 내용"
+    )
+    initial_action_from: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True, comment="초기 조치 시작 일시"
+    )
     initial_action_to: Mapped[datetime | None] = mapped_column(
         DateTime, nullable=True, comment="초기 조치 종료 일시"
     )
     initial_action_done: Mapped[bool] = mapped_column(
         Boolean, server_default=text("false"), comment="초기 조치 완료 여부"
     )
-    disposition: Mapped[str] = mapped_column(String(20), comment="제품 처분 상태")
+    disposition: Mapped[str | None] = mapped_column(
+        String(20), nullable=True, comment="제품 처분 상태"
+    )
     disposition_note: Mapped[str | None] = mapped_column(Text, nullable=True, comment="처분 비고")
-    reporter_id: Mapped[int] = mapped_column(Integer, comment="보고자 ID")
-    initial_action_person_id: Mapped[int] = mapped_column(Integer, comment="초기 조치 담당자 ID")
+    reporter_id: Mapped[int | None] = mapped_column(Integer, nullable=True, comment="보고자 ID")
+    initial_action_person_id: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, comment="초기 조치 담당자 ID"
+    )
     step_no: Mapped[int] = mapped_column(Integer, comment="공정 순서")
     order_id: Mapped[int] = mapped_column(Integer, comment="제조 ID")
     equipment_id: Mapped[int | None] = mapped_column(Integer, nullable=True, comment="장비 ID")
+    yield_calc_basis: Mapped[str] = mapped_column(
+        String(10), server_default=text("'MASS'"), comment="수율 계산 방식"
+    )
+    status: Mapped[str] = mapped_column(
+        String(20), server_default=text("'발생보고서 작성 중'"), comment="진행 상태"
+    )
+    approved_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True, comment="승인 일시"
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        server_default=text("CURRENT_TIMESTAMP"),
+        onupdate=func.now(),
+        comment="최근 갱신 일시",
+    )
+    approver_id: Mapped[int | None] = mapped_column(Integer, nullable=True, comment="승인자 ID")
 
 
 class IncidentLoss(Base):
@@ -166,13 +247,15 @@ class RcaReport(Base):
 
     rca_id: Mapped[int] = mapped_column(Integer, comment="RCA ID")
     rca_no: Mapped[str] = mapped_column(String(50), comment="RCA 번호")
-    department: Mapped[str] = mapped_column(String(50), comment="담당부서")
+    department: Mapped[str | None] = mapped_column(String(50), nullable=True, comment="담당부서")
     started_at: Mapped[datetime] = mapped_column(DateTime, comment="조사 시작 일시")
     ended_at: Mapped[datetime | None] = mapped_column(
         DateTime, nullable=True, comment="조사 종료 일시"
     )
-    investigation_scope: Mapped[str] = mapped_column(Text, comment="조사 기간 및 비교 범위")
-    observed_problem: Mapped[str] = mapped_column(Text, comment="관찰된 문제")
+    investigation_scope: Mapped[str | None] = mapped_column(
+        Text, nullable=True, comment="조사 기간 및 비교 범위"
+    )
+    observed_problem: Mapped[str | None] = mapped_column(Text, nullable=True, comment="관찰된 문제")
     fishbone_image_url: Mapped[str | None] = mapped_column(
         Text, nullable=True, comment="6M 특성요인도 이미지"
     )
@@ -188,6 +271,12 @@ class RcaReport(Base):
     )
     incident_id: Mapped[int] = mapped_column(Integer, comment="발생보고서 ID")
     investigator_id: Mapped[int] = mapped_column(Integer, comment="조사 담당자 ID")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        server_default=text("CURRENT_TIMESTAMP"),
+        onupdate=func.now(),
+        comment="최근 갱신 일시",
+    )
 
 
 class RcaDataSource(Base):
@@ -202,6 +291,8 @@ class RcaDataSource(Base):
             "source_system IN ('MES', 'LIMS', 'QMS', '설비 이력', '기타')",
             name="source_system",  # 규칙 적용 후 rca_data_source_source_system_check
         ),
+        CheckConstraint(_in("category_6m", CATEGORIES_6M), name="category_6m"),
+        CheckConstraint("factor_order BETWEEN 1 AND 6", name="factor_order"),
     )
 
     data_source_id: Mapped[int] = mapped_column(Integer, comment="조사 데이터 ID")
@@ -209,6 +300,18 @@ class RcaDataSource(Base):
     source_system: Mapped[str] = mapped_column(String(20), comment="조사 시스템")
     data_item: Mapped[str] = mapped_column(String(50), comment="조사 항목")
     data_detail: Mapped[str | None] = mapped_column(Text, nullable=True, comment="상세 내용")
+    category_6m: Mapped[str | None] = mapped_column(String(10), nullable=True, comment="6M 범주")
+    current_value: Mapped[str | None] = mapped_column(String(50), nullable=True, comment="이번 값")
+    usual_value: Mapped[str | None] = mapped_column(String(50), nullable=True, comment="평소 값")
+    factor_order: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, comment="영향을 준 인자 순서"
+    )
+    related_causes: Mapped[str | None] = mapped_column(
+        String(50), nullable=True, comment="관련 원인 표시값"
+    )
+    variable_name: Mapped[str | None] = mapped_column(
+        String(100), nullable=True, comment="분석 변수 이름"
+    )
 
 
 class RcaHypothesis(Base):
@@ -219,6 +322,10 @@ class RcaHypothesis(Base):
         PrimaryKeyConstraint("hypothesis_id", "rca_id", name="rca_hypothesis_pkey"),
         ForeignKeyConstraint(["rca_id"], ["rca_report.rca_id"], name="rca_hypothesis_rca_id_fkey"),
         UniqueConstraint("rca_id", "hypothesis_code", name="rca_hypothesis_rca_id_key"),
+        CheckConstraint(_in("review_status", HYPOTHESIS_REVIEW_STATUSES), name="review_status"),
+        CheckConstraint(_in("category_6m", CATEGORIES_6M), name="category_6m"),
+        CheckConstraint("priority >= 1", name="priority"),
+        CheckConstraint("score BETWEEN 0 AND 1", name="score"),
     )
 
     hypothesis_id: Mapped[int] = mapped_column(
@@ -228,6 +335,12 @@ class RcaHypothesis(Base):
     hypothesis_code: Mapped[str] = mapped_column(String(50), comment="가설 코드")
     hypothesis_text: Mapped[str] = mapped_column(Text, comment="가설 내용")
     review_status: Mapped[str] = mapped_column(String(20), comment="리뷰 상태")
+    category_6m: Mapped[str | None] = mapped_column(String(10), nullable=True, comment="6M 범주")
+    title: Mapped[str | None] = mapped_column(String(100), nullable=True, comment="짧은 이름")
+    key_value: Mapped[str | None] = mapped_column(String(50), nullable=True, comment="대표 값")
+    priority: Mapped[int | None] = mapped_column(SmallInteger, nullable=True, comment="우선순위")
+    score: Mapped[Decimal | None] = mapped_column(Numeric(4, 3), nullable=True, comment="근거 점수")
+    rationale: Mapped[str | None] = mapped_column(Text, nullable=True, comment="판정 이유")
 
 
 class RcaRootCause(Base):
@@ -251,6 +364,82 @@ class RcaRootCause(Base):
     adoption_evidence: Mapped[str] = mapped_column(Text, comment="채택 이유 및 검증 근거")
     hypothesis_id: Mapped[int | None] = mapped_column(
         Integer, nullable=True, comment="검토 가설 ID"
+    )
+
+
+class RcaFiveWhy(Base):
+    """RCA 가설별 5 Why"""
+
+    __tablename__ = "rca_five_why"
+    __table_args__ = (
+        PrimaryKeyConstraint("hypothesis_id", "rca_id", "why_seq", name="rca_five_why_pkey"),
+        ForeignKeyConstraint(
+            ["hypothesis_id", "rca_id"],
+            ["rca_hypothesis.hypothesis_id", "rca_hypothesis.rca_id"],
+            name="rca_five_why_hypothesis_id_fkey",
+        ),
+        CheckConstraint("why_seq BETWEEN 1 AND 5", name="why_seq"),
+        CheckConstraint(_in("confirmation", FIVE_WHY_CONFIRMATIONS), name="confirmation"),
+    )
+
+    hypothesis_id: Mapped[int] = mapped_column(Integer, comment="가설 ID")
+    rca_id: Mapped[int] = mapped_column(Integer, comment="RCA ID")
+    why_seq: Mapped[int] = mapped_column(Integer, comment="Why 순서")
+    question: Mapped[str] = mapped_column(Text, comment="질문")
+    answer: Mapped[str] = mapped_column(Text, comment="답")
+    confirmation: Mapped[str] = mapped_column(String(4), comment="확인 여부")
+    evidence: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, server_default=text("'[]'::jsonb"), comment="근거 목록"
+    )
+
+
+class RcaReportFieldEdit(Base):
+    """RCA 보고서 칸별 수정 기록"""
+
+    __tablename__ = "rca_report_field_edit"
+    __table_args__ = (
+        PrimaryKeyConstraint("rca_id", "field_key", name="rca_report_field_edit_pkey"),
+        ForeignKeyConstraint(
+            ["rca_id"], ["rca_report.rca_id"], name="rca_report_field_edit_rca_id_fkey"
+        ),
+        ForeignKeyConstraint(
+            ["editor_id"], ["people.person_id"], name="rca_report_field_edit_editor_id_fkey"
+        ),
+    )
+
+    rca_id: Mapped[int] = mapped_column(Integer, comment="RCA ID")
+    field_key: Mapped[str] = mapped_column(String(100), comment="칸 키")
+    editor_id: Mapped[int] = mapped_column(Integer, comment="마지막으로 고친 사람 ID")
+    edited_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=text("CURRENT_TIMESTAMP"), comment="마지막으로 고친 일시"
+    )
+
+
+class RcaAgentRun(Base):
+    """RCA Agent 실행 기록"""
+
+    __tablename__ = "rca_agent_run"
+    __table_args__ = (
+        PrimaryKeyConstraint("run_id", name="rca_agent_run_pkey"),
+        ForeignKeyConstraint(
+            ["incident_id"], ["incident_report.incident_id"], name="rca_agent_run_incident_id_fkey"
+        ),
+        UniqueConstraint("incident_id", "run_no", name="rca_agent_run_incident_id_key"),
+        CheckConstraint(_in("status", RCA_AGENT_RUN_STATUSES), name="status"),
+    )
+
+    run_id: Mapped[uuid.UUID] = mapped_column(Uuid, comment="실행 ID")
+    incident_id: Mapped[int] = mapped_column(Integer, comment="발생보고서 ID")
+    run_no: Mapped[int] = mapped_column(Integer, comment="실행 회차")
+    status: Mapped[str] = mapped_column(String(10), comment="실행 상태")
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=text("CURRENT_TIMESTAMP"), comment="시작 일시"
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True, comment="종료 일시"
+    )
+    steps: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, server_default=text("'[]'::jsonb"), comment="한 일 목록"
     )
 
 
@@ -278,6 +467,12 @@ class CapaPlan(Base):
     owner_id: Mapped[int] = mapped_column(Integer, comment="CAPA 책임자 ID")
     approver_id: Mapped[int | None] = mapped_column(
         Integer, nullable=True, comment="계획 승인자 ID"
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        server_default=text("CURRENT_TIMESTAMP"),
+        onupdate=func.now(),
+        comment="최근 갱신 일시",
     )
 
 
@@ -331,3 +526,35 @@ class CapaAction(Base):
     )
     judgment_basis: Mapped[str | None] = mapped_column(Text, nullable=True, comment="판정 근거")
     assignee_id: Mapped[int] = mapped_column(Integer, comment="담당자 ID")
+
+
+class CapaEvalBatch(Base):
+    """CAPA 배치 연결"""
+
+    __tablename__ = "capa_eval_batch"
+    __table_args__ = (
+        PrimaryKeyConstraint(
+            "action_type",
+            "cause_no",
+            "rca_id",
+            "step_no",
+            "order_id",
+            name="capa_eval_batch_pkey",
+        ),
+        ForeignKeyConstraint(
+            ["action_type", "cause_no", "rca_id"],
+            ["capa_action.action_type", "capa_action.cause_no", "capa_action.rca_id"],
+            name="capa_eval_batch_action_type_fkey",
+        ),
+        ForeignKeyConstraint(
+            ["step_no", "order_id"],
+            ["br_step.step_no", "br_step.order_id"],
+            name="capa_eval_batch_step_no_fkey",
+        ),
+    )
+
+    action_type: Mapped[str] = mapped_column(String(10), comment="조치 유형")
+    cause_no: Mapped[int] = mapped_column(Integer, comment="원인 번호")
+    rca_id: Mapped[int] = mapped_column(Integer, comment="RCA ID")
+    step_no: Mapped[int] = mapped_column(Integer, comment="공정 순서")
+    order_id: Mapped[int] = mapped_column(Integer, comment="제조 ID")

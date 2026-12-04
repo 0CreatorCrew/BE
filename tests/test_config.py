@@ -23,3 +23,9 @@ def test_database_url_escapes_password_and_sets_sslmode() -> None:
 
 def test_database_url_is_none_when_any_setting_missing() -> None:
     assert _settings(POSTGRES_PASSWORD=None).database_url is None
+
+
+def test_qdrant_configured_requires_url_and_api_key() -> None:
+    assert _settings(QDRANT_URL="https://q.example.com", QDRANT_API_KEY="k").qdrant_configured
+    assert not _settings(QDRANT_URL="https://q.example.com").qdrant_configured
+    assert not _settings(QDRANT_API_KEY="k").qdrant_configured

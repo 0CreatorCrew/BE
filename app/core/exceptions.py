@@ -39,6 +39,46 @@ class ProductNotFoundError(NotFoundError):
         self.product_id = product_id
 
 
+class IncidentNotFoundError(NotFoundError):
+    def __init__(self, incident_id: int) -> None:
+        super().__init__(f"Incident {incident_id} not found")
+        self.incident_id = incident_id
+
+
+class RcaNotFoundError(NotFoundError):
+    def __init__(self, incident_id: int, what: str = "RCA result") -> None:
+        super().__init__(f"{what} for incident {incident_id} not found")
+        self.incident_id = incident_id
+
+
+class RcaConflictError(AppError):
+    """지금 상태에서 RCA를 시작할 수 없음 (발생보고서 상태, 실행 중, CAPA로 잠김)."""
+
+
+class RcaInputError(AppError):
+    """RCA 시작 입력이 부족함 (조사자를 정할 수 없음 등)."""
+
+
 class DatabaseNotConfiguredError(AppError):
     def __init__(self) -> None:
         super().__init__("Database is not configured (POSTGRES_* settings are missing)")
+
+
+class VectorStoreNotConfiguredError(AppError):
+    def __init__(self) -> None:
+        super().__init__("Vector store is not configured (QDRANT_* settings are missing)")
+
+
+class VectorStoreUnavailableError(AppError):
+    """Qdrant 접속 실패·타임아웃. 내부 메시지(호스트 등)는 노출하지 않는다."""
+
+    def __init__(self) -> None:
+        super().__init__("Vector store unavailable")
+
+
+class StatsInputError(AppError):
+    """통계 분석 입력이 조건에 맞지 않음 (없는 변수, 분석 불가능한 표본 등)."""
+
+
+class ContextLookupError(AppError):
+    """에이전트 조회 툴 입력이 분석 컨텍스트와 맞지 않음 (표에 없는 배치, 빈 조건 등)."""
