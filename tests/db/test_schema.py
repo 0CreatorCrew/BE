@@ -76,3 +76,30 @@ def test_table_matches_orm(inspector, table_name: str) -> None:
     db_checks = {c["name"] for c in inspector.get_check_constraints(table_name)}
     orm_checks = {c.name for c in table.constraints if c.__class__.__name__ == "CheckConstraint"}
     assert db_checks == orm_checks
+
+
+def test_user_session_migration_preserves_existing_rows(postgres_url: URL) -> None:
+    import psycopg
+
+    from tests.db.conftest import SCHEMA_SQL
+
+    migration = SCHEMA_SQL.parent / "alter" / "2026-12-04_user_session.sql"
+    # 임시 테이블이 public의 동명 테이블보다 먼저 해석된다. 실제 적용 SQL을 그대로 실행한다.
+    with psycopg.connect(
+        **postgres_url.translate_connect_args(username="user", database="dbname"), autocommit=True
+    ) as conn:
+        conn.execute("CREATE TEMP TABLE people (person_id integer PRIMARY KEY)")
+        conn.execute("CREATE TEMP TABLE chat_thread (user_id varchar(100))")
+        conn.execute("INSERT INTO people VALUES (1), (2)")
+        conn.execute("INSERT INTO chat_thread VALUES ('1')")
+        conn.execute(migration.read_text())
+        assert (
+            conn.execute("SELECT login_id, pwd_hash FROM people").fetchall() == [(None, None)] * 2
+        )
+        assert conn.execute("SELECT user_id, owner_person_id FROM chat_thread").fetchone() == (
+            "1",
+            None,
+        )
+        conn.execute("UPDATE people SET login_id = 'test' WHERE person_id = 1")
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            conn.execute("UPDATE people SET login_id = 'test' WHERE person_id = 2")

@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, PrimaryKeyConstraint, String, Uuid, func, text
+from sqlalchemy import DateTime, ForeignKey, PrimaryKeyConstraint, String, Uuid, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -26,4 +26,7 @@ class ChatThread(Base):
         server_default=text("CURRENT_TIMESTAMP"),
         onupdate=func.now(),
         comment="최근 대화 일시",
+    )
+    owner_person_id: Mapped[int | None] = mapped_column(
+        ForeignKey("people.person_id", ondelete="SET NULL")
     )

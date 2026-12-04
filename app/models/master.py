@@ -87,11 +87,16 @@ class People(Base):
     """사람"""
 
     __tablename__ = "people"
-    __table_args__ = (PrimaryKeyConstraint("person_id", name="people_pkey"),)
+    __table_args__ = (
+        PrimaryKeyConstraint("person_id", name="people_pkey"),
+        UniqueConstraint("login_id"),
+    )
 
     person_id: Mapped[int] = mapped_column(Integer, autoincrement=False, comment="사람 ID")
     role: Mapped[str | None] = mapped_column(String(20), nullable=True, comment="역할")
     person_name: Mapped[str | None] = mapped_column(String(20), nullable=True, comment="사람 이름")
+    login_id: Mapped[str | None] = mapped_column(String(100))
+    pwd_hash: Mapped[str | None] = mapped_column(Text)
 
 
 class Campaign(Base):
