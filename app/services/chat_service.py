@@ -1,9 +1,13 @@
 """물어보기(Chat) — 질문 하나를 Chat Agent로 답하고 진행·답변을 이벤트로 내보낸다.
 
 ```
-prepare(request)  [요청 세션] 에이전트·모델 검증 → 대화 차지(진행 중이면 409)
+create_thread     [요청 세션] chat_thread 행 (소유자 = 요청 사용자)
+get_thread        [요청 세션] 소유 확인 → checkpointer의 최근 대화·세션 (다시 열기)
+prepare(thread_id, request)
+                  [요청 세션] 에이전트·모델 검증 → 소유 확인(404) → 대화 차지(진행 중이면 409)
                               → 세션 읽기(checkpointer) → 질문의 배치 후보 + 관심 배치
-                              → build_batch_contexts (제품·공정별) → 턴 태스크 시작
+                              → build_batch_contexts (제품·공정별) → 최근 질문 일시·제목
+                              → 턴 태스크 시작
 턴 태스크         [요청 세션 없음] AgentService.stream_state("chat", thread_id, durability=exit)
                               → 큐에 status · delta · done | error → (done 뒤) 압축·저장
 stream(prepared)  큐를 읽어 내보낸다 (done 또는 error에서 끝)
@@ -23,10 +27,12 @@ stream(prepared)  큐를 읽어 내보낸다 (done 또는 error에서 끝)
 import asyncio
 import logging
 import re
-import uuid
 from collections.abc import AsyncIterator, Coroutine, Iterable
 from dataclasses import dataclass, field
 from typing import Any
+from uuid import UUID
+
+from langchain_core.messages import AnyMessage, HumanMessage
 
 from app.agents.chat.nodes import (
     MAX_TOOL_CALLS_KEY,
@@ -36,18 +42,27 @@ from app.agents.chat.nodes import (
 )
 from app.agents.progress import ANSWER_DELTA_TYPE, CUSTOM_TYPE
 from app.core.config import Settings
-from app.core.exceptions import ChatThreadBusyError
+from app.core.exceptions import ChatThreadBusyError, ChatThreadNotFoundError
+from app.models import ChatThread
+from app.repositories.chat_thread_repository import ChatThreadRepository
 from app.schemas.agent import EndUser
 from app.schemas.chat import (
+    DEFAULT_THREAD_TITLE,
     MAX_CONTEXT_BATCHES,
+    TITLE_CHARS,
     ChatDelta,
     ChatDone,
     ChatError,
+    ChatHistoryMessage,
     ChatMessageRequest,
     ChatResult,
     ChatSessionMemory,
+    ChatSessionView,
     ChatStatus,
     ChatStreamEvent,
+    ChatThreadCreate,
+    ChatThreadDetail,
+    ChatThreadResponse,
 )
 from app.services.agent_service import AgentService, PreparedRun
 from app.services.investigation_context_service import InvestigationContextService
@@ -163,33 +178,71 @@ class ChatService:
     def __init__(
         self,
         context_service: InvestigationContextService,
+        threads: ChatThreadRepository,
         agent_service: AgentService,
         settings: Settings,
         turns: ChatTurnRegistry = chat_turns,
     ) -> None:
         self._context_service = context_service
+        self._threads = threads
         self._agent_service = agent_service
         self._settings = settings
         self._turns = turns
 
     @staticmethod
-    def resolve_end_user(authenticated_user_id: str | None, request: ChatMessageRequest) -> EndUser:
-        return AgentService.end_user_from(authenticated_user_id, request.user_id)
+    def resolve_end_user(authenticated_user_id: str | None, client_user_id: str | None) -> EndUser:
+        """인증된 ID > 요청의 user_id(검증 안 됨) > anonymous. 대화 소유자도 이것으로 정한다."""
+        return AgentService.end_user_from(authenticated_user_id, client_user_id)
 
-    async def prepare(self, request: ChatMessageRequest, end_user: EndUser) -> PreparedChat:
-        """스트림 전에 끝낼 일: 검증(404/400/503) → 대화 차지(409) → 세션 읽기 → 배치 데이터 적재
-        → 턴 태스크 시작. 이벤트는 태스크가 큐에 쌓고 `stream`이 읽는다."""
+    async def create_thread(
+        self, request: ChatThreadCreate, end_user: EndUser
+    ) -> ChatThreadResponse:
+        thread = await self._threads.create(
+            user_id=end_user.id, title=request.title or DEFAULT_THREAD_TITLE
+        )
+        return ChatThreadResponse.model_validate(thread)
+
+    async def get_thread(self, thread_id: UUID, end_user: EndUser) -> ChatThreadDetail:
+        """대화 다시 열기 (새로고침·재접속): 요약되지 않은 최근 대화 + 세션."""
+        thread = await self._owned_thread(thread_id, end_user)
+        state = await self._agent_service.get_state(AGENT_ID, str(thread_id))
+        session = ChatSessionMemory.model_validate(state.get("session") or {})
+        return ChatThreadDetail(
+            **ChatThreadResponse.model_validate(thread).model_dump(),
+            messages=[_history(m) for m in state.get("messages") or []],
+            session=ChatSessionView(
+                focus=session.focus,
+                interest_batches=session.interest,
+                summarized=bool(state.get("summary")),
+            ),
+            answering=self._turns.is_running(str(thread_id)),
+        )
+
+    async def _owned_thread(self, thread_id: UUID, end_user: EndUser) -> ChatThread:
+        thread = await self._threads.get(thread_id)
+        if thread is None or thread.user_id != end_user.id:
+            raise ChatThreadNotFoundError(thread_id)
+        return thread
+
+    async def prepare(
+        self, thread_id: UUID, request: ChatMessageRequest, end_user: EndUser
+    ) -> PreparedChat:
+        """스트림 전에 끝낼 일: 검증(404/400/503) → 소유 확인(404) → 대화 차지(409) → 세션 읽기
+        → 배치 데이터 적재 → 최근 질문 일시·제목 → 턴 태스크 시작.
+        이벤트는 태스크가 큐에 쌓고 `stream`이 읽는다."""
         self._agent_service.check_runnable(AGENT_ID, request.model)
-        thread_id = request.thread_id or str(uuid.uuid4())
-        turn = await self._turns.claim(thread_id)
+        thread = await self._owned_thread(thread_id, end_user)
+        turn = await self._turns.claim(str(thread_id))
         try:
-            state = await self._agent_service.get_state(AGENT_ID, thread_id)
+            state = await self._agent_service.get_state(AGENT_ID, turn.thread_id)
             session = ChatSessionMemory.model_validate(state.get("session") or {})
             data = await self._context_service.build_batch_contexts(
                 extract_batch_candidates(request.message, session.interest_batch_nos()),
                 process_name=session.focus.process_name if session.focus else None,
                 max_batches=self._settings.CHAT_MAX_REFERENCE_BATCHES,
             )
+            first = session.turn == 0 and thread.title == DEFAULT_THREAD_TITLE
+            await self._threads.touch(thread_id, title=_title(request.message) if first else None)
             run = self._agent_service.prepare_state(
                 AGENT_ID,
                 turn_input(request.message, data),
@@ -200,14 +253,14 @@ class ChatService:
                     MEMORY_MAX_TOKENS_KEY: self._settings.CHAT_MEMORY_MAX_TOKENS,
                     MEMORY_KEEP_TURNS_KEY: self._settings.CHAT_MEMORY_KEEP_TURNS,
                 },
-                thread_id=thread_id,
+                thread_id=turn.thread_id,
                 durability="exit",
             )
             self._turns.start(turn, self._run_turn(run, turn))
         except BaseException:
             self._turns.release(turn)
             raise
-        return PreparedChat(run=run, thread_id=thread_id, turn=turn)
+        return PreparedChat(run=run, thread_id=turn.thread_id, turn=turn)
 
     async def stream(self, prepared: PreparedChat) -> AsyncIterator[ChatStreamEvent]:
         """status·delta를 순서대로, 마지막은 done 또는 error 한 건.
@@ -251,6 +304,16 @@ class ChatService:
         finally:
             if not turn.answered:
                 put(None)
+
+
+def _title(message: str) -> str:
+    text = " ".join(message.split())
+    return text if len(text) <= TITLE_CHARS else text[: TITLE_CHARS - 1] + "…"
+
+
+def _history(message: AnyMessage) -> ChatHistoryMessage:
+    role = "user" if isinstance(message, HumanMessage) else "assistant"
+    return ChatHistoryMessage(role=role, content=str(message.content))
 
 
 def _done(result: ChatResult, run_id: str, thread_id: str) -> ChatStreamEvent:

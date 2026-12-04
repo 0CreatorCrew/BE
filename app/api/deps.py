@@ -9,6 +9,7 @@ from app.core.config import Settings, get_settings
 from app.core.tracing import tracing
 from app.db import Database, database
 from app.repositories.batch_analysis_repository import BatchAnalysisRepository
+from app.repositories.chat_thread_repository import ChatThreadRepository
 from app.repositories.health_repository import HealthRepository
 from app.repositories.product_repository import ProductRepository
 from app.repositories.rca_repository import RcaRepository
@@ -148,7 +149,12 @@ async def get_chat_service(
     session: FunctionDbSessionDep, agent_service: AgentServiceDep, settings: SettingsDep
 ) -> ChatService:
     """컨텍스트 적재(prepare)까지만 세션을 쓴다. 스트림은 DB 없이 돈다."""
-    return ChatService(_investigation_context_service(session), agent_service, settings)
+    return ChatService(
+        _investigation_context_service(session),
+        ChatThreadRepository(session),
+        agent_service,
+        settings,
+    )
 
 
 ChatServiceDep = Annotated[ChatService, Depends(get_chat_service)]

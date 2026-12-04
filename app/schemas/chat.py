@@ -6,16 +6,23 @@
 - `interest`: 대화 중 다룬 배치 목록 (여러 제품 가능). "지금까지 본 배치 모두"가 이것을 쓴다.
 - `recent_sources`: 최근 인용한 문헌.
 이 남고, 대화 메시지는 길어지면 요약(summary)으로 압축된다. 질문에 대상을 명시하면 그쪽이 우선한다.
+
+대화 목록(`chat_thread`: 소유자·제목)은 DB에, 대화 내용은 checkpointer에 있다 (같은 `thread_id`).
 """
 
+import uuid
+from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.llm_models import OpenAIModelName
 
 MAX_CONTEXT_BATCHES = 10
 MAX_RECENT_SOURCES = 5
+DEFAULT_THREAD_TITLE = "새 대화"
+TITLE_CHARS = 50
+"""제목을 주지 않은 대화는 첫 질문 앞부분(이 글자 수)으로 제목을 정한다."""
 
 type ChatIntent = Literal["lookup", "compare", "analysis", "knowledge", "cause", "other"]
 """lookup: 운영 값 조회, compare: 배치 간 비교, analysis: 통계 분석(평소 값·상관·중요도),
@@ -131,6 +138,44 @@ class ChatResult(BaseModel):
     tools_used: list[str] = []
 
 
+# ── 대화(thread) ──────────────────────────────────────────────────────────────
+
+_USER_ID_DESCRIPTION = (
+    "서비스 사용자 내부 ID. 인증이 붙으면 무시하고 토큰의 사용자를 쓴다. 개인정보 금지"
+)
+
+
+class ChatThreadCreate(BaseModel):
+    title: str | None = Field(
+        default=None, min_length=1, max_length=200, description="없으면 첫 질문으로 정한다"
+    )
+    user_id: str | None = Field(default=None, max_length=100, description=_USER_ID_DESCRIPTION)
+
+
+class ChatThreadResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    thread_id: uuid.UUID
+    title: str
+    created_at: datetime
+    updated_at: datetime = Field(description="최근 질문 일시")
+
+
+class ChatHistoryMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str
+
+
+class ChatThreadDetail(ChatThreadResponse):
+    """대화 다시 열기: 요약되지 않은 최근 대화 + 세션(지금 대상·관심 배치)."""
+
+    messages: list[ChatHistoryMessage] = Field(
+        description="최근 대화. 그 이전은 요약으로 압축되어 있다 (`session.summarized`)"
+    )
+    session: ChatSessionView
+    answering: bool = Field(description="이 대화의 질문을 지금 처리하고 있는지")
+
+
 # ── 요청 · SSE 이벤트 ──────────────────────────────────────────────────────────
 
 
@@ -138,19 +183,10 @@ class ChatMessageRequest(BaseModel):
     message: str = Field(
         min_length=1, max_length=2000, examples=["850번과 851번의 타정 수율을 비교해 줘"]
     )
-    thread_id: str | None = Field(
-        default=None,
-        max_length=64,
-        description="대화 ID. 같은 값으로 보내면 서버가 이전 대화 맥락에 이어서 답한다",
-    )
     model: OpenAIModelName | None = Field(
         default=None, description="사용할 LLM. 없으면 서버의 DEFAULT_MODEL"
     )
-    user_id: str | None = Field(
-        default=None,
-        max_length=100,
-        description="서비스 사용자 내부 ID (트레이싱용). 인증이 붙으면 무시. 개인정보 금지",
-    )
+    user_id: str | None = Field(default=None, max_length=100, description=_USER_ID_DESCRIPTION)
 
 
 class ChatStatus(BaseModel):

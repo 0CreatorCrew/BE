@@ -6,6 +6,7 @@
 """
 
 import asyncio
+import uuid
 from typing import Any
 
 import pytest
@@ -18,8 +19,9 @@ from app.agents.chat.graph import build_chat_graph
 from app.agents.chat.prompts import SUMMARY_SYSTEM
 from app.core.config import Settings
 from app.core.exceptions import ChatThreadBusyError
+from app.models import ChatThread
 from app.schemas.agent import EndUser
-from app.schemas.chat import ChatMessageRequest, ChatStreamEvent
+from app.schemas.chat import DEFAULT_THREAD_TITLE, ChatMessageRequest, ChatStreamEvent
 from app.schemas.chat_agent import ChatPlan
 from app.schemas.investigation import BatchContextSet
 from app.services.agent_service import AgentService
@@ -38,6 +40,27 @@ class _NoBatches:
 
     async def build_batch_contexts(self, batch_nos, **_kwargs) -> BatchContextSet:
         return BatchContextSet()
+
+
+class _Threads:
+    """chat_thread 대신 (이 테스트는 DB 없이 턴 실행만 본다)."""
+
+    def __init__(self) -> None:
+        self.rows: dict[uuid.UUID, ChatThread] = {}
+
+    def add(self) -> uuid.UUID:
+        thread_id = uuid.uuid4()
+        self.rows[thread_id] = ChatThread(
+            thread_id=thread_id, user_id=USER.id, title=DEFAULT_THREAD_TITLE
+        )
+        return thread_id
+
+    async def get(self, thread_id: uuid.UUID) -> ChatThread | None:
+        return self.rows.get(thread_id)
+
+    async def touch(self, thread_id: uuid.UUID, *, title: str | None = None) -> None:
+        if title is not None:
+            self.rows[thread_id].title = title
 
 
 class _GatedModel(ScriptedChatModel):
@@ -82,25 +105,40 @@ class _Chat:
         settings = Settings(CHAT_MEMORY_MAX_TOKENS=500, CHAT_MEMORY_KEEP_TURNS=1)
         self.agents = AgentService(registry, settings)
         self.turns = ChatTurnRegistry()
-        self.service = ChatService(_NoBatches(), self.agents, settings, turns=self.turns)
-
-    async def ask(self, model: ScriptedChatModel, message: str, thread_id: str):
-        self.model = model
-        return await self.service.prepare(
-            ChatMessageRequest(message=message, thread_id=thread_id), USER
+        self.threads = _Threads()
+        self.service = ChatService(
+            _NoBatches(), self.threads, self.agents, settings, turns=self.turns
         )
+        self._ids: dict[str, uuid.UUID] = {}
+
+    def thread(self, key: str) -> str:
+        """테스트 안의 이름 → 대화 ID (처음이면 대화를 만든다)."""
+        if key not in self._ids:
+            self._ids[key] = self.threads.add()
+        return str(self._ids[key])
+
+    async def ask(self, model: ScriptedChatModel, message: str, key: str):
+        self.model = model
+        thread_id = uuid.UUID(self.thread(key))
+        return await self.service.prepare(thread_id, ChatMessageRequest(message=message), USER)
 
     async def events(self, prepared) -> list[ChatStreamEvent]:
         return [e async for e in self.service.stream(prepared)]
 
-    async def turn(self, model: ScriptedChatModel, message: str, thread_id: str):
+    async def turn(self, model: ScriptedChatModel, message: str, key: str):
         """질문 → 이벤트 끝까지 → 턴(압축·저장)이 끝날 때까지."""
-        events = await self.events(await self.ask(model, message, thread_id))
-        await self.turns.wait(thread_id)
+        events = await self.events(await self.ask(model, message, key))
+        await self.wait(key)
         return events
 
-    async def state(self, thread_id: str) -> dict[str, Any]:
-        return await self.agents.get_state("chat", thread_id)
+    async def wait(self, key: str) -> None:
+        await self.turns.wait(self.thread(key))
+
+    def running(self, key: str) -> bool:
+        return self.turns.is_running(self.thread(key))
+
+    async def state(self, key: str) -> dict[str, Any]:
+        return await self.agents.get_state("chat", self.thread(key))
 
 
 @pytest.fixture
@@ -123,15 +161,15 @@ async def test_done_comes_before_compaction_and_leaving_keeps_the_turn(chat: _Ch
     await stream.aclose()  # done을 받고 바로 연결을 닫는 클라이언트
 
     assert seen[-1] == "done" and "error" not in seen
-    assert chat.turns.is_running("t1")  # 압축(요약)이 아직 남아 있다
+    assert chat.running("t1")  # 압축(요약)이 아직 남아 있다
     gate.set()
-    await chat.turns.wait("t1")
+    await chat.wait("t1")
 
     state = await chat.state("t1")
     assert state["summary"] == "청소 밸리데이션 기준을 물었다"
     assert [m.content for m in state["messages"]] == ["잔류물 기준은?", LONG_ANSWER]
     assert state["session"]["turn"] == 2
-    assert not chat.turns.is_running("t1")
+    assert not chat.running("t1")
 
 
 async def test_failed_turn_leaves_session_unchanged(chat: _Chat) -> None:
@@ -173,7 +211,7 @@ async def test_question_while_compacting_waits_for_it(chat: _Chat) -> None:
     assert not waiting.done()  # 앞 턴 압축이 끝나길 기다린다
     gate.set()
     events = await chat.events(await waiting)
-    await chat.turns.wait("t1")
+    await chat.wait("t1")
 
     assert events[-1].type == "done"
     state = await chat.state("t1")
@@ -214,4 +252,4 @@ async def test_failed_prepare_releases_the_thread(chat: _Chat) -> None:
 
     with pytest.raises(RuntimeError):
         await chat.ask(_knowledge_model(), "청소 밸리데이션 기준이 뭐야?", "t1")
-    assert not chat.turns.is_running("t1")
+    assert not chat.running("t1")
