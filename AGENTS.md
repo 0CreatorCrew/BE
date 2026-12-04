@@ -8,7 +8,7 @@
 ## 프로젝트 개요 & 명령어
 
 - FastAPI 기반 API 서버, **Layered Architecture** (`app/` 아래 레이어별 패키지)
-- **LangGraph 에이전트 서비스** 골격 포함 ([agent-service-toolkit](https://github.com/JoshuaC215/agent-service-toolkit) 구조 차용). 등록된 에이전트: `rca`(근본원인 분석, 백그라운드 전용), `chat`(물어보기, `POST /chat/messages` SSE 전용)
+- **LangGraph 에이전트 서비스** 골격 포함 ([agent-service-toolkit](https://github.com/JoshuaC215/agent-service-toolkit) 구조 차용). 등록된 에이전트: `rca`(근본원인 분석, 백그라운드 전용), `chat`(물어보기, `/chat/threads` 대화 + 질문별 SSE, 세션은 checkpointer)
 - Python **3.12** 고정, 환경/의존성 관리는 **uv만** 사용
 - DB: PostgreSQL — 로컬은 Docker `postgres:18`(`compose.yaml`), 배포는 AWS RDS. 스키마 정본은 `data/schema.sql`
 
@@ -57,7 +57,8 @@ uv add <pkg> / uv add --dev <pkg>        # 의존성 추가
 | scipy             | 1.18               | 통계 검정 (`spearmanr`, `mannwhitneyu`) — `app/core/stats`   |
 | scikit-learn      | 1.9                | RandomForest (변수 중요도) — `app/core/stats/importance.py`  |
 | shap              | 0.54               | `TreeExplainer`. numba 의존성 없음 (pandas는 따라옴). 함수 안에서 지연 import |
-| langgraph-checkpoint-postgres | **도입 예정** | 에이전트 메모리 Postgres 저장. psycopg v3 전용        |
+| langgraph-checkpoint-postgres | 3.2        | 에이전트 메모리(`AGENT_MEMORY_BACKEND=postgres`). 테이블은 `agent_memory` 스키마 |
+| psycopg-pool      | 3.3 (`psycopg[pool]`) | checkpointer·store 공용 `AsyncConnectionPool` (`app/agents/memory.py`) |
 | Alembic           | **도입 예정**       | async 템플릿                                                |
 | PyJWT             | **도입 예정**       | `python-jose` 사용 금지(유지보수 중단)                       |
 
@@ -92,19 +93,19 @@ app/
 │   └── v1/
 │       ├── router.py    # api_router — 도메인 라우터를 여기서 include (prefix /api/v1)
 │       ├── rca.py       # RCA 시작(202)·진행·결과·근거 자료
-│       ├── chat.py      # 물어보기 POST /chat/messages (SSE)
+│       ├── chat.py      # 물어보기 대화 만들기·다시 열기, 질문 POST /chat/threads/{id}/messages (SSE)
 │       └── {domain}.py  # 도메인 라우터
 ├── services/            # [Business] 도메인 로직
 │   ├── agent_service.py # 에이전트 실행(invoke/stream, run_state, prepare_state/stream_state) 오케스트레이션
 │   ├── investigation_context_service.py # 발생보고서·배치 번호 → InvestigationContext (RCA·CAPA·Chat 입력)
-│   ├── chat_service.py  # 물어보기: 배치 후보 추출·컨텍스트 적재(prepare) → 이벤트 스트림(stream)
+│   ├── chat_service.py  # 물어보기: 대화(소유·제목), 세션 읽기·컨텍스트 적재(prepare) → 턴 태스크(ChatTurnRegistry) → 이벤트 스트림
 │   ├── rca_service.py   # RCA 백그라운드 실행(rca_runs)·진행 접기·결과 저장/재구성
 │   └── {domain}_service.py
 ├── agents/              # [Agent] LangGraph 그래프와 실행 인프라
 │   ├── registry.py      # AgentRegistry + agent_registry (에이전트 등록 위치)
 │   ├── callbacks.py     # AgentRunLogger — 실행 1건의 LLM 호출·토큰·툴 호출 집계 (내용 X)
 │   ├── lazy.py          # LazyLoadingAgent (async 초기화가 필요한 에이전트용)
-│   ├── memory.py        # checkpointer / store 생성 (memory | postgres)
+│   ├── memory.py        # checkpointer / store 생성 (memory | postgres — 풀 1개, `agent_memory` 스키마)
 │   ├── messages.py      # LangChain 메시지 ↔ ChatMessage 변환, 툴 루프 정리(answered_messages·tool_call_log)
 │   ├── progress.py      # emit_step()·emit_answer()·SKIP_STREAM_TAG — 진행·답변 custom 스트림 이벤트
 │   ├── tools/           # RCA·CAPA·Chat 공용 툴 — 아래 "Agent Tools" 참고
@@ -124,7 +125,7 @@ app/
 │   │   └── prompts.py       # 프롬프트 + 6M별 툴 playbook
 │   ├── chat/            # Chat Agent (물어보기) — 아래 "Chat Agent" 참고
 │   │   ├── graph.py         # build_chat_graph(model_factory) / chat_graph
-│   │   ├── state.py         # ChatState (CONTEXT_KEY="chat_context")
+│   │   ├── state.py         # ChatState — 세션(messages·summary·session) / 턴 입력·임시 / 출력 (CONTEXT_KEY, CONTEXTS_KEY)
 │   │   ├── targets.py       # resolve_targets — 질문 + 이전 맥락 → 대상 확정, 바로 답할 경우 (순수 함수)
 │   │   ├── nodes.py         # understand·resolve·answer_directly·agent·respond·finalize, 툴 결과 → 출처·issue·비교
 │   │   └── prompts.py       # 프롬프트 (질문 이해, 툴 루프, 답변)
@@ -134,6 +135,7 @@ app/
 │   ├── vector_search_repository.py  # Qdrant 검색 (범용 search + search_kgmp). 에이전트 Tool 공용
 │   ├── batch_analysis_repository.py # 배치 비교 분석 행 (focus 배치, 같은 제품·공정 배치, 원료 시험, IPC)
 │   ├── rca_repository.py # rca_agent_run·rca_report·가설·5 Why·근본원인·조사 데이터
+│   ├── chat_thread_repository.py # 물어보기 대화 목록 chat_thread (소유자·제목·최근 질문 일시)
 │   └── {domain}_repository.py
 ├── models/              # SQLAlchemy ORM 모델 45개 (data/schema.sql을 따른다)
 │   ├── master.py        # product, material, equipment, process, process_param, people, campaign
@@ -146,7 +148,7 @@ app/
 │   ├── investigation.py # InvestigationContext, VariableInfo, FocusBatch, BatchFacts, EvidenceRef, AgentStep
 │   ├── rca_agent.py     # RCA 그래프 내부 모델 (LLM 구조화 출력 *Draft, 검증된 FiveWhyChain, RcaResult)
 │   ├── rca.py           # RCA API DTO (진행·결과·근거 자료)
-│   ├── chat.py          # 물어보기 DTO (ChatContext, ChatResult, ChatIssue, 요청, SSE 이벤트 ChatStreamEvent)
+│   ├── chat.py          # 물어보기 DTO (ChatSessionMemory·ChatFocus·InterestBatch, ChatResult, ChatIssue, 대화 ChatThread*, SSE ChatStreamEvent)
 │   ├── chat_agent.py    # Chat 그래프 내부 모델 (LLM 구조화 출력 ChatPlan, 확정 대상 ChatTargets)
 │   └── {domain}.py
 └── db/
@@ -160,16 +162,18 @@ compose.yaml             # 로컬 postgres:18
 tests/
 ├── conftest.py          # anyio_backend, client, fake_registry(echo 에이전트) fixture
 ├── test_{domain}.py     # DB 불필요한 테스트
+├── test_chat_turns.py  # 물어보기 턴 태스크 — done 뒤 압축·저장, 연결 끊김, 409·대기 (DB 불필요)
 ├── stats/               # app/core/stats 단위 테스트 (합성 데이터, 외부 의존 없음)
 ├── agents/              # 공용 툴·progress 테스트 (합성 InvestigationContext, 외부 의존 없음)
 │   ├── rca/             # RCA 그래프 — 대본 모델(fake_model.ScriptedModel) + 실제 툴·통계
-│   └── chat/            # Chat 그래프 — 대본 모델(fake_model.ScriptedChatModel) + 실제 툴·통계
+│   └── chat/            # Chat 그래프 — 대본 모델(fake_model.ScriptedChatModel) + 실제 툴·통계 (세션·압축 포함)
 ├── vector/              # 실제 Qdrant Cloud + 실제 임베딩 모델 테스트 (QDRANT_* 없으면 skip, 읽기 전용)
 └── db/                  # testcontainers postgres:18 통합 테스트 (Docker 없으면 skip)
     ├── conftest.py      # postgres_url(세션 스코프), database(get_database override + TRUNCATE)
     ├── test_schema.py   # schema.sql ↔ ORM 일치 검사
     ├── test_rca.py      # RCA API — 대본 RCA 그래프로 시작·진행·저장·다시 분석
-    └── test_chat.py     # 물어보기 API — SSE 순서·종료, seed 값 비교, 후속 질문 맥락
+    ├── test_agent_memory.py # Postgres checkpointer — 새 풀에서도 이어지는 thread, agent_memory 스키마
+    └── test_chat.py     # 물어보기 API — 대화 소유·409·제목, SSE 순서·종료, seed 값 비교, 후속 질문, 재시작 뒤 맥락
 ```
 
 ### 레이어 의존 규칙
@@ -267,14 +271,18 @@ chatbot = builder.compile()
 
 ### 대화 메모리 — `app/agents/memory.py`
 - **checkpointer**: `thread_id` 단위 단기 메모리 (대화 히스토리, interrupt 재개). **store**: thread를 넘나드는 장기 메모리.
-- `AGENT_MEMORY_BACKEND=memory`(기본): `InMemorySaver` / `InMemoryStore` — 서버 재시작 시 사라진다.
-- `AGENT_MEMORY_BACKEND=postgres`: **미구현** (`NotImplementedError`). 연동 시:
-  ```shell
-  uv add langgraph-checkpoint-postgres "psycopg[binary,pool]"
-  ```
-  `open_checkpointer` / `open_store`의 postgres 분기에서 `psycopg_pool.AsyncConnectionPool`
-  (`kwargs={"autocommit": True, "row_factory": dict_row}`)로 `AsyncPostgresSaver` / `AsyncPostgresStore`를 만들고
-  `await .setup()` 후 yield. 접속 정보는 `POSTGRES_*` 설정을 재사용한다.
+- `AGENT_MEMORY_BACKEND=memory`(기본): `InMemorySaver` / `InMemoryStore` — 서버 재시작 시 사라지고 워커끼리 공유되지 않는다.
+  테스트·DB 없는 기동용. 물어보기 세션을 유지하려면 로컬·배포 모두 `postgres`를 쓴다.
+- `AGENT_MEMORY_BACKEND=postgres`: `open_memory(settings)`가 `POSTGRES_*`와 같은 DB에 `psycopg_pool.AsyncConnectionPool` 1개
+  (`autocommit`, `dict_row`, `prepare_threshold=0`, `search_path=agent_memory`)를 열고 `AsyncPostgresSaver`·`AsyncPostgresStore`가
+  같이 쓴다. `CREATE SCHEMA IF NOT EXISTS agent_memory` → `setup()`(라이브러리 마이그레이션) 순서. DB 설정이 없으면 기동 실패
+  (`DatabaseNotConfiguredError`).
+  - 테이블(`checkpoints`, `checkpoint_*`, `store`, `*_migrations`)은 **라이브러리가 관리**한다. `data/schema.sql`·ORM에 넣지 않고,
+    도메인 스키마(public)와 섞이지 않게 `agent_memory` 스키마에 둔다 (`test_schema`가 public만 비교).
+  - 테스트 DB의 TRUNCATE도 `agent_memory`는 건드리지 않는다 (테스트마다 다른 thread_id).
+- 메모리를 붙일 에이전트: `Agent(memory=...)`. 기본은 `chat`(대화형 API) 값을 따른다. 물어보기는 대화형 API에는 숨기고
+  메모리는 쓰므로 `Agent(chat=False, memory=True)`. RCA는 둘 다 False.
+- 저장된 state 읽기: `AgentService.get_state(agent_id, thread_id)` (메모리 없는 에이전트·없는 thread는 `{}`).
 
 ## Vector Search — Qdrant (`app/db/vector.py`, `app/core/embeddings.py`, `app/repositories/vector_search_repository.py`)
 
@@ -356,9 +364,9 @@ RCA·CAPA 등 여러 기능이 공용으로 쓰는 통계 분석 모듈. DB·HTT
 ### 데이터 흐름
 ```
 RCA/CAPA 서비스 ─ InvestigationContextService.build_context(incident_id)
-Chat 서비스     ─ InvestigationContextService.build_batch_context(batch_nos, process_name=...)
+Chat 서비스     ─ InvestigationContextService.build_batch_contexts(batch_nos, process_name=...)
                    (BatchAnalysisRepository: focus 배치 + 같은 제품·공정 최근 배치 + 원료 시험 + IPC → FeatureTable)
-      └─▶ 그래프 입력 state[context_key] = InvestigationContext
+      └─▶ 그래프 입력 state[context_key] = InvestigationContext   (Chat: 제품·공정별 목록 + 이번 턴 활성 1개)
              └─▶ 툴: InjectedState(context_key)로 읽기만 → analysis.* → core.stats.runner.run_*
 ```
 - 툴은 DB 세션을 열지 않는다. 사건 단위 데이터는 서비스가 실행 전에 만들어 state로 넘긴다.
@@ -371,9 +379,13 @@ Chat 서비스     ─ InvestigationContextService.build_batch_context(batch_nos
   범위, 범위 안 요청 배치가 모두 `focus_row_ids`. DB에 없는 번호는 `missing_batch_nos`, 있지만 범위 밖(다른 제품·공정 기록 없음)은
   `excluded_batches`(번호 → 사유). 찾은 배치가 없으면 수율이 기록된 최근 배치 범위. 값이 전부 없는 열도 남겨
   "측정값 누락"을 "없는 변수"와 구별한다 (RCA `build_context`는 기존대로 빈 열을 버린다).
+- `build_batch_contexts(batch_nos, max_groups=3)` → `BatchContextSet`(Chat): 배치를 (제품, 공정) 그룹으로 묶어 그룹마다
+  `build_batch_context`와 같은 규칙으로 컨텍스트 1개. 그룹 수를 넘는 배치는 `excluded_batches`. 배치가 없으면 빈 목록
+  (지식 질문 — DB 조회 없음).
 
 ### 툴 목록
 `build_investigation_tools(context_key)` = 조회·계산 6개 + 통계 6개. 따로 쓰려면 `build_context_tools` / `build_stats_tools`.
+여러 제품·공정 컨텍스트를 다루는 에이전트(Chat)는 `build_cross_scope_tools(contexts_key)`로 `compare_across_products`를 더한다.
 
 | 툴 | 화면 용도 |
 |---|---|
@@ -389,6 +401,7 @@ Chat 서비스     ─ InvestigationContextService.build_batch_context(batch_nos
 | `correlate_with_outcome` | Spearman + Holm — 수율과의 관계 확인 |
 | `compare_groups` | Mann-Whitney + Holm — 그룹 비교, 조치 전후 |
 | `rank_factors` | RF + SHAP — 영향을 준 인자 |
+| `compare_across_products` | 다른 제품·공정 배치와 **기록값만** 나란히 (`base_scope`·`scope`·`same_scope`). 평소 값·통계 없음 |
 | `search_regulation` | KGMP 고시 검색 — 문서 근거 (검색 문서·문서 위치·원문 발췌·chunk_id) |
 
 ### 규칙
@@ -482,58 +495,99 @@ GET  /rca/{id}/evidence?category_6m=방법
 
 ## Chat Agent (물어보기) — `app/agents/chat/`, `app/services/chat_service.py`, `app/api/v1/chat.py`
 
-운영 값 조회·배치 간 비교·통계·전문 지식(KGMP) 질문에 답한다. 채팅 기록 저장·추천 질문은 범위 밖.
+운영 값 조회·배치 간 비교·통계·전문 지식(KGMP) 질문에 답한다. 한 대화(thread) 안에서 배치 질문과 배치와 무관한
+지식 질문을 섞어도 맥락이 이어지고, 여러 배치(여러 제품 포함)를 다룰 수 있다. 추천 질문은 범위 밖.
 
 ### 그래프
 ```
 START → understand → resolve ─┬→ answer_directly ──────────┐
-                              └→ agent ⇄ tools → respond ───┴→ finalize → END
+                              └→ agent ⇄ tools → respond ───┴→ finalize → compact → END
 ```
 | 노드 | 방식 |
 |---|---|
-| `understand` | LLM 구조화 출력 `ChatPlan` (intent·질문에 **명시된** 배치·기준·공정·지표·원인 요인·확인 질문). `SKIP_STREAM_TAG` |
-| `resolve` | 결정적 `targets.resolve_targets(plan, prior, ctx)` → 대상 확정 + issue + 경로 |
+| `understand` | LLM 구조화 출력 `ChatPlan` (intent·질문에 **명시된** 배치·기준·공정·지표·원인 요인·`batch_ref`·확인 질문). 입력: 요약 + 최근 대화 + 세션. `SKIP_STREAM_TAG` |
+| `resolve` | 결정적 `targets.resolve_targets(plan, session, data)` → 대상 확정 + 배치 상태 issue + 활성 컨텍스트 + 경로 |
 | `answer_directly` | 결정적 문장을 `emit_answer`로 (확인 질문, 요청 배치가 모두 없음/범위 밖, 원인 요인 데이터 없음 → "확정할 수 없습니다") |
-| `agent` ⇄ `tools` | 공용 툴 12개 + `search_regulation` ReAct. `SKIP_STREAM_TAG`, 툴 호출마다 `emit_step`. 예산 `CHAT_MAX_TOOL_CALLS` |
+| `agent` ⇄ `tools` | 공용 툴 12개 + `compare_across_products` + `search_regulation` ReAct (배치 데이터가 없으면 `search_regulation`만). 툴 루프는 `work`에 쌓는다. `SKIP_STREAM_TAG`, 툴 호출마다 `emit_step`. 예산 `CHAT_MAX_TOOL_CALLS` |
 | `respond` | 툴 결과로 최종 답 LLM 1회 — **이 노드 토큰만** SSE `delta`로 나간다 |
-| `finalize` | 결정적. 성공한 툴 결과에서 `sources`(규정 검색 결과 그대로)·`issues`·`comparisons`, 다음 `context` → `ChatResult` |
+| `finalize` | 결정적. 성공한 툴 결과에서 `sources`·`issues`·`comparisons` → `ChatResult`, 세션 갱신(`update_session`), 대화에 질문·답 추가, 턴 임시 값 비우기 |
+| `compact` | 대화가 `CHAT_MEMORY_MAX_TOKENS`(근사)를 넘으면 최근 `CHAT_MEMORY_KEEP_TURNS`턴만 남기고 이전 대화를 기존 요약과 합쳐 다시 요약(LLM 1회, `SKIP_STREAM_TAG`) → 접은 메시지 `RemoveMessage`. 실패하면 경고 로그(`error_type`)만 남기고 다음 턴에 다시 시도. `result`를 비운다 |
 
-### 대화 맥락 (stateless)
-- 서버는 대화를 저장하지 않는다 (checkpointer 없음, `Agent(chat=False)`). `done.context`(`ChatContext`: 배치·기준 배치·공정·지표·intent)를
-  클라이언트가 다음 요청 `context`로 그대로 보낸다. `history`(최근 ≤6턴)는 대명사 해석용 선택 입력.
-- 후속 질문은 질문에 배치가 없으면 이전 배치와 **비교 방향(`base_batch_no`)을 그대로** 이어받는다. 질문에 명시한 대상이 우선.
-  이전 intent가 compare면 "그럼 평균 타정 압력은?"(lookup)도 compare로 이어간다.
-- 서비스(`ChatService.prepare`)가 질문·맥락에서 배치 번호 후보를 정규식으로 뽑아(`extract_batch_candidates`, 최대 10개,
-  `10개`·`97%`·`2021년`처럼 단위가 붙은 수 제외) `build_batch_context`로 컨텍스트를 만든다. 실제 대상은 LLM(understand)이 정한다.
+### 세션 (checkpointer, `thread_id` 단위)
+| 구분 | 필드 | 내용 |
+|---|---|---|
+| 세션 | `messages` | 대화만 — 턴마다 질문 + 최종 답. 툴 루프(`work`)는 넣지 않는다 |
+| 세션 | `summary` | `compact`가 접은 이전 대화 요약 (배치·비교 방향·확인된 수치·확정 못 한 원인·인용 규정을 남기게 한다) |
+| 세션 | `session` | `ChatSessionMemory`(dict로 저장): `focus`(지금 대상: 배치·기준 배치·공정·지표·intent), `interest`(관심 배치 ≤20, 오래 안 본 것부터 밀어냄), `recent_sources`(≤5), `turn` |
+| 턴 입력 | `question`, `chat_contexts`, `missing_batch_nos`, `excluded_batches` | 서비스가 `nodes.turn_input()`으로 넣는다 (임시 값 초기화 포함) |
+| 임시·출력 | `chat_context`, `work`, `plan`, `targets`, `issues` / `result` | `finalize` / `compact`가 비운다 — 큰 컨텍스트·툴 결과·pydantic 출력이 세션에 남지 않는다 |
+
+- 실행은 `durability="exit"`: 턴이 끝날 때 한 번만 저장한다. 턴이 실패하면 LangGraph가 실패 지점 state를 저장하지만
+  대화·세션 필드는 바뀌지 않았고, 다음 턴 입력(`turn_input`)이 임시 값(`work` 등)을 먼저 비운다.
+- 관심 배치·focus는 구조화 필드라 압축과 무관하게 보존된다. 압축되는 것은 자연어 대화뿐이다.
+- 대상 결정: 질문에 쓴 배치가 우선. 없으면 `batch_ref` — `focus`(이전 대상·**비교 방향 그대로**), `interest_all`("지금까지 본 배치
+  모두" → 관심 배치), `none`(규정·일반 지식). 지식 질문(knowledge/other)은 배치 없이 답하고 **focus·관심 배치를 바꾸지 않는다**
+  ("850·851 비교 → 규정 질문 → 그럼 평균 타정 압력은?"이 다시 850 기준 851 비교로).
+- 이전 intent가 compare면 "그럼 평균 타정 압력은?"(lookup)도 compare로 이어간다. 대상이 두 제품·공정에 걸치면 `cross_scope`
+  → `compare_across_products`(기록값만, 통계 비교 없음을 답에 밝힌다).
+- 서비스(`ChatService.prepare`)가 질문에서 배치 번호 후보를 정규식으로 뽑아(`extract_batch_candidates`, 최대 10개,
+  `10개`·`97%`·`2021년`처럼 단위가 붙은 수 제외) 세션의 관심 배치와 합쳐 `build_batch_contexts`로 적재한다.
+  둘 다 없으면 적재하지 않는다. 실제 대상은 LLM(understand)이 정한다.
 
 ### 데이터 상태 구별 — `ChatIssue.kind`
 | kind | 상황 |
 |---|---|
 | `batch_not_found` | DB에 없는 배치 |
-| `batch_out_of_scope` | 있지만 분석 범위 밖 (다른 제품, 공정 기록 없음) |
+| `batch_out_of_scope` | 있지만 분석 범위 밖 (공정 기록 없음, 한 번에 다룰 제품·공정 수 초과) |
+| `batch_unchecked` | 질문에서 배치 번호로 인식하지 못해 DB를 확인하지 않은 배치 → 번호를 정확히 적어 달라고 한다 |
 | `missing_value` | 배치는 있지만 그 측정값 기록이 없음 — 값은 `null`, **0으로 계산하지 않는다** |
 | `unknown_metric` | 분석 데이터에 없는 지표 |
 | `no_documents` | 문헌 검색 결과 없음 (`no_results`) |
 | `tool_failed` | 검색 저장소 장애, 예상 못한 툴 예외 (`ToolNode(handle_tool_errors=tool_error_message)` → `[tool_failed]`) |
 | `insufficient_evidence` | 원인 질문인데 그 요인 데이터가 없음 (예: 습도) → 원인을 확정하지 않는다 |
 
-### API — `POST /api/v1/chat/messages`
+### API
+| Method | Path | 설명 |
+|---|---|---|
+| POST | `/api/v1/chat/threads` | 대화 만들기 → 201 (`chat_thread` 행, 소유자 = `resolve_end_user`) |
+| GET | `/api/v1/chat/threads/{thread_id}?user_id=` | 다시 열기: 요약되지 않은 최근 대화·`session`(focus·관심 배치·summarized)·`answering` |
+| POST | `/api/v1/chat/threads/{thread_id}/messages` | 질문 → SSE `status`·`delta` … `done`/`error` |
+
 ```
-요청 JSON: {"message": "...", "context": <이전 done.context | 생략>, "history": [...], "model": "...", "user_id": "..."}
-  → ChatService.prepare  [function 스코프 세션] 에이전트·모델 검증(404/400) → 배치 컨텍스트 적재(DB에 배치가 하나도 없으면 404) → 세션 종료
-  → ChatService.stream   [DB 없음] AgentService.stream_state("chat") → ChatStreamEvent
-  → api/sse.py           event: <type>\ndata: {"type": <type>, "content": ...}
+POST …/messages {"message": "...", "model": "...", "user_id": "..."}
+  → ChatService.prepare  [function 스코프 세션] 에이전트·모델 검증(404/400) → 소유 확인(404) → 대화 차지(409)
+                          → 세션 읽기 → 배치 적재 → chat_thread 최근 질문 일시·제목 → 턴 태스크 시작 → 세션 종료
+  → 턴 태스크            [DB 세션 없음] AgentService.stream_state("chat", durability="exit") → 큐에 ChatStreamEvent
+                          → result가 나오면(finalize 직후) done + 스트림 끝 → compact·저장은 그 뒤에 계속
+  → ChatService.stream   큐를 읽기만 → api/sse.py: event: <type>\ndata: {"type": <type>, "content": ...}
 ```
-- 이벤트: `status`(조회 진행) · `delta`(답변 조각) 0개 이상 → 마지막에 **`done`(ChatResult + run_id) 또는 `error` 한 건**. `[DONE]` 없음.
+- **턴은 SSE 연결과 분리된 태스크(`ChatTurnRegistry`, `chat_turns`)로 돈다.** `done`을 받고 연결을 닫거나 도중에 떠나도
+  턴은 압축·저장까지 끝난다 (`durability="exit"`에서 실행이 취소되면 그 턴 전체가 저장되지 않기 때문). lifespan 종료 시
+  `chat_turns.cancel_all()`.
+- 한 대화에 질문은 하나씩: 답을 만드는 중이면 409(`ChatThreadBusyError`), 답을 보낸 뒤 압축 중이면 최대 30초 기다렸다 이어간다.
+  **워커 프로세스 안에서만 막는다** — 워커가 여럿이면 같은 대화의 동시 질문을 막지 못한다 (스티키 세션 또는 DB 잠금이 필요해지면 추가).
+- 소유자가 아니거나 없는 대화는 404 (존재 여부를 드러내지 않는다). 인증 전에는 body/query의 `user_id`(검증 안 됨)로 구분한다.
+- 제목을 주지 않은 대화는 첫 질문 앞 50자가 제목이 된다. 질문마다 `updated_at` 갱신.
+- 이벤트: `status` · `delta` 0개 이상 → 마지막에 **`done`(ChatResult + run_id + thread_id) 또는 `error` 한 건**. `[DONE]` 없음.
+  `done.session.summarized`는 이번 턴 **전까지** 요약이 있었는지다 (이번 턴의 압축은 done 뒤에 돈다).
 - 스트림 중 예외는 `logger.exception` 후 일반 문구의 `error` 한 건으로 끝낸다 (내부 오류 내용은 보내지 않는다).
+  done 뒤의 실패(압축 외 저장 실패 등)는 로그만 남는다 — 그 턴은 세션에 남지 않는다.
 - 질문이 몇 초~수십 초라 같은 요청에서 SSE로 답한다 (RCA처럼 백그라운드 + 구독으로 나누지 않는다).
-- 설정: `CHAT_MAX_TOOL_CALLS`(configurable `chat_max_tool_calls`), `CHAT_MAX_REFERENCE_BATCHES`(비교 기준 배치 수), `KGMP_SEARCH_MIN_SCORE`.
+- 설정: `CHAT_MAX_TOOL_CALLS`(configurable `chat_max_tool_calls`), `CHAT_MAX_REFERENCE_BATCHES`(비교 기준 배치 수),
+  `CHAT_MEMORY_MAX_TOKENS`·`CHAT_MEMORY_KEEP_TURNS`(configurable `chat_memory_max_tokens`·`chat_memory_keep_turns`),
+  `KGMP_SEARCH_MIN_SCORE`, `AGENT_MEMORY_BACKEND`(세션을 재시작 뒤에도 유지하려면 `postgres`).
 
 ### 테스트
 - 그래프: `tests/agents/chat/fake_model.ScriptedChatModel` — `with_structured_output`(plan)·`bind_tools`(툴 턴 대본)·`ainvoke`
-  (`GenericFakeChatModel`로 실제 토큰 스트리밍). 툴·통계는 실제로 돈다. 규정 검색은 `get_vector_search_repository`만 monkeypatch.
+  (`GenericFakeChatModel`로 실제 토큰 스트리밍, 요약 호출은 `SUMMARY_SYSTEM`으로 구별해 `summary` 대본). 툴·통계는 실제로 돈다.
+  규정 검색은 `get_vector_search_repository`만 monkeypatch. 여러 턴은 `ChatConversation`(InMemorySaver, 같은 thread_id).
+  `test_session.py`(지식 질문 끼우기·관심 배치·다른 제품 비교), `test_compaction.py`(요약·삭제·보존·실패).
+- 턴 실행: `tests/test_chat_turns.py` — done이 압축 전에 나가고 연결을 닫아도 턴이 저장됨, 실패한 턴은 세션 불변·다음 턴 정상,
+  압축 중 질문은 기다림, 답하는 중 409.
 - API: `tests/db/test_chat.py` — 대본 그래프(registry override)로 SSE 순서·`done`/`error` 종료·스트림 중 열린 트랜잭션 0,
-  실제 Chat 그래프 + 대본 LLM으로 seed 값·차이·없는 배치·누락값·후속 질문 맥락.
+  대화 소유(404)·409·제목, 실제 Chat 그래프 + 대본 LLM으로 seed 값·차이·없는 배치·누락값·후속 질문·다시 열기,
+  Postgres checkpointer로 풀·그래프를 새로 만들어도(재시작) 이어지는 대화.
+  `_ask`는 SSE 뒤 `chat_turns.wait(thread_id)`로 저장까지 기다린다.
 
 ## SSE — `app/api/sse.py`
 
@@ -1056,7 +1110,7 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | `.env` 커밋, `.env.example` 미동기화 | 비밀값 유출 / 다른 개발자 실행 실패 | `.env`는 gitignore, 키 추가 시 `.env.example` 갱신 |
 | `ChatOpenAI(...)` 등 chat model을 에이전트/서비스에서 직접 생성 | 키 주입·허용 모델 검증·캐시 우회 | `app.core.llm.get_model()` |
 | api 레이어에서 `app.agents` import, 그래프 직접 호출 | 레이어 건너뛰기 | `AgentServiceDep`로 services를 통해 호출 |
-| 에이전트 그래프를 `compile(checkpointer=...)`로 개별 메모리와 묶기 | lifespan의 공용 checkpointer/store(추후 Postgres)와 분리됨 | `compile()`만 하고 메모리는 lifespan 주입에 맡김 (테스트 제외) |
+| 에이전트 그래프를 `compile(checkpointer=...)`로 개별 메모리와 묶기 | lifespan의 공용 checkpointer/store(Postgres)와 분리됨 | `compile()`만 하고 메모리는 lifespan 주입에 맡김 (테스트 제외) |
 | ORM `Base.metadata.create_all()`로 테이블 생성 | `data/schema.sql`(정본)과 어긋남, 코멘트에만 있던 제약 누락 | `schema.sql` 적용 (compose / `psql -f`) |
 | repository/service에서 `session.commit()` | 요청 단위 트랜잭션과 충돌, 부분 커밋 | `DbSessionDep`의 `begin()` 블록에 맡김 |
 | async 세션에서 `relationship` lazy load | `MissingGreenlet` 에러 | `selectinload` / `joinedload`로 명시적 로딩 |
@@ -1082,6 +1136,10 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | 수 분 걸리는 분석(RCA)을 SSE 연결 안에서 돌리기 | 페이지를 벗어나면 분석이 취소되거나 진행을 잃음 | `POST`로 백그라운드 시작 + `GET …/events` 구독 분리 (짧은 질의응답인 Chat은 같은 요청 SSE) |
 | 라우터가 다른 라우터의 SSE 도우미(`_progress_sse` 등)를 import, 서비스가 SSE 문자열을 만듦 | 도메인 라우터 간 결합, services가 HTTP 형식에 묶임 | 서비스는 이벤트 스키마만, 직렬화·헤더는 `app.api.sse` |
 | 스트리밍 라우트에서 `DbSessionDep` 사용 | LLM 스트리밍 동안 트랜잭션·커넥션 점유 | `FunctionDbSessionDep`로 받아 스트림 전에 적재 완료 |
+| 채팅 맥락을 클라이언트가 들고 다니게(`context`·`history` 요청 필드) | 위변조·누락, 긴 대화 관리 불가 | 서버가 thread 단위 세션(checkpointer) + `compact` 요약 |
+| 툴 결과·컨텍스트·LLM 출력(pydantic)을 세션 state에 남김 | checkpoint 비대화, msgpack 역직렬화 경고·차단 | 턴 임시 값은 `finalize`/`compact`가 비움, 세션은 dict·메시지만 |
+| 물어보기 턴을 SSE 제너레이터 안에서 실행 | `done` 뒤 연결을 닫으면 턴이 취소되어(`durability="exit"`) 대화가 저장되지 않음 | `ChatTurnRegistry` 태스크로 실행, SSE는 큐만 읽기 |
+| 지식 질문에도 배치 데이터를 적재·focus를 덮어씀 | 빈 DB에서 실패, 다음 배치 후속 질문이 맥락을 잃음 | 배치 후보·관심 배치가 없으면 적재 안 함, knowledge/other는 세션 대상 유지 |
 | 결측값을 0으로 채워 차이·평균 계산 | 없는 기록이 실제 값처럼 보고됨 | `null` + `missing`/`n_missing`, Chat은 `missing_value` issue |
 | 근거(변수 데이터) 없는 원인 질문에 LLM이 그럴듯하게 답하게 둠 | 확인되지 않은 원인을 사실처럼 답함 | `resolve_targets`가 `insufficient_evidence` → "확정할 수 없습니다" |
 | 툴 오류를 메시지 문자열 내용으로 구별 | 문구가 바뀌면 상태 구별이 깨짐 | `[code] …` 형식 + `parse_tool_error` |
@@ -1127,13 +1185,14 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | RCA 분석 시작·진행·결과                   | `POST /api/v1/rca/{id}` → `GET …/events`(SSE) 또는 `…/progress` → `GET /api/v1/rca/{id}` |
 | 입력 state로 에이전트 끝까지 실행          | `AgentService.run_state(agent_id, state, on_custom=...)` |
 | 입력 state로 에이전트 실행하며 토큰·진행 받기 | `AgentService.prepare_state(...)` → `stream_state(run)` |
-| 배치 번호로 분석 컨텍스트                  | `InvestigationContextService.build_batch_context(batch_nos)` |
-| 물어보기 (질문 → SSE 답변)                 | `POST /api/v1/chat/messages` → `status`·`delta` … `done`/`error` |
+| 배치 번호로 분석 컨텍스트                  | `InvestigationContextService.build_batch_context(batch_nos)` (제품·공정별: `build_batch_contexts`) |
+| 물어보기 (질문 → SSE 답변)                 | `POST /api/v1/chat/threads` → `POST …/{thread_id}/messages` → `status`·`delta` … `done`/`error` |
+| 물어보기 화면 다시 열기                     | `GET /api/v1/chat/threads/{thread_id}` |
 | SSE 응답 만들기                            | `app.api.sse` (`sse_response`, `event`, `data`) |
 | 스트리밍 라우트의 DB 세션                   | `FunctionDbSessionDep` (`scope="function"`) |
 | 새 에이전트 추가                        | `app/agents/{name}.py` → `agent_registry.register(...)` |
 | 에이전트에서 LLM 사용                   | `get_model(config["configurable"]["model"])`        |
-| 에이전트 대화 메모리                     | lifespan이 주입하는 checkpointer/store (`AGENT_MEMORY_BACKEND`) |
+| 에이전트 대화 메모리                     | lifespan이 주입하는 checkpointer/store (`AGENT_MEMORY_BACKEND`: memory / postgres), 읽기는 `AgentService.get_state` |
 | HTTP 테스트 클라이언트                  | `httpx.AsyncClient` + `ASGITransport` + `@pytest.mark.anyio` |
 | 테스트에서 의존성 교체                  | `app.dependency_overrides[dep] = fake`              |
 | 의존성 추가                            | `uv add` / `uv add --dev`                           |

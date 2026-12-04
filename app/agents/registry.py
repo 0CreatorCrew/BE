@@ -103,9 +103,9 @@ def _register_agents() -> None:
             chat=False,
         ),
     )
-    # 이름과 달리 chat=False: 입력 state(배치 컨텍스트·대화 맥락)가 필요해 /agents/*로는 열지 않고
-    # 전용 엔드포인트(POST /chat/messages)로만 실행한다.
-    # 대화 기록은 저장하지 않는다(checkpointer 없음).
+    # 이름과 달리 chat=False: 입력 state(배치 컨텍스트)가 필요해 /agents/*로는 열지 않고
+    # 전용 엔드포인트(POST /chat/threads/{thread_id}/messages)로만 실행한다.
+    # memory=True: 대화 세션(대화·요약·관심 배치)은 공용 checkpointer에 thread 단위로 남는다.
     agent_registry.register(
         "chat",
         Agent(

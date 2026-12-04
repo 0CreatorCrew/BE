@@ -87,16 +87,32 @@ DB 계층(repository → service → api) 패턴 예시입니다.
 | POST | `/api/v1/agents/{agent_id}/stream` | SSE 스트리밍 (`data: {...}` … `data: [DONE]`) |
 
 요청 본문: `{"message": "...", "thread_id": "...(선택)", "model": "gpt-6-luna(선택)", "agent_config": {}}`
-같은 `thread_id`로 요청하면 대화가 이어집니다. 대화 메모리는 현재 in-memory(`AGENT_MEMORY_BACKEND=memory`)라 재시작 시 사라집니다.
+같은 `thread_id`로 요청하면 대화가 이어집니다. 대화 메모리는 `AGENT_MEMORY_BACKEND`로 고릅니다:
+`memory`(기본, 재시작 시 사라짐) / `postgres`(`POSTGRES_*` DB의 `agent_memory` 스키마에 저장, 물어보기 세션 유지에 권장).
 
 ## Chat API (물어보기)
 
-운영 값 조회·배치 비교·통계·KGMP 전문 지식 질문에 같은 요청에서 SSE로 답합니다.
+운영 값 조회·배치 비교·통계·KGMP 전문 지식 질문에 답합니다. 대화(thread)를 만든 뒤 그 대화에 질문하면
+같은 요청에서 SSE로 답하고, 대화 맥락(이전 질문·지금 보는 배치·관심 배치·요약)은 서버가 관리합니다.
+
+| Method | Path | 설명 |
+|---|---|---|
+| POST | `/api/v1/chat/threads` | 대화 만들기 (201) `{"user_id": "...", "title": "...(선택)"}` |
+| GET | `/api/v1/chat/threads/{thread_id}?user_id=...` | 다시 열기: 최근 대화, 지금 대상·관심 배치, 요약 여부, 답하는 중인지 |
+| POST | `/api/v1/chat/threads/{thread_id}/messages` | 질문 → SSE |
 
 ```bash
-curl -N -X POST http://localhost:8000/api/v1/chat/messages \
+THREAD=$(curl -s -X POST http://localhost:8000/api/v1/chat/threads \
+  -H 'Content-Type: application/json' -d '{"user_id": "u-1"}' | jq -r .thread_id)
+
+curl -N -X POST http://localhost:8000/api/v1/chat/threads/$THREAD/messages \
   -H 'Content-Type: application/json' \
-  -d '{"message": "850번과 851번의 타정 수율을 비교해 줘"}'
+  -d '{"message": "850번과 851번의 타정 수율을 비교해 줘", "user_id": "u-1"}'
+
+# 같은 대화에 이어서 — 배치를 다시 말하지 않아도 850 기준 851 비교로 이어진다
+curl -N -X POST http://localhost:8000/api/v1/chat/threads/$THREAD/messages \
+  -H 'Content-Type: application/json' \
+  -d '{"message": "그럼 평균 타정 압력은?", "user_id": "u-1"}'
 ```
 
 ```
@@ -107,15 +123,17 @@ event: delta
 data: {"type":"delta","content":{"text":"851번 수율이 "}}
 
 event: done
-data: {"type":"done","content":{"answer":"...","intent":"compare","context":{"batch_nos":["850","851"],"base_batch_no":"850",...},"sources":[],"issues":[],"comparisons":[...],"run_id":"..."}}
+data: {"type":"done","content":{"answer":"...","intent":"compare","session":{"focus":{"batch_nos":["850","851"],"base_batch_no":"850",...},"interest_batches":[...],"summarized":false},"sources":[],"issues":[],"comparisons":[...],"run_id":"...","thread_id":"..."}}
 ```
 
-- 스트림은 `done` 또는 `error` 한 건으로 끝납니다 (`[DONE]` 줄 없음).
-- 대화는 서버에 저장하지 않습니다. 후속 질문("그럼 평균 타정 압력은?")은 이전 `done.context`를 요청의 `context`로 보내면
-  같은 배치·비교 방향을 이어받습니다.
-- `issues[].kind`로 없는 배치(`batch_not_found`)·범위 밖 배치·측정값 누락(`missing_value`)·문헌 결과 없음(`no_documents`)·
-  도구 실패(`tool_failed`)·근거 부족(`insufficient_evidence`)을 구별합니다.
-- 에이전트·모델·입력 오류(404/400/422)는 스트림 전에 일반 JSON으로 응답합니다.
+- 스트림은 `done` 또는 `error` 한 건으로 끝납니다 (`[DONE]` 줄 없음). `done`을 받고 연결을 닫아도 서버는 그 턴을 끝까지 저장합니다.
+- 한 대화 안에서 배치 질문과 규정 질문("수율 일탈은 규정상 어떻게 조사해?")을 섞어도 보던 배치가 유지되고,
+  "지금까지 본 배치 모두 비교해 줘"처럼 여러 배치(다른 제품 포함)를 다룰 수 있습니다.
+- 대화가 길어지면(`CHAT_MEMORY_MAX_TOKENS`) 최근 `CHAT_MEMORY_KEEP_TURNS`턴만 남기고 이전 대화를 자동으로 요약합니다.
+- 재시작 뒤에도 대화를 이어 가려면 `AGENT_MEMORY_BACKEND=postgres`로 띄웁니다.
+- `issues[].kind`로 없는 배치(`batch_not_found`)·범위 밖 배치·확인 못 한 번호(`batch_unchecked`)·측정값 누락(`missing_value`)·
+  문헌 결과 없음(`no_documents`)·도구 실패(`tool_failed`)·근거 부족(`insufficient_evidence`)을 구별합니다.
+- 에이전트·모델·입력 오류(404/400/422), 남의 대화(404), 앞 질문에 답하는 중(409)은 스트림 전에 일반 JSON으로 응답합니다.
 
 ## Test / Lint
 
@@ -145,7 +163,7 @@ app/
 │   └── v1/
 │       ├── router.py # /api/v1 하위 도메인 라우터 등록
 │       ├── agents.py # /api/v1/agents
-│       ├── chat.py   # /api/v1/chat/messages (SSE)
+│       ├── chat.py   # /api/v1/chat/threads (대화, 질문 SSE)
 │       ├── rca.py    # /api/v1/rca
 │       └── products.py # /api/v1/products
 ├── services/         # [Business] 도메인 로직
