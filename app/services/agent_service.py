@@ -272,8 +272,11 @@ class AgentService:
         end_user: EndUser,
         model: AllModelEnum | None = None,
         agent_config: dict[str, Any] | None = None,
+        thread_id: str | None = None,
     ) -> PreparedRun:
         """입력 state 실행을 검증·구성한다.
+
+        `thread_id`를 주면 checkpointer가 있는 에이전트는 그 thread의 state에 이어서 실행한다.
 
         스트림을 열기 전에 끝내므로 검증 오류는 일반 JSON 응답(404/400)으로 나간다.
         """
@@ -282,12 +285,20 @@ class AgentService:
             self._registry.get(agent_id),
             agent_id,
             model=model,
-            thread_id=None,
+            thread_id=thread_id,
             run_id=None,
             end_user=end_user,
             agent_config=agent_config or {},
             run_input=input_state,
         )
+
+    async def get_state(self, agent_id: str, thread_id: str) -> dict[str, Any]:
+        """checkpointer에 저장된 thread의 마지막 state 값. 없거나 메모리가 없는 에이전트면 {}."""
+        graph = self._registry.get(agent_id)
+        if not graph.checkpointer:
+            return {}
+        snapshot = await graph.aget_state({"configurable": {"thread_id": thread_id}})
+        return dict(snapshot.values or {})
 
     async def stream_state(self, run: PreparedRun) -> AsyncIterator[StateStreamItem]:
         """`prepare_state`로 만든 실행을 돌리며 진행(custom)·답변 토큰·마지막 state를 내보낸다.

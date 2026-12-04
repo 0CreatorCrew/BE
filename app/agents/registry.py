@@ -22,6 +22,13 @@ class Agent:
     chat: bool = True
     """False면 대화형 API(`/agents/{id}/invoke|stream`)에 노출하지 않는다.
     입력 state를 서비스가 만들어 넣어야 하는 에이전트(RCA 등)용."""
+    memory: bool | None = None
+    """lifespan의 공용 checkpointer/store를 붙일지. None이면 `chat`을 따른다.
+    대화형 API에는 숨기지만 thread 단위 세션이 필요한 에이전트(물어보기)는 True."""
+
+    @property
+    def uses_memory(self) -> bool:
+        return self.chat if self.memory is None else self.memory
 
 
 class AgentRegistry:
@@ -66,9 +73,11 @@ class AgentRegistry:
                 logger.exception("Failed to load agent: %s", agent_id)
 
     def attach_memory(self, checkpointer: BaseCheckpointSaver, store: BaseStore) -> None:
-        """대화형 에이전트에만 붙인다. chat=False 에이전트는 한 번에 끝까지 돌고 재개하지 않으므로
-        checkpointer가 필요 없다 (InMemorySaver에 큰 입력 state가 쌓이지 않게)."""
-        for agent_id, _ in self.items(chat_only=True):
+        """`Agent.uses_memory`인 에이전트에만 붙인다. RCA처럼 한 번에 끝까지 돌고 재개하지 않는
+        에이전트에는 붙이지 않는다 (큰 입력 state가 checkpointer에 쌓이지 않게)."""
+        for agent_id, agent in self._agents.items():
+            if not agent.uses_memory:
+                continue
             try:
                 graph = self.get(agent_id)
             except AgentNotReadyError:

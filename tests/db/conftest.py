@@ -41,7 +41,10 @@ def postgres_url() -> Iterator[URL]:
 
 @pytest.fixture
 async def database(postgres_url: URL) -> AsyncIterator[Database]:
-    """app의 DB를 테스트 컨테이너로 교체하고, 테스트가 끝나면 모든 테이블을 비운다."""
+    """app의 DB를 테스트 컨테이너로 교체하고, 테스트가 끝나면 모든 테이블을 비운다.
+
+    에이전트 메모리(agent_memory 스키마)는 비우지 않는다 — 테스트마다 다른 thread_id를 쓴다.
+    """
     db = Database()
     db.connect(postgres_url)
     app.dependency_overrides[get_database] = lambda: db
