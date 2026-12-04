@@ -1,7 +1,6 @@
 """알림 (화면 1 수율 일탈 알림 창, 2 알림 센터, 종 배지).
 
-수신자는 인증 전이라 query `recipient_id`(= people.person_id)로 받는다. JWT를 도입하면
-토큰의 사용자로 바꾼다 (`get_authenticated_user_id`). 다른 수신자의 알림은 404.
+개인 알림의 수신자는 로그인 세션으로 결정한다. 다른 수신자의 알림은 404.
 """
 
 from collections.abc import AsyncIterator
@@ -11,7 +10,7 @@ from fastapi import APIRouter, Header, Query, status
 from fastapi.responses import StreamingResponse
 
 from app.api import sse
-from app.api.deps import NotificationServiceDep
+from app.api.deps import NotificationServiceDep, PersonIdDep
 from app.schemas.notification import (
     NotificationListResponse,
     NotificationReadResponse,
@@ -23,7 +22,6 @@ from app.schemas.notification import (
 
 router = APIRouter(prefix="/notifications", tags=["notifications"])
 
-RecipientId = Annotated[int, Query(description="수신자 ID (people.person_id). 인증 전 임시")]
 
 _SSE_RESPONSE = sse.response_doc(
     "SSE. 새 알림마다 `id: <notification_id>` / `event: notification` / "
@@ -52,7 +50,7 @@ async def create_yield_notifications(
 
 @router.get("", summary="알림 목록 (최신순) + 미읽음 건수")
 async def list_notifications(
-    recipient_id: RecipientId,
+    recipient_id: PersonIdDep,
     service: NotificationServiceDep,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> NotificationListResponse:
@@ -61,7 +59,7 @@ async def list_notifications(
 
 @router.get("/unread-count", summary="종 배지: 미읽음 알림 건수")
 async def get_unread_count(
-    recipient_id: RecipientId, service: NotificationServiceDep
+    recipient_id: PersonIdDep, service: NotificationServiceDep
 ) -> UnreadCountResponse:
     return await service.unread_count(recipient_id)
 
@@ -77,7 +75,7 @@ async def get_unread_count(
     responses=_SSE_RESPONSE,
 )
 async def stream_notifications(
-    recipient_id: RecipientId,
+    recipient_id: PersonIdDep,
     service: NotificationServiceDep,
     after_id: Annotated[
         int | None, Query(ge=0, description="마지막으로 받은 알림 ID. 이 뒤의 알림부터")
@@ -109,6 +107,6 @@ async def _notification_sse(
     ),
 )
 async def mark_notification_read(
-    notification_id: int, recipient_id: RecipientId, service: NotificationServiceDep
+    notification_id: int, recipient_id: PersonIdDep, service: NotificationServiceDep
 ) -> NotificationReadResponse:
     return await service.mark_read(notification_id, recipient_id)

@@ -12,8 +12,13 @@ class ChatThreadRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-    async def create(self, *, user_id: str, title: str) -> ChatThread:
-        thread = ChatThread(thread_id=uuid.uuid4(), user_id=user_id, title=title)
+    async def create(self, *, owner_person_id: int, title: str) -> ChatThread:
+        thread = ChatThread(
+            thread_id=uuid.uuid4(),
+            user_id=str(owner_person_id),
+            owner_person_id=owner_person_id,
+            title=title,
+        )
         self._session.add(thread)
         await self._session.flush()
         await self._session.refresh(thread)  # created_at·updated_at (DB 기본값)

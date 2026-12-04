@@ -140,16 +140,11 @@ class ChatResult(BaseModel):
 
 # ── 대화(thread) ──────────────────────────────────────────────────────────────
 
-_USER_ID_DESCRIPTION = (
-    "서비스 사용자 내부 ID. 인증이 붙으면 무시하고 토큰의 사용자를 쓴다. 개인정보 금지"
-)
-
 
 class ChatThreadCreate(BaseModel):
     title: str | None = Field(
         default=None, min_length=1, max_length=200, description="없으면 첫 질문으로 정한다"
     )
-    user_id: str | None = Field(default=None, max_length=100, description=_USER_ID_DESCRIPTION)
 
 
 class ChatThreadResponse(BaseModel):
@@ -186,7 +181,6 @@ class ChatMessageRequest(BaseModel):
     model: OpenAIModelName | None = Field(
         default=None, description="사용할 LLM. 없으면 서버의 DEFAULT_MODEL"
     )
-    user_id: str | None = Field(default=None, max_length=100, description=_USER_ID_DESCRIPTION)
 
 
 class ChatStatus(BaseModel):
