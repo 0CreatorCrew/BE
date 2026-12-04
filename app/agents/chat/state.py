@@ -1,41 +1,60 @@
 """물어보기(Chat) 그래프 state.
 
-서비스가 입력 필드(`chat_context`, `question`, `history`, `prior`)를 넣어 실행하고,
-끝나면 `result`(ChatResult)를 SSE `done`으로 보낸다.
-공용 툴은 `InjectedState(CONTEXT_KEY)`로 컨텍스트만 읽는다 — state의 다른 필드와 무관하다.
+checkpointer(`thread_id`)에 남는 **세션** 필드와 턴마다 새로 쓰는 **임시** 필드로 나뉜다.
+
+| 구분 | 필드 | 내용 |
+|---|---|---|
+| 세션 | `messages` | 대화만 — 턴마다 질문(HumanMessage) + 최종 답(AIMessage) |
+| 세션 | `summary` | 압축된 이전 대화 요약 |
+| 세션 | `session` | `ChatSessionMemory`를 dict로 (focus·관심 배치·최근 출처) |
+| 입력 | `question`, `chat_contexts`, `missing_batch_nos`, `excluded_batches` | 서비스가 넣음 |
+| 임시 | `chat_context`, `work`, `plan`, `targets`, `issues`, … | `finalize`가 비운다 |
+
+- 공용 툴은 `InjectedState(CONTEXT_KEY)`로 이번 턴의 활성 컨텍스트 하나만 읽고,
+  `compare_across_products`는 `CONTEXTS_KEY`의 목록을 읽는다.
+- `session`을 dict로 두는 이유: 스키마가 바뀌어도 저장된 세션을 `model_validate`로
+  관대하게 읽기 위해.
 """
 
-import operator
-from typing import Annotated, Literal, TypedDict
+from typing import Annotated, Any, Literal, TypedDict
 
 from langchain_core.messages import AnyMessage
 from langgraph.graph.message import add_messages
 
-from app.schemas.chat import ChatContext, ChatIssue, ChatResult, ChatTurn
+from app.schemas.chat import ChatIssue, ChatResult, ChatSessionMemory
 from app.schemas.chat_agent import ChatPlan, ChatTargets
-from app.schemas.investigation import AgentStep, InvestigationContext
+from app.schemas.investigation import InvestigationContext
 
 CONTEXT_KEY = "chat_context"
+CONTEXTS_KEY = "chat_contexts"
 
 type ChatRoute = Literal["direct", "agent"]
 
 
 class ChatState(TypedDict, total=False):
-    # 입력 (서비스가 넣는다)
-    chat_context: InvestigationContext
+    # 세션 (checkpointer에 남는다)
+    messages: Annotated[list[AnyMessage], add_messages]
+    summary: str
+    session: dict[str, Any]
+    # 턴 입력 (서비스가 넣는다)
     question: str
-    history: list[ChatTurn]
-    prior: ChatContext | None
-    # 진행
-    plan: ChatPlan  # 질문 이해 (LLM)
-    targets: ChatTargets  # 질문 + 이전 맥락으로 확정한 대상 (결정적)
+    chat_contexts: list[InvestigationContext]
+    missing_batch_nos: list[str]
+    excluded_batches: dict[str, str]
+    tool_calls_used: int
+    # 턴 진행 (finalize가 비운다)
+    chat_context: InvestigationContext | None  # 이번 턴의 활성 컨텍스트 (공용 툴이 읽음)
+    plan: ChatPlan | None
+    targets: ChatTargets | None
     route: ChatRoute
     needs_clarification: bool
-    direct_answer: str  # route=direct일 때의 결정적 답 (확인 질문, 배치 없음, 원인 확정 불가)
-    issues: Annotated[list[ChatIssue], operator.add]
-    messages: Annotated[list[AnyMessage], add_messages]  # 툴 루프
-    tool_calls_used: int
+    direct_answer: str  # route=direct일 때의 결정적 답
+    issues: list[ChatIssue]  # resolve만 쓴다
+    work: Annotated[list[AnyMessage], add_messages]  # 툴 루프 (대화 messages와 분리)
     answer: str
     # 출력
-    result: ChatResult
-    steps: Annotated[list[AgentStep], operator.add]
+    result: ChatResult | None
+
+
+def session_of(state: ChatState) -> ChatSessionMemory:
+    return ChatSessionMemory.model_validate(state.get("session") or {})

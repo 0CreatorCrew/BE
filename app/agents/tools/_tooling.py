@@ -55,6 +55,28 @@ def _json_default(value: Any) -> Any:
     raise TypeError(f"not JSON serializable: {type(value).__name__}")
 
 
+def as_contexts(value: Any, contexts_key: str) -> list[InvestigationContext]:
+    """state의 컨텍스트 목록 (여러 제품·공정). 비어 있을 수 있다."""
+    if value is None:
+        raise RuntimeError(f"graph state has no '{contexts_key}' (list[InvestigationContext])")
+    return [as_context(v, contexts_key) for v in value]
+
+
+async def run_multi_tool(
+    fn: Callable[..., Awaitable[dict[str, Any]]],
+    ctx_values: Any,
+    contexts_key: str,
+    **kwargs: Any,
+) -> str:
+    """`run_tool`의 컨텍스트 목록판 (`compare_across_products`)."""
+    contexts = as_contexts(ctx_values, contexts_key)
+    try:
+        result = await fn(contexts, **kwargs)
+    except _INPUT_ERRORS as exc:
+        raise ToolException(format_tool_error(exc.code, str(exc))) from exc
+    return json.dumps(result, ensure_ascii=False, default=_json_default)
+
+
 async def run_tool(
     fn: Callable[..., Awaitable[dict[str, Any]]],
     ctx_value: Any,

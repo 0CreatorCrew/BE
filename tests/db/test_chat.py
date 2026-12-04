@@ -12,21 +12,23 @@ from typing import Any
 
 import pytest
 from httpx import AsyncClient, Response
+from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import START, StateGraph
 from sqlalchemy import text
 
 from app.agents import Agent, AgentRegistry
 from app.agents.chat.graph import build_chat_graph
-from app.agents.chat.state import CONTEXT_KEY, ChatState
+from app.agents.chat.state import CONTEXTS_KEY, ChatState
 from app.agents.progress import emit_answer, emit_step
 from app.api import sse
 from app.api.deps import get_agent_registry
 from app.core.config import get_settings
 from app.db import Database
 from app.main import app
-from app.schemas.chat import ChatContext, ChatResult
+from app.schemas.chat import ChatFocus, ChatResult, ChatSessionView
 from app.schemas.chat_agent import ChatPlan
 from app.services.chat_service import extract_batch_candidates
+from tests.agents.chat.conftest import use_kgmp
 from tests.agents.chat.fake_model import ScriptedChatModel, call, one_call
 from tests.db.test_investigation_context import _seed
 
@@ -76,7 +78,9 @@ def _scripted_graph(*, fail: bool = False, db: Database | None = None):
                         "AND state LIKE 'idle in transaction%' AND pid <> pg_backend_pid()"
                     )
                 )
-        observed["focus_row_ids"] = state[CONTEXT_KEY].table.focus_row_ids
+        observed["focus_row_ids"] = [
+            b for ctx in state[CONTEXTS_KEY] for b in ctx.table.focus_row_ids
+        ]
         emit_step(1, "질문을 이해하고 있어요")
         emit_answer("B8 수율은 ")
         if fail:
@@ -86,7 +90,9 @@ def _scripted_graph(*, fail: bool = False, db: Database | None = None):
             "result": ChatResult(
                 answer="B8 수율은 96.506%입니다.",
                 intent="lookup",
-                context=ChatContext(batch_nos=["B8"], metrics=["yield_pct"], intent="lookup"),
+                session=ChatSessionView(
+                    focus=ChatFocus(batch_nos=["B8"], metrics=["yield_pct"], intent="lookup")
+                ),
             )
         }
 
@@ -104,8 +110,22 @@ def _compare_call(t: dict) -> object:
     )
 
 
-def _use_scripted_model(model: ScriptedChatModel) -> None:
-    _use_graph(build_chat_graph(lambda _name: model))
+class _ScriptedChat:
+    """실제 Chat 그래프 + 대본 LLM. 요청 사이에 세션이 남도록 checkpointer를 붙인다."""
+
+    def __init__(self) -> None:
+        self.model: ScriptedChatModel | None = None
+        graph = build_chat_graph(lambda _name: self.model)
+        graph.checkpointer = InMemorySaver()
+        _use_graph(graph)
+
+    def use(self, model: ScriptedChatModel) -> None:
+        self.model = model
+
+
+@pytest.fixture
+def scripted_chat(restore_registry: None) -> _ScriptedChat:
+    return _ScriptedChat()
 
 
 # ── SSE 순서·종료 ──────────────────────────────────────────────────────────────
@@ -127,7 +147,8 @@ async def test_stream_ends_with_done(client: AsyncClient, database: Database) ->
     assert events[0][1]["text"] == "질문을 이해하고 있어요"
     done = events[-1][1]
     assert "".join(c["text"] for n, c in events if n == "delta") == done["answer"]
-    assert done["context"]["batch_nos"] == ["B8"]
+    assert done["session"]["focus"]["batch_nos"] == ["B8"]
+    assert done["thread_id"]
     assert done["run_id"]
     assert "[DONE]" not in response.text
     # 서비스가 질문의 배치 번호로 컨텍스트를 적재했다
@@ -175,23 +196,37 @@ async def test_empty_message_is_422(client: AsyncClient, database: Database) -> 
     assert response.status_code == 422
 
 
-async def test_no_batch_data_is_404_before_stream(client: AsyncClient, database: Database) -> None:
-    response = await client.post(URL, json={"message": "B8 수율 알려줘"})  # 빈 DB
+async def test_knowledge_question_on_empty_database(
+    client: AsyncClient,
+    database: Database,
+    scripted_chat: _ScriptedChat,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """배치 데이터가 하나도 없어도 규정 질문에는 답한다 (배치 데이터는 필요할 때만)."""
+    use_kgmp(monkeypatch, ["KGMP-p300-s1"])
+    scripted_chat.use(
+        ScriptedChatModel(
+            ChatPlan(intent="knowledge", batch_ref="none"),
+            one_call(lambda _t: call("search_regulation", {"query": "수율 일탈 조사"})),
+        )
+    )
 
-    assert response.status_code == 404
-    assert response.headers["content-type"].startswith("application/json")
+    response = await client.post(URL, json={"message": "수율 일탈은 어떻게 조사해?"})
+
+    name, done = _events(response)[-1]
+    assert name == "done"
+    assert [s["chunk_id"] for s in done["sources"]] == ["KGMP-p300-s1"]
 
 
 # ── 실제 Chat 그래프 + 대본 LLM ─────────────────────────────────────────────────
 
 
-@pytest.mark.usefixtures("restore_registry")
 async def test_compare_values_match_seed_and_follow_up_keeps_direction(
-    client: AsyncClient, database: Database
+    client: AsyncClient, database: Database, scripted_chat: _ScriptedChat
 ) -> None:
     """'B7과 B8의 타정 수율을 비교해 줘' → '그럼 셋업 시간은?' 에서 같은 두 배치·방향."""
     await _seed(database)
-    _use_scripted_model(
+    scripted_chat.use(
         ScriptedChatModel(
             ChatPlan(
                 intent="compare",
@@ -217,18 +252,18 @@ async def test_compare_values_match_seed_and_follow_up_keeps_direction(
     assert (row["base_value"], row["value"]) == (99.0, 96.506)  # seed 값
     assert row["diff"] == pytest.approx(96.506 - 99.0, abs=1e-3)
     assert "".join(c["text"] for n, c in events if n == "delta") == done["answer"]
-    assert done["context"]["batch_nos"] == ["B7", "B8"]
-    assert done["context"]["base_batch_no"] == "B7"
+    assert done["session"]["focus"]["batch_nos"] == ["B7", "B8"]
+    assert done["session"]["focus"]["base_batch_no"] == "B7"
 
-    # 후속 질문: 배치 없이 지표만 — 이전 done.context를 그대로 보낸다
-    _use_scripted_model(
+    # 후속 질문: 배치 없이 지표만 — 같은 thread_id만 보내면 서버가 맥락을 이어받는다
+    scripted_chat.use(
         ScriptedChatModel(
             ChatPlan(intent="lookup", metrics=["setup_duration_min"]), one_call(_compare_call)
         )
     )
 
     second = await client.post(
-        URL, json={"message": "그럼 셋업 시간은?", "context": done["context"]}
+        URL, json={"message": "그럼 셋업 시간은?", "thread_id": done["thread_id"]}
     )
 
     follow = _events(second)[-1]
@@ -237,14 +272,16 @@ async def test_compare_values_match_seed_and_follow_up_keeps_direction(
     assert (row["base_batch"], row["batch"]) == ("B7", "B8")  # 같은 두 배치, 같은 방향
     assert (row["variable"], row["base_value"], row["value"]) == ("setup_duration_min", 48, 212)
     assert row["diff"] == 164
-    assert follow[1]["context"]["base_batch_no"] == "B7"
+    assert follow[1]["session"]["focus"]["base_batch_no"] == "B7"
+    assert follow[1]["thread_id"] == done["thread_id"]
 
 
-@pytest.mark.usefixtures("restore_registry")
-async def test_nonexistent_batch_is_reported(client: AsyncClient, database: Database) -> None:
+async def test_nonexistent_batch_is_reported(
+    client: AsyncClient, database: Database, scripted_chat: _ScriptedChat
+) -> None:
     await _seed(database)
     model = ScriptedChatModel(ChatPlan(intent="lookup", batch_nos=["999"], metrics=["yield_pct"]))
-    _use_scripted_model(model)
+    scripted_chat.use(model)
 
     response = await client.post(URL, json={"message": "999번 배치 수율 알려줘"})
 
@@ -255,11 +292,12 @@ async def test_nonexistent_batch_is_reported(client: AsyncClient, database: Data
     assert model.agent_calls == 0  # 조회할 배치가 없으니 툴 루프를 돌지 않는다
 
 
-@pytest.mark.usefixtures("restore_registry")
-async def test_missing_measurement_is_not_zero(client: AsyncClient, database: Database) -> None:
+async def test_missing_measurement_is_not_zero(
+    client: AsyncClient, database: Database, scripted_chat: _ScriptedChat
+) -> None:
     """B5는 타정 요약 기록이 없다 → 셋업 시간 차이는 null, missing_value issue."""
     await _seed(database)
-    _use_scripted_model(
+    scripted_chat.use(
         ScriptedChatModel(
             ChatPlan(
                 intent="compare",

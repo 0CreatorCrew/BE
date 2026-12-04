@@ -1,8 +1,11 @@
-"""물어보기(Chat) 요청·응답·대화 맥락 DTO. api·services·agents 공용.
+"""물어보기(Chat) 요청·응답·세션 DTO. api·services·agents 공용.
 
-대화 기록은 서버에 저장하지 않는다. 서버는 응답(`done`)에 갱신된 `ChatContext`를 돌려주고,
-클라이언트는 다음 질문에 그것을 그대로 실어 보낸다. 후속 질문("그럼 평균 타정 압력은?")은
-이 맥락의 배치·비교 기준을 이어받고, 질문에 대상을 명시하면 그쪽이 우선한다.
+대화 맥락은 서버가 thread 단위로 관리한다 (에이전트 checkpointer). 세션에는
+- `focus`: 지금 보고 있는 대상(배치·비교 기준·지표).
+  후속 질문("그럼 평균 타정 압력은?")이 이어받는다.
+- `interest`: 대화 중 다룬 배치 목록 (여러 제품 가능). "지금까지 본 배치 모두"가 이것을 쓴다.
+- `recent_sources`: 최근 인용한 문헌.
+이 남고, 대화 메시지는 길어지면 요약(summary)으로 압축된다. 질문에 대상을 명시하면 그쪽이 우선한다.
 """
 
 from typing import Literal
@@ -12,15 +15,15 @@ from pydantic import BaseModel, Field
 from app.core.llm_models import OpenAIModelName
 
 MAX_CONTEXT_BATCHES = 10
-MAX_HISTORY_TURNS = 6
+MAX_RECENT_SOURCES = 5
 
 type ChatIntent = Literal["lookup", "compare", "analysis", "knowledge", "cause", "other"]
 """lookup: 운영 값 조회, compare: 배치 간 비교, analysis: 통계 분석(평소 값·상관·중요도),
 knowledge: 전문 지식·규정, cause: 원인 질문(…때문이야?), other: 그 밖"""
 
 
-class ChatContext(BaseModel):
-    """현재 대화의 대상. 이전 응답의 `done.context`를 그대로 보낸다."""
+class ChatFocus(BaseModel):
+    """지금 보고 있는 대상. 배치를 명시하지 않은 후속 질문이 이어받는다."""
 
     batch_nos: list[str] = Field(
         default=[], max_length=MAX_CONTEXT_BATCHES, description="대화 중인 배치 번호"
@@ -35,15 +38,9 @@ class ChatContext(BaseModel):
     intent: ChatIntent | None = Field(default=None, description="직전 질문의 의도")
 
 
-class ChatTurn(BaseModel):
-    """최근 대화 한 턴 (선택). 대명사·생략을 해석하는 데만 쓴다."""
-
-    role: Literal["user", "assistant"]
-    content: str = Field(min_length=1, max_length=4000)
-
-
 type ChatIssueKind = Literal[
     "batch_not_found",  # DB에 없는 배치
+    "batch_unchecked",  # 질문에서 번호를 읽지 못해 DB 확인을 못 한 배치
     "batch_out_of_scope",  # 있지만 분석 범위 밖 (다른 제품, 공정 기록 없음)
     "missing_value",  # 배치는 있지만 그 측정값 기록이 없음 (0으로 계산하지 않음)
     "unknown_metric",  # 분석 데이터에 없는 지표
@@ -75,7 +72,10 @@ class ChatSource(BaseModel):
 
 
 class ChatComparison(BaseModel):
-    """배치 비교 한 줄 (compare_batches 결과). diff = value − base_value, 기록 없으면 null."""
+    """배치 비교 한 줄 (compare_batches·compare_across_products 결과).
+
+    diff = value − base_value, 기록 없으면 null. 제품·공정이 다르면 `same_scope=false`.
+    """
 
     variable: str
     label: str
@@ -86,13 +86,45 @@ class ChatComparison(BaseModel):
     value: float | None
     diff: float | None
     pct_change: float | None
+    base_scope: str | None = Field(default=None, description="기준 배치의 제품 · 공정")
+    scope: str | None = Field(default=None, description="대상 배치의 제품 · 공정")
+    same_scope: bool = True
+
+
+class InterestBatch(BaseModel):
+    """대화 중 다룬 배치 (관심 배치)."""
+
+    batch_no: str
+    product_code: str | None = None
+    process_name: str | None = None
+    last_turn: int = Field(default=0, description="마지막으로 다룬 턴 번호")
+
+
+class ChatSessionMemory(BaseModel):
+    """thread 단위 세션 메모리 (checkpointer에 dict로 저장). 압축과 무관하게 보존된다."""
+
+    turn: int = 0
+    focus: ChatFocus | None = None
+    interest: list[InterestBatch] = []
+    recent_sources: list[ChatSource] = []
+
+    def interest_batch_nos(self) -> list[str]:
+        return [b.batch_no for b in self.interest]
+
+
+class ChatSessionView(BaseModel):
+    """화면용 세션 요약 (done·스레드 조회)."""
+
+    focus: ChatFocus | None = None
+    interest_batches: list[InterestBatch] = []
+    summarized: bool = Field(default=False, description="이전 대화가 요약으로 압축됐는지")
 
 
 class ChatResult(BaseModel):
     answer: str
     intent: ChatIntent
     needs_clarification: bool = False
-    context: ChatContext = Field(description="다음 질문에 그대로 보낼 대화 맥락")
+    session: ChatSessionView = Field(description="이번 답 뒤의 세션 (지금 대상, 관심 배치)")
     sources: list[ChatSource] = []
     issues: list[ChatIssue] = []
     comparisons: list[ChatComparison] = []
@@ -106,11 +138,10 @@ class ChatMessageRequest(BaseModel):
     message: str = Field(
         min_length=1, max_length=2000, examples=["850번과 851번의 타정 수율을 비교해 줘"]
     )
-    context: ChatContext | None = Field(
-        default=None, description="이전 응답 done.context를 그대로. 첫 질문이면 생략"
-    )
-    history: list[ChatTurn] = Field(
-        default=[], max_length=MAX_HISTORY_TURNS, description="최근 대화 (선택, 최대 6턴)"
+    thread_id: str | None = Field(
+        default=None,
+        max_length=64,
+        description="대화 ID. 같은 값으로 보내면 서버가 이전 대화 맥락에 이어서 답한다",
     )
     model: OpenAIModelName | None = Field(
         default=None, description="사용할 LLM. 없으면 서버의 DEFAULT_MODEL"
@@ -137,9 +168,10 @@ class ChatDelta(BaseModel):
 
 
 class ChatDone(ChatResult):
-    """완료. 답 전체·출처·데이터 상태·다음 맥락."""
+    """완료. 답 전체·출처·데이터 상태·세션."""
 
     run_id: str
+    thread_id: str
 
 
 class ChatError(BaseModel):

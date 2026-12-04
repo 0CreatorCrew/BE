@@ -4,6 +4,7 @@
 - 조회·계산 툴: `build_context_tools(context_key)` — 배치 값·기록 찾기, 배치 차이·집계.
   계산은 `lookup` 모듈.
 - 둘 다: `build_investigation_tools(context_key)`.
+- 여러 제품·공정: `build_cross_scope_tools(contexts_key)` — 컨텍스트 목록에서 기록값 비교.
 - 문서 툴: `search_regulation` — KGMP 고시 검색 (state 불필요).
 
 컨텍스트 툴은 state[context_key]의 InvestigationContext만 읽는다.
@@ -21,7 +22,7 @@ from app.agents.tools._tooling import (
     format_tool_error,
     parse_tool_error,
 )
-from app.agents.tools.context_tools import build_context_tools
+from app.agents.tools.context_tools import build_context_tools, build_cross_scope_tools
 from app.agents.tools.document_tools import search_regulation
 from app.agents.tools.stats_tools import build_stats_tools
 
@@ -35,6 +36,7 @@ __all__ = [
     "DEFAULT_CONTEXT_KEY",
     "as_context",
     "build_context_tools",
+    "build_cross_scope_tools",
     "build_investigation_tools",
     "build_stats_tools",
     "format_tool_error",

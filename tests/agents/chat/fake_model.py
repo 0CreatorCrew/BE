@@ -73,6 +73,11 @@ class ScriptedChatModel:
         self.bound_tools: list[str] = []
         self.respond_prompts: list[str] = []
 
+    @staticmethod
+    def done() -> AIMessage:
+        """툴 루프를 끝내는 응답."""
+        return AIMessage(content="조회 끝")
+
     def with_structured_output(self, schema: type[BaseModel]) -> RunnableLambda:
         assert schema is ChatPlan
 

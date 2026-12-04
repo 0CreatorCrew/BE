@@ -133,6 +133,30 @@ class InvestigationContext(BaseModel):
         ]
 
 
+class BatchContextSet(BaseModel):
+    """여러 제품·공정의 배치를 함께 다룰 때 (물어보기). 그룹(제품 × 공정)마다 컨텍스트 하나.
+
+    각 컨텍스트의 `missing_batch_nos`·`excluded_batches`에도 같은 값이 들어 있어
+    어느 컨텍스트로 조회해도 없는 배치·범위 밖 배치를 구별해 알린다.
+    """
+
+    contexts: list[InvestigationContext] = []
+    missing_batch_nos: list[str] = Field(default=[], description="DB에 없는 배치 번호")
+    excluded_batches: dict[str, str] = Field(
+        default={}, description="DB에는 있지만 다루지 못하는 배치 → 사유"
+    )
+
+    def context_of(self, batch_no: str) -> InvestigationContext | None:
+        """그 배치를 대상(focus 행)으로 둔 컨텍스트, 없으면 표에 그 배치가 있는 첫 컨텍스트."""
+        for ctx in self.contexts:
+            if batch_no in ctx.table.focus_row_ids:
+                return ctx
+        for ctx in self.contexts:
+            if batch_no in ctx.table.row_ids:
+                return ctx
+        return None
+
+
 class EvidenceRef(BaseModel):
     """근거 출처. 물어보기의 '출처', CAPA '문서 근거', 보고서 칸 출처가 같은 형식을 쓴다."""
 

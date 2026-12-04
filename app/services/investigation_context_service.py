@@ -18,6 +18,7 @@ from app.core import batch_variables
 from app.core.exceptions import BatchDataNotFoundError, IncidentNotFoundError
 from app.repositories.batch_analysis_repository import BatchAnalysisRepository, Row
 from app.schemas.investigation import (
+    BatchContextSet,
     BatchFacts,
     ComparisonScope,
     FocusBatch,
@@ -27,6 +28,7 @@ from app.schemas.investigation import (
 from app.schemas.stats import FeatureTable
 
 DEFAULT_MAX_BATCHES = 200
+DEFAULT_MAX_GROUPS = 3
 
 
 def _group(rows: list[Row]) -> dict[int, list[str]]:
@@ -163,6 +165,57 @@ class InvestigationContextService:
             keep_empty_columns=True,
         )
         return ctx.model_copy(update={"missing_batch_nos": missing, "excluded_batches": excluded})
+
+    async def build_batch_contexts(
+        self,
+        batch_nos: Sequence[str],
+        *,
+        process_name: str | None = None,
+        max_groups: int = DEFAULT_MAX_GROUPS,
+        max_batches: int = DEFAULT_MAX_BATCHES,
+    ) -> BatchContextSet:
+        """여러 제품의 배치를 함께 다룰 때 (물어보기 세션의 관심 배치).
+
+        - 배치를 (제품, 공정) 그룹으로 묶고 그룹마다 `build_batch_context`와 같은 방식으로
+          컨텍스트를 만든다. 공정은 `process_name`이 있으면 그 공정, 없으면 수율이 기록된 공정.
+        - 그룹은 요청 순서로 최대 `max_groups`개. 넘치는 배치와 그 공정 기록이 없는 배치는
+          `excluded_batches`, DB에 없는 번호는 `missing_batch_nos`.
+        - 대상이 없으면 빈 세트 (지식 질문처럼 배치 데이터가 필요 없는 경우, 빈 DB 포함).
+        """
+        requested = list(dict.fromkeys(b.strip() for b in batch_nos if b.strip()))
+        if not requested:
+            return BatchContextSet()
+        steps_by_batch = _group_steps(await self._repository.find_batch_steps(requested))
+        missing = [b for b in requested if b not in steps_by_batch]
+
+        groups: dict[tuple[int, int], list[Row]] = {}
+        excluded: dict[str, str] = {}
+        for batch in (b for b in requested if b in steps_by_batch):
+            step = _pick_step(steps_by_batch[batch], process_name)
+            if step is None:
+                excluded[batch] = f"{process_name or '분석할'} 공정 기록 없음"
+                continue
+            key = (step["product_id"], step["process_id"])
+            if key not in groups and len(groups) >= max_groups:
+                excluded[batch] = f"한 번에 다룰 수 있는 제품·공정 {max_groups}개 초과"
+                continue
+            groups.setdefault(key, []).append(step)
+
+        contexts = []
+        for steps in groups.values():
+            ctx = await self._assemble(
+                steps[0],
+                focus_batch_nos=[row["batch_no"] for row in steps],
+                extra_order_ids=[row["order_id"] for row in steps],
+                max_batches=max_batches,
+                keep_empty_columns=True,
+            )
+            contexts.append(
+                ctx.model_copy(update={"missing_batch_nos": missing, "excluded_batches": excluded})
+            )
+        return BatchContextSet(
+            contexts=contexts, missing_batch_nos=missing, excluded_batches=excluded
+        )
 
     async def _latest_anchor(self, process_name: str | None) -> Row:
         """대상 배치로 범위를 못 정하면 가장 최근 배치의 범위. 공정 이름은 가능하면 따른다."""

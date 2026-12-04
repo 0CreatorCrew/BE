@@ -31,7 +31,7 @@ from app.models import (
     ProductStandard,
 )
 from app.repositories.batch_analysis_repository import BatchAnalysisRepository
-from app.schemas.investigation import InvestigationContext
+from app.schemas.investigation import BatchContextSet, InvestigationContext
 from app.services.investigation_context_service import InvestigationContextService
 
 pytestmark = pytest.mark.anyio
@@ -424,3 +424,46 @@ async def test_build_batch_context_unknown_process(database: Database) -> None:
 async def test_build_batch_context_empty_database(database: Database) -> None:
     with pytest.raises(BatchDataNotFoundError):
         await _build_batches(database, ["B8"])
+
+
+async def _build_sets(db: Database, batch_nos: list[str], **kwargs) -> BatchContextSet:
+    async with aclosing(db.session()) as sessions:
+        async for session in sessions:
+            service = InvestigationContextService(BatchAnalysisRepository(session))
+            result = await service.build_batch_contexts(batch_nos, **kwargs)
+    return result
+
+
+async def test_build_batch_contexts_groups_by_product(database: Database) -> None:
+    await _seed(database)
+
+    data = await _build_sets(database, ["B8", "X1", "999", "B7"])
+
+    assert [c.scope.product_code for c in data.contexts] == ["13", "17"]
+    ours, theirs = data.contexts
+    assert ours.table.focus_row_ids == ["B8", "B7"]
+    assert theirs.table.focus_row_ids == ["X1"]
+    assert theirs.table.features["yield_pct"][theirs.table.row_ids.index("X1")] == 99.0
+    assert data.missing_batch_nos == ["999"]
+    assert data.excluded_batches == {}
+    assert data.context_of("X1") is theirs and data.context_of("B8") is ours
+    # 어느 컨텍스트로 조회해도 없는 배치를 구별할 수 있다
+    assert ours.missing_batch_nos == theirs.missing_batch_nos == ["999"]
+
+
+async def test_build_batch_contexts_limits_groups(database: Database) -> None:
+    await _seed(database)
+
+    data = await _build_sets(database, ["B8", "X1"], max_groups=1)
+
+    assert [c.scope.product_code for c in data.contexts] == ["13"]
+    assert data.excluded_batches == {"X1": "한 번에 다룰 수 있는 제품·공정 1개 초과"}
+
+
+async def test_build_batch_contexts_without_batches(database: Database) -> None:
+    """배치가 없으면(지식 질문) 빈 세트. 빈 DB에서도 오류가 아니다."""
+    assert await _build_sets(database, []) == BatchContextSet()
+
+    data = await _build_sets(database, ["B8"])  # 빈 DB
+
+    assert data.contexts == [] and data.missing_batch_nos == ["B8"]

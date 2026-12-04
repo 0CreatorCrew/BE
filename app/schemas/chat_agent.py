@@ -4,9 +4,13 @@
 - 결정적으로 해석한 대상: `ChatTargets`
 """
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 from app.schemas.chat import ChatIntent
+
+type BatchRef = Literal["focus", "interest_all", "none"]
 
 
 class ChatPlan(BaseModel):
@@ -18,6 +22,12 @@ class ChatPlan(BaseModel):
     )
     batch_nos: list[str] = Field(
         default=[], description="질문에 쓰인 배치 번호만 (예: ['850', '851']). 언급 순서대로"
+    )
+    batch_ref: BatchRef = Field(
+        default="focus",
+        description="배치를 쓰지 않은 질문이 가리키는 대상. focus: 지금 보던 배치(기본), "
+        "interest_all: '지금까지 본 배치 모두'처럼 대화에서 다룬 배치 전체, "
+        "none: 배치와 무관한 질문 (규정·일반 지식 등)",
     )
     base_batch_no: str | None = Field(
         default=None,
@@ -50,3 +60,10 @@ class ChatTargets(BaseModel):
     factors: list[str] = Field(default=[], description="변수로 해석된 원인 요인")
     unknown_factors: list[str] = Field(default=[], description="분석 데이터에 없는 원인 요인")
     carried_over: bool = Field(default=False, description="배치를 이전 맥락에서 이어받았는지")
+    batch_scopes: dict[str, str] = Field(
+        default={}, description="배치 → 제품 · 공정 (여러 제품을 함께 다룰 때 구별용)"
+    )
+    cross_scope: bool = Field(
+        default=False,
+        description="대상 배치가 둘 이상의 제품·공정에 걸침 → compare_across_products",
+    )

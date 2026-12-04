@@ -9,10 +9,15 @@ import json
 import pytest
 
 from app.agents.chat.targets import NEEDS_COMPARE_PROMPT
-from app.agents.tools import document_tools, lookup
+from app.agents.tools import lookup
 from app.schemas.chat_agent import ChatPlan
-from app.schemas.vector_search import ClauseContext, KgmpChunk, KgmpKind, KgmpSearchHit
-from tests.agents.chat.conftest import make_chat_context, run_chat, value
+from tests.agents.chat.conftest import (
+    ChatConversation,
+    make_chat_context,
+    run_chat,
+    use_kgmp,
+    value,
+)
 from tests.agents.chat.fake_model import ScriptedChatModel, call, one_call
 
 pytestmark = pytest.mark.anyio
@@ -79,7 +84,7 @@ async def test_batch_comparison_values_match_data() -> None:
     assert (row.base_batch, row.batch, row.variable) == ("850", "851", "yield_pct")
     assert (row.base_value, row.value) == (round(base, 3), round(target, 3))
     assert row.diff == round(target - base, 3)
-    assert result.context.model_dump() == {
+    assert result.session.focus.model_dump() == {
         "batch_nos": ["850", "851"],
         "base_batch_no": "850",
         "process_name": "타정",
@@ -91,7 +96,8 @@ async def test_batch_comparison_values_match_data() -> None:
 async def test_follow_up_question_keeps_batches_and_direction() -> None:
     """'850번과 851번의 타정 수율을 비교해 줘' → '그럼 평균 타정 압력은?'"""
     ctx = make_chat_context()
-    first = await run_chat(
+    chat = ChatConversation()
+    await chat.ask(
         ScriptedChatModel(
             ChatPlan(
                 intent="compare",
@@ -101,24 +107,26 @@ async def test_follow_up_question_keeps_batches_and_direction() -> None:
             ),
             one_call(_compare_call),
         ),
-        ctx,
         "850번과 851번의 타정 수율을 비교해 줘",
+        ctx,
     )
     follow_model = ScriptedChatModel(
         ChatPlan(intent="lookup", metrics=["main_comp_force_mean"]), one_call(_compare_call)
     )
 
-    second = await run_chat(follow_model, ctx, "그럼 평균 타정 압력은?", prior=first.result.context)
+    second = await chat.ask(follow_model, "그럼 평균 타정 압력은?", ctx)
 
     [row] = second.result.comparisons
     assert (row.base_batch, row.batch) == ("850", "851")  # 같은 두 배치, 같은 방향
     assert row.variable == "main_comp_force_mean"
     assert row.diff == 1.5  # 13.5 − 12.0
-    assert second.result.context.batch_nos == ["850", "851"]
-    assert second.result.context.base_batch_no == "850"
-    assert second.result.context.metrics == ["main_comp_force_mean"]
-    # 질문 이해 단계는 이전 맥락을 받는다
-    assert '"base_batch_no": "850"' in follow_model.understand_prompts[0]
+    focus = second.result.session.focus
+    assert (focus.batch_nos, focus.base_batch_no) == (["850", "851"], "850")
+    assert focus.metrics == ["main_comp_force_mean"]
+    # 질문 이해 단계는 서버 세션(focus)과 이전 대화를 받는다
+    prompt = follow_model.understand_prompts[0]
+    assert '"base_batch_no": "850"' in prompt
+    assert "850번과 851번의 타정 수율을 비교해 줘" in prompt
 
 
 # ── 원인 질문 ──────────────────────────────────────────────────────────────────
@@ -135,39 +143,10 @@ async def test_cause_without_evidence_is_not_confirmed() -> None:
     assert [i.kind for i in result.issues] == ["insufficient_evidence"]
     assert model.agent_calls == 0 and model.respond_prompts == []  # LLM이 원인을 지어낼 틈이 없다
     assert run.answer_deltas == [result.answer]  # 정해진 문장도 답변 조각으로 나간다
-    assert result.context.batch_nos == ["851"]
+    assert result.session.focus.batch_nos == ["851"]
 
 
 # ── 전문 지식 ──────────────────────────────────────────────────────────────────
-
-
-class _FakeKgmp:
-    def __init__(self, chunk_ids: list[str]) -> None:
-        self.chunk_ids = chunk_ids
-
-    async def search_kgmp(self, query, *, limit, kinds=None, score_threshold=None):
-        return [
-            KgmpSearchHit(
-                point_id=i,
-                score=0.9 - i * 0.01,
-                chunk=KgmpChunk(
-                    id=chunk_id,
-                    kind=KgmpKind.MANUFACTURE.value,
-                    document_id="doc-1",
-                    location=f"PDF {300 + i}쪽",
-                    heading="공정 관리",
-                    text="제조공정 중 수율을 확인하고 기준을 벗어나면 조사한다.",
-                    clause_context=[ClauseContext(id="c", text="[별표 1]")],
-                ),
-            )
-            for i, chunk_id in enumerate(self.chunk_ids)
-        ]
-
-
-def _use_kgmp(monkeypatch: pytest.MonkeyPatch, chunk_ids: list[str]) -> None:
-    monkeypatch.setattr(
-        document_tools, "get_vector_search_repository", lambda _settings: _FakeKgmp(chunk_ids)
-    )
 
 
 def _knowledge_model() -> ScriptedChatModel:
@@ -178,7 +157,7 @@ def _knowledge_model() -> ScriptedChatModel:
 
 
 async def test_knowledge_sources_match_search_results(monkeypatch: pytest.MonkeyPatch) -> None:
-    _use_kgmp(monkeypatch, ["KGMP-p300-s1", "KGMP-p301-s2"])
+    use_kgmp(monkeypatch, ["KGMP-p300-s1", "KGMP-p301-s2"])
 
     run = await run_chat(_knowledge_model(), make_chat_context(()), "수율 일탈은 어떻게 조사해?")
 
@@ -190,7 +169,7 @@ async def test_knowledge_sources_match_search_results(monkeypatch: pytest.Monkey
 
 
 async def test_knowledge_no_results(monkeypatch: pytest.MonkeyPatch) -> None:
-    _use_kgmp(monkeypatch, [])
+    use_kgmp(monkeypatch, [])
 
     run = await run_chat(_knowledge_model(), make_chat_context(()), "타정기 색깔 규정은?")
 

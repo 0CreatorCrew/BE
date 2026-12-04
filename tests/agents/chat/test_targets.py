@@ -1,17 +1,24 @@
 """resolve_targets — 질문 이해 + 이전 맥락 → 확정 대상·경로 (결정적)."""
 
-from app.agents.chat.targets import NEEDS_COMPARE_PROMPT, resolve_targets
-from app.schemas.chat import ChatContext
+from app.agents.chat.targets import NEEDS_COMPARE_PROMPT
+from app.agents.chat.targets import resolve_targets as _resolve
+from app.schemas.chat import ChatFocus, ChatSessionMemory
 from app.schemas.chat_agent import ChatPlan
-from tests.agents.chat.conftest import make_chat_context
+from tests.agents.chat.conftest import as_data, make_chat_context
 
-COMPARED = ChatContext(
-    batch_nos=["850", "851"],
-    base_batch_no="850",
-    process_name="타정",
-    metrics=["yield_pct"],
-    intent="compare",
+COMPARED = ChatSessionMemory(
+    focus=ChatFocus(
+        batch_nos=["850", "851"],
+        base_batch_no="850",
+        process_name="타정",
+        metrics=["yield_pct"],
+        intent="compare",
+    )
 )
+
+
+def resolve_targets(plan, session, ctx):
+    return _resolve(plan, session or ChatSessionMemory(), as_data(ctx))
 
 
 def test_compare_question_sets_base_and_targets() -> None:
@@ -80,7 +87,10 @@ def test_missing_and_out_of_scope_batches_are_distinguished() -> None:
     assert kinds == [
         ("batch_not_found", ["999"]),
         ("batch_out_of_scope", ["X01"]),
-        ("batch_out_of_scope", ["700"]),
+        (
+            "batch_unchecked",
+            ["700"],
+        ),  # 서비스가 DB 확인을 못 한 번호 — '범위 밖'으로 단정하지 않는다
     ]
     assert "다른 제품" in resolution.issues[1].message
     assert resolution.route == "agent"  # 남은 배치(850)로 답한다

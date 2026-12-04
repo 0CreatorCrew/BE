@@ -2,13 +2,18 @@
 
 from collections.abc import Sequence
 from typing import Any
+from uuid import uuid4
 
+import pytest
 from langchain_core.messages import AIMessageChunk
+from langgraph.checkpoint.memory import InMemorySaver
 
 from app.agents.chat.graph import build_chat_graph
+from app.agents.tools import document_tools
 from app.core.batch_variables import FIXED_VARIABLES
-from app.schemas.chat import ChatContext, ChatResult
-from app.schemas.investigation import InvestigationContext
+from app.schemas.chat import ChatResult, ChatSessionMemory
+from app.schemas.investigation import BatchContextSet, InvestigationContext
+from app.schemas.vector_search import ClauseContext, KgmpChunk, KgmpKind, KgmpSearchHit
 from tests.agents.chat.fake_model import ScriptedChatModel
 from tests.agents.tools.conftest import make_context
 
@@ -60,21 +65,34 @@ class ChatRun:
         return "".join(text for node, text in self.tokens if node == "respond")
 
 
-async def run_chat(
-    model: ScriptedChatModel,
-    ctx: InvestigationContext,
-    question: str,
-    *,
-    prior: ChatContext | None = None,
-    max_tool_calls: int | None = None,
-) -> ChatRun:
-    graph = build_chat_graph(lambda _name: model)
-    configurable: dict[str, Any] = {"model": "fake"}
-    if max_tool_calls is not None:
-        configurable["chat_max_tool_calls"] = max_tool_calls
+def as_data(ctx: InvestigationContext | BatchContextSet | None) -> BatchContextSet:
+    """테스트용: 컨텍스트 하나(또는 없음) → 서비스가 넘기는 BatchContextSet."""
+    if ctx is None:
+        return BatchContextSet()
+    if isinstance(ctx, BatchContextSet):
+        return ctx
+    return BatchContextSet(
+        contexts=[ctx],
+        missing_batch_nos=ctx.missing_batch_nos,
+        excluded_batches=ctx.excluded_batches,
+    )
+
+
+def turn_input(question: str, data: BatchContextSet) -> dict[str, Any]:
+    """ChatService.prepare가 넣는 턴 입력과 같은 모양."""
+    return {
+        "question": question,
+        "chat_contexts": data.contexts,
+        "missing_batch_nos": data.missing_batch_nos,
+        "excluded_batches": data.excluded_batches,
+        "tool_calls_used": 0,
+    }
+
+
+async def _stream(graph, state: dict[str, Any], configurable: dict[str, Any]) -> ChatRun:
     run = ChatRun()
     async for mode, event in graph.astream(
-        {"chat_context": ctx, "question": question, "history": [], "prior": prior},
+        state,
         config={"configurable": configurable},
         stream_mode=["custom", "messages", "values"],
     ):
@@ -93,3 +111,77 @@ async def run_chat(
             run.state = event
     run.result = run.state.get("result")
     return run
+
+
+async def run_chat(
+    model: ScriptedChatModel,
+    ctx: InvestigationContext | BatchContextSet | None,
+    question: str,
+    *,
+    session: ChatSessionMemory | None = None,
+    max_tool_calls: int | None = None,
+) -> ChatRun:
+    """한 턴 (checkpointer 없음). 세션은 `session`으로 직접 넣는다."""
+    graph = build_chat_graph(lambda _name: model)
+    configurable: dict[str, Any] = {"model": "fake"}
+    if max_tool_calls is not None:
+        configurable["chat_max_tool_calls"] = max_tool_calls
+    state = turn_input(question, as_data(ctx))
+    if session is not None:
+        state["session"] = session.model_dump(mode="json")
+    return await _stream(graph, state, configurable)
+
+
+class ChatConversation:
+    """같은 thread_id로 여러 턴 (InMemorySaver). 턴마다 대본 모델을 바꿀 수 있다."""
+
+    def __init__(self, **configurable: Any) -> None:
+        self.model: ScriptedChatModel | None = None
+        self.graph = build_chat_graph(lambda _name: self.model)
+        self.graph.checkpointer = InMemorySaver()
+        self.configurable = {"model": "fake", "thread_id": str(uuid4()), **configurable}
+
+    async def ask(
+        self,
+        model: ScriptedChatModel,
+        question: str,
+        ctx: InvestigationContext | BatchContextSet | None,
+    ) -> ChatRun:
+        self.model = model
+        return await _stream(self.graph, turn_input(question, as_data(ctx)), self.configurable)
+
+    async def state(self) -> dict[str, Any]:
+        snapshot = await self.graph.aget_state({"configurable": self.configurable})
+        return dict(snapshot.values)
+
+
+# ── 가짜 KGMP 검색 ─────────────────────────────────────────────────────────────
+
+
+class _FakeKgmp:
+    def __init__(self, chunk_ids: list[str]) -> None:
+        self.chunk_ids = chunk_ids
+
+    async def search_kgmp(self, query, *, limit, kinds=None, score_threshold=None):
+        return [
+            KgmpSearchHit(
+                point_id=i,
+                score=0.9 - i * 0.01,
+                chunk=KgmpChunk(
+                    id=chunk_id,
+                    kind=KgmpKind.MANUFACTURE.value,
+                    document_id="doc-1",
+                    location=f"PDF {300 + i}쪽",
+                    heading="공정 관리",
+                    text="제조공정 중 수율을 확인하고 기준을 벗어나면 조사한다.",
+                    clause_context=[ClauseContext(id="c", text="[별표 1]")],
+                ),
+            )
+            for i, chunk_id in enumerate(self.chunk_ids)
+        ]
+
+
+def use_kgmp(monkeypatch: pytest.MonkeyPatch, chunk_ids: list[str]) -> None:
+    monkeypatch.setattr(
+        document_tools, "get_vector_search_repository", lambda _settings: _FakeKgmp(chunk_ids)
+    )

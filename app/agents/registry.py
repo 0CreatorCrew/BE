@@ -111,7 +111,8 @@ def _register_agents() -> None:
         Agent(
             description="물어보기: 운영 정보 조회·배치 비교·규정 검색 (SSE 답변)",
             graph_like=chat_graph,
-            chat=False,
+            chat=False,  # 입력 데이터를 서비스가 만든다 → /agents/* 대화형 API에는 숨긴다
+            memory=True,  # thread 단위 세션 (대화·요약·관심 배치)
         ),
     )
 

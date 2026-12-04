@@ -252,6 +252,88 @@ async def compare_batches(
     }
 
 
+CROSS_SCOPE_NOTE = (
+    "제품·공정이 다른 배치는 기록값만 나란히 본다. 평소 값·통계 비교는 같은 제품·공정 안에서만 한다"
+)
+
+
+def _locate(contexts: Sequence[InvestigationContext], batch: str) -> InvestigationContext:
+    """그 배치를 대상으로 둔 컨텍스트(없으면 표에 있는 컨텍스트).
+
+    어디에도 없으면 이유(없는 배치·범위 밖)를 구별해 오류."""
+    for ctx in contexts:
+        if batch in ctx.table.focus_row_ids:
+            return ctx
+    for ctx in contexts:
+        if batch in ctx.table.row_ids:
+            return ctx
+    _resolve_batches(contexts[0], [batch])  # batch_not_found / batch_out_of_scope로 올린다
+    raise AssertionError("unreachable")
+
+
+async def compare_across_scopes(
+    contexts: Sequence[InvestigationContext],
+    *,
+    base_batch_no: str,
+    batch_nos: Sequence[str],
+    variables: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """제품·공정이 다를 수 있는 배치들의 기록값 비교. 형식은 `compare_batches`와 같고
+    행마다 제품·공정이 붙는다. 그 제품 데이터에 없는 변수는 기록 없음(null)으로 둔다."""
+    if not contexts:
+        raise ContextLookupError("비교할 배치 데이터가 없습니다.")
+    resolved = list(dict.fromkeys(normalize_batch_no(b) for b in [base_batch_no, *batch_nos]))
+    if len(resolved) > MAX_BATCHES_PER_CALL:
+        raise ContextLookupError(f"한 번에 {MAX_BATCHES_PER_CALL}개 배치까지 조회할 수 있습니다.")
+    base, others = resolved[0], resolved[1:]
+    if not others:
+        raise ContextLookupError("비교할 대상 배치가 없습니다 (기준 배치와 다른 배치를 주세요).")
+    base_ctx = _locate(contexts, base)
+    located = {b: _locate(contexts, b) for b in others}
+    names = [base_ctx.outcome] if variables is None else _resolve(base_ctx, variables)
+
+    def value(ctx: InvestigationContext, name: str, batch: str) -> float | None:
+        return _value(ctx, name, batch) if name in ctx.table.features else None
+
+    def scope(ctx: InvestigationContext) -> str:
+        return f"{ctx.scope.product_code} · {ctx.scope.process_name}"
+
+    rows = []
+    missing = []
+    for name in names:
+        base_value = value(base_ctx, name, base)
+        for batch in others:
+            ctx = located[batch]
+            batch_value = value(ctx, name, batch)
+            absent = [b for b, v in ((base, base_value), (batch, batch_value)) if v is None]
+            diff = None if absent else batch_value - base_value
+            pct = None if diff is None or base_value == 0 else diff / abs(base_value) * 100
+            rows.append(
+                {
+                    **_var(base_ctx, name),
+                    "base_batch": base,
+                    "base_scope": scope(base_ctx),
+                    "base_value": _num(base_value),
+                    "batch": batch,
+                    "scope": scope(ctx),
+                    "value": _num(batch_value),
+                    "diff": _num(diff),
+                    "pct_change": _num(pct),
+                    "same_scope": ctx is base_ctx,
+                }
+            )
+            if absent:
+                missing.append({**_var(base_ctx, name), "batches": absent})
+    return {
+        "base_batch": base,
+        "batches": others,
+        "direction": f"diff = 대상 배치 값 − 기준 배치({base}) 값",
+        "rows": rows,
+        "missing": missing,
+        "note": f"{MISSING_NOTE}. {CROSS_SCOPE_NOTE}",
+    }
+
+
 async def aggregate_values(
     ctx: InvestigationContext,
     *,

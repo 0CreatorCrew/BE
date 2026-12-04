@@ -3,11 +3,14 @@
 | 노드 | 방식 |
 |---|---|
 | understand | LLM 구조화 출력 `ChatPlan` (토큰은 답변으로 내보내지 않음) |
-| resolve | 결정적. 이전 맥락과 합쳐 대상 확정·배치 상태 구별·경로 결정 (`resolve_targets`) |
+| resolve | 결정적. 세션과 합쳐 대상·배치 상태·활성 컨텍스트·경로 결정 (`resolve_targets`) |
 | answer_directly | 결정적 문장 (확인 질문, 배치 없음, 원인 확정 불가) |
 | agent ⇄ tools | 공용 툴 ReAct 루프 (토큰은 답변으로 내보내지 않음) |
 | respond | 툴 결과로 최종 답변 LLM 1회 — 이 노드의 토큰만 답변 조각(delta)으로 나간다 |
-| finalize | 결정적. 툴 기록에서 출처·데이터 상태·비교 표·다음 맥락을 모아 `ChatResult` |
+| finalize | 결정적. 툴 기록에서 출처·데이터 상태·비교 표 → `ChatResult`, 세션 갱신, 대화 기록 |
+
+대화 기록(`messages`)과 툴 루프(`work`)는 분리한다. 세션에는 질문·최종 답만 남고,
+툴 결과·컨텍스트 같은 턴 임시 값은 finalize가 비운다.
 """
 
 import json
@@ -15,25 +18,27 @@ from collections.abc import Callable
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
+from langgraph.graph.message import REMOVE_ALL_MESSAGES
 
 from app.agents.chat import prompts
-from app.agents.chat.state import CONTEXT_KEY, ChatState
-from app.agents.chat.targets import resolve_targets
+from app.agents.chat.state import CONTEXT_KEY, CONTEXTS_KEY, ChatState, session_of
+from app.agents.chat.targets import resolve_targets, update_session
 from app.agents.messages import answered_messages, tool_call_log
 from app.agents.progress import SKIP_STREAM_TAG, emit_answer, emit_step
-from app.agents.tools import as_context, parse_tool_error
+from app.agents.tools import as_context, parse_tool_error, search_regulation
 from app.schemas.chat import (
     ChatComparison,
-    ChatContext,
     ChatIssue,
     ChatIssueKind,
     ChatResult,
+    ChatSessionView,
     ChatSource,
 )
-from app.schemas.chat_agent import ChatPlan, ChatTargets
+from app.schemas.chat_agent import ChatPlan
+from app.schemas.investigation import BatchContextSet
 
 type ModelFactory = Callable[[str], BaseChatModel]
 
@@ -49,6 +54,7 @@ TOOL_STATUS: dict[str, str] = {
     "get_batch_records": "배치 기록을 확인하고 있어요",
     "find_batches": "같은 로트·설비 배치를 찾고 있어요",
     "compare_batches": "배치를 비교하고 있어요",
+    "compare_across_products": "다른 제품 배치와 비교하고 있어요",
     "aggregate_values": "배치 값을 집계하고 있어요",
     "list_variables": "분석할 수 있는 데이터를 확인하고 있어요",
     "compare_to_usual": "평소 값과 비교하고 있어요",
@@ -141,7 +147,7 @@ def collect_tool_outcomes(
                 )
             for hit in body.get("results", []):
                 sources.setdefault(hit["chunk_id"], ChatSource.model_validate(hit))
-        elif name == "compare_batches":
+        elif name in ("compare_batches", "compare_across_products"):
             comparisons.extend(ChatComparison.model_validate(row) for row in body.get("rows", []))
             issues.extend(_missing_issue(name, body.get("missing", [])))
         elif name == "get_batch_values":
@@ -171,16 +177,36 @@ def _dedupe(issues: list[ChatIssue]) -> list[ChatIssue]:
     return result
 
 
-def next_context(targets: ChatTargets, comparisons: list[ChatComparison]) -> ChatContext:
-    """다음 질문에 이어 줄 맥락. 비교했다면 실제로 쓴 지표를 남긴다."""
-    metrics = targets.metrics or list(dict.fromkeys(c.variable for c in comparisons))
-    return ChatContext(
-        batch_nos=targets.batch_nos,
-        base_batch_no=targets.base_batch_no,
-        process_name=targets.process_name,
-        metrics=metrics,
-        intent=targets.intent,
+def batch_data(state: ChatState) -> BatchContextSet:
+    """이번 턴 입력의 배치 데이터 (여러 제품·공정 컨텍스트)."""
+    return BatchContextSet(
+        contexts=[as_context(c, CONTEXTS_KEY) for c in state.get(CONTEXTS_KEY) or []],
+        missing_batch_nos=state.get("missing_batch_nos") or [],
+        excluded_batches=state.get("excluded_batches") or {},
     )
+
+
+def _conversation(state: ChatState) -> dict[str, Any]:
+    return prompts.conversation(state.get("summary") or "", state.get("messages") or [])
+
+
+def _calls(state: ChatState) -> list[dict[str, Any]]:
+    return list(tool_call_log(answered_messages(state.get("work") or [])).values())
+
+
+TURN_RESET: dict[str, Any] = {
+    "work": [RemoveMessage(id=REMOVE_ALL_MESSAGES)],
+    CONTEXTS_KEY: [],
+    CONTEXT_KEY: None,
+    "missing_batch_nos": [],
+    "excluded_batches": {},
+    "plan": None,
+    "targets": None,
+    "issues": [],
+    "direct_answer": "",
+    "tool_calls_used": 0,
+}
+"""finalize가 비우는 턴 임시 값. 세션(checkpointer)에 큰 컨텍스트·툴 결과가 남지 않게."""
 
 
 # ── 노드 ──────────────────────────────────────────────────────────────────────
@@ -192,8 +218,7 @@ class ChatNodes:
         self._tools = tools
 
     async def understand(self, state: ChatState, config: RunnableConfig) -> dict:
-        step = emit_step(STAGE_UNDERSTAND, "질문을 이해하고 있어요")
-        ctx = as_context(state[CONTEXT_KEY], CONTEXT_KEY)
+        emit_step(STAGE_UNDERSTAND, "질문을 이해하고 있어요")
         structured = (
             _model(self._factory, config)
             .with_structured_output(ChatPlan)
@@ -204,19 +229,23 @@ class ChatNodes:
                 SystemMessage(prompts.SYSTEM_BASE),
                 HumanMessage(
                     prompts.understand_prompt(
-                        state["question"], state.get("history") or [], state.get("prior"), ctx
+                        state["question"],
+                        summary=state.get("summary") or "",
+                        messages=state.get("messages") or [],
+                        session=session_of(state),
+                        data=batch_data(state),
                     )
                 ),
             ],
             config,
         )
-        return {"plan": plan, "steps": [step]}
+        return {"plan": plan}
 
     @staticmethod
     def resolve(state: ChatState) -> dict:
-        ctx = as_context(state[CONTEXT_KEY], CONTEXT_KEY)
-        resolution = resolve_targets(state["plan"], state.get("prior"), ctx)
+        resolution = resolve_targets(state["plan"], session_of(state), batch_data(state))
         return {
+            CONTEXT_KEY: resolution.active,
             "targets": resolution.targets,
             "issues": resolution.issues,
             "route": resolution.route,
@@ -234,67 +263,98 @@ class ChatNodes:
         emit_answer(answer)
         return {"answer": answer}
 
+    def _tools_for(self, state: ChatState) -> list[BaseTool]:
+        """배치 데이터가 없으면 규정 검색만, 한 제품이면 다른 제품 비교 툴은 뺀다."""
+        if state.get(CONTEXT_KEY) is None:
+            return [search_regulation]
+        if len(state.get(CONTEXTS_KEY) or []) < 2:
+            return [t for t in self._tools if t.name != "compare_across_products"]
+        return self._tools
+
     async def agent(self, state: ChatState, config: RunnableConfig) -> dict:
-        ctx = as_context(state[CONTEXT_KEY], CONTEXT_KEY)
+        active = state.get(CONTEXT_KEY)
         bound = (
             _model(self._factory, config)
-            .bind_tools(self._tools)
+            .bind_tools(self._tools_for(state))
             .with_config(tags=[SKIP_STREAM_TAG])
         )
-        messages = state.get("messages") or []
+        work = state.get("work") or []
         new = []
-        if not messages:
-            new.append(HumanMessage(prompts.agent_task(state["question"], state["targets"], ctx)))
+        if not work:
+            task = prompts.agent_task(
+                state["question"],
+                state["targets"],
+                as_context(active, CONTEXT_KEY) if active is not None else None,
+                batch_data(state),
+                _conversation(state),
+            )
+            new.append(HumanMessage(task))
         system = SystemMessage(prompts.agent_system(max_tool_calls(config)))
-        response = await bound.ainvoke([system, *messages, *new], config)
-        steps = [
+        response = await bound.ainvoke([system, *work, *new], config)
+        for call in response.tool_calls:
             emit_step(
                 STAGE_LOOKUP,
                 TOOL_STATUS.get(call["name"], "데이터를 확인하고 있어요"),
                 tool=call["name"],
             )
-            for call in response.tool_calls
-        ]
         return {
-            "messages": [*new, response],
+            "work": [*new, response],
             "tool_calls_used": state.get("tool_calls_used", 0) + len(response.tool_calls),
-            "steps": steps,
         }
 
     @staticmethod
     def route_tools(state: ChatState, config: RunnableConfig) -> str:
-        last = state["messages"][-1]
+        last = state["work"][-1]
         if isinstance(last, AIMessage) and last.tool_calls:
             if state.get("tool_calls_used", 0) <= max_tool_calls(config):
                 return "tools"
         return "respond"
 
     async def respond(self, state: ChatState, config: RunnableConfig) -> dict:
-        step = emit_step(STAGE_RESPOND, "답변을 정리하고 있어요")
-        calls = list(tool_call_log(answered_messages(state.get("messages") or [])).values())
+        emit_step(STAGE_RESPOND, "답변을 정리하고 있어요")
+        calls = _calls(state)
         _, tool_issues, _ = collect_tool_outcomes(calls)
         prompt = prompts.respond_prompt(
             state["question"],
             state["targets"],
             calls,
-            _dedupe([*state.get("issues", []), *tool_issues]),
+            _dedupe([*(state.get("issues") or []), *tool_issues]),
+            _conversation(state),
         )
         response = await _model(self._factory, config).ainvoke([HumanMessage(prompt)], config)
-        return {"answer": str(response.content), "steps": [step]}
+        return {"answer": str(response.content)}
 
     @staticmethod
     def finalize(state: ChatState) -> dict:
-        calls = list(tool_call_log(answered_messages(state.get("messages") or [])).values())
+        calls = _calls(state)
         sources, tool_issues, comparisons = collect_tool_outcomes(calls)
         targets = state["targets"]
+        clarify = state.get("needs_clarification", False)
+        session = update_session(
+            session_of(state),
+            targets=targets,
+            needs_clarification=clarify,
+            data=batch_data(state),
+            sources=sources,
+            comparisons=comparisons,
+        )
         result = ChatResult(
             answer=state["answer"],
             intent=targets.intent,
-            needs_clarification=state.get("needs_clarification", False),
-            context=next_context(targets, comparisons),
+            needs_clarification=clarify,
+            session=ChatSessionView(
+                focus=session.focus,
+                interest_batches=session.interest,
+                summarized=bool(state.get("summary")),
+            ),
             sources=sources,
-            issues=_dedupe([*state.get("issues", []), *tool_issues]),
+            issues=_dedupe([*(state.get("issues") or []), *tool_issues]),
             comparisons=comparisons,
             tools_used=list(dict.fromkeys(c["name"] for c in calls)),
         )
-        return {"result": result}
+        return {
+            **TURN_RESET,
+            "result": result,
+            "session": session.model_dump(mode="json"),
+            "messages": [HumanMessage(state["question"]), AIMessage(state["answer"])],
+        }

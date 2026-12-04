@@ -14,6 +14,7 @@ from pydantic import Field
 
 from app.agents.tools import lookup
 from app.agents.tools._tooling import DEFAULT_CONTEXT_KEY
+from app.agents.tools._tooling import run_multi_tool as _run_multi
 from app.agents.tools._tooling import run_tool as _run
 from app.agents.tools.lookup import AggregateStat
 
@@ -142,3 +143,32 @@ def build_context_tools(context_key: str = DEFAULT_CONTEXT_KEY) -> list[BaseTool
     for t in tools:
         t.handle_tool_error = True
     return tools
+
+
+def build_cross_scope_tools(contexts_key: str) -> list[BaseTool]:
+    """`state[contexts_key]`의 컨텍스트 목록(제품·공정 그룹별)을 읽는 툴.
+
+    물어보기 세션처럼 서로 다른 제품의 배치를 함께 다룰 때만 붙인다.
+    """
+    Ctxs = Annotated[Any, InjectedState(contexts_key)]  # noqa: N806 — 타입 별칭
+
+    @tool
+    async def compare_across_products(
+        ctxs: Ctxs,
+        base_batch_no: Annotated[str, Field(description="기준 배치 번호")],
+        batch_nos: BatchNosArg,
+        variables: VariablesArg = None,
+    ) -> str:
+        """제품·공정이 다른 배치끼리 기록값을 나란히 비교한다 (diff = 대상 − 기준).
+        같은 제품·공정의 배치끼리는 compare_batches를 쓴다. 평소 값·통계 비교는 하지 않는다.
+        그 제품 데이터에 없는 변수는 기록 없음(null)이다."""
+        return await _run_multi(
+            lookup.compare_across_scopes,
+            ctxs,
+            contexts_key,
+            base_batch_no=base_batch_no,
+            batch_nos=batch_nos,
+            variables=variables,
+        )
+
+    return [compare_across_products]
