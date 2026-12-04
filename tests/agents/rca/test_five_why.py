@@ -5,7 +5,8 @@ import json
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
-from app.agents.rca.five_why import _answered_messages, verify_chain
+from app.agents.messages import answered_messages
+from app.agents.rca.five_why import verify_chain
 from app.agents.rca.nodes import normalize_hypotheses
 from app.agents.rca.screening import build_screening, format_value
 from app.schemas.rca_agent import (
@@ -86,7 +87,7 @@ def test_unanswered_tool_calls_are_dropped_before_conclude() -> None:
         ToolMessage(content="{}", tool_call_id="a", name="list_variables"),
         _call("b", "rank_factors", {}),  # 한도 초과로 실행 안 됨
     ]
-    assert [type(m).__name__ for m in _answered_messages(messages)] == [
+    assert [type(m).__name__ for m in answered_messages(messages)] == [
         "HumanMessage",
         "AIMessage",
         "ToolMessage",

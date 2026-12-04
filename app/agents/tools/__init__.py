@@ -1,32 +1,45 @@
 """RCA·CAPA 에이전트 공용 툴.
 
 - 통계 툴: `build_stats_tools(context_key)` — 계산은 `analysis` 모듈.
-- 조회 툴: `build_context_tools(context_key)` — 배치 값·기록 찾기. 계산은 `lookup` 모듈.
+- 조회·계산 툴: `build_context_tools(context_key)` — 배치 값·기록 찾기, 배치 차이·집계.
+  계산은 `lookup` 모듈.
 - 둘 다: `build_investigation_tools(context_key)`.
+- 여러 제품·공정: `build_cross_scope_tools(contexts_key)` — 컨텍스트 목록에서 기록값 비교.
 - 문서 툴: `search_regulation` — KGMP 고시 검색 (state 불필요).
 
 컨텍스트 툴은 state[context_key]의 InvestigationContext만 읽는다.
 DB 조회는 서비스가 미리 해서 넘긴다.
 툴은 `app.core.stats`, `app.schemas`, `vector_search_repository`만 쓴다.
+
+툴 오류는 `[code] 설명` 형식 (`format_tool_error` / `parse_tool_error`).
 """
 
 from langchain_core.tools import BaseTool
 
-from app.agents.tools._tooling import DEFAULT_CONTEXT_KEY
-from app.agents.tools.context_tools import build_context_tools
+from app.agents.tools._tooling import (
+    DEFAULT_CONTEXT_KEY,
+    as_context,
+    format_tool_error,
+    parse_tool_error,
+)
+from app.agents.tools.context_tools import build_context_tools, build_cross_scope_tools
 from app.agents.tools.document_tools import search_regulation
 from app.agents.tools.stats_tools import build_stats_tools
 
 
 def build_investigation_tools(context_key: str = DEFAULT_CONTEXT_KEY) -> list[BaseTool]:
-    """통계 툴 6개 + 조회 툴 4개."""
+    """조회·계산 툴 6개 + 통계 툴 6개."""
     return [*build_context_tools(context_key), *build_stats_tools(context_key)]
 
 
 __all__ = [
     "DEFAULT_CONTEXT_KEY",
+    "as_context",
     "build_context_tools",
+    "build_cross_scope_tools",
     "build_investigation_tools",
     "build_stats_tools",
+    "format_tool_error",
+    "parse_tool_error",
     "search_regulation",
 ]

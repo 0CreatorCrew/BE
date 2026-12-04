@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 from langchain_core.runnables import RunnableConfig
-from langgraph.types import Command
+from langgraph.types import Command, Durability
 
 from app.agents import AgentGraph, AgentRegistry
 from app.agents.callbacks import AgentRunLogger
@@ -18,6 +18,7 @@ from app.agents.messages import (
     langchain_to_chat_message,
     remove_tool_calls,
 )
+from app.agents.progress import SKIP_STREAM_TAG
 from app.core.config import Settings
 from app.core.exceptions import ModelNotAvailableError, ReservedConfigKeyError
 from app.core.llm_models import AllModelEnum
@@ -38,10 +39,26 @@ RESERVED_CONFIG_KEYS = {"thread_id", "user_id", "model"}
 ANONYMOUS_USER_ID = "anonymous"
 
 type RunStatus = Literal["ok", "interrupted", "error", "cancelled"]
+type RunMode = Literal["invoke", "stream", "background", "state_stream"]
+
+
+@dataclass(frozen=True)
+class StateStreamItem:
+    """`stream_state`가 내보내는 항목.
+
+    - custom: 노드의 `emit_step`·`emit_answer` 값 (dict)
+    - token: 답변 토큰 (str). `skip_stream` 태그가 붙은 LLM 호출은 빠진다
+    - values: 단계(superstep)마다의 전체 state (dict). 그래프가 끝나기 전에 출력이 나오는지 볼 때
+    """
+
+    kind: Literal["custom", "token", "values"]
+    data: Any
 
 
 @dataclass
-class _PreparedRun:
+class PreparedRun:
+    """검증·구성이 끝난 실행 1건. 입력 state 실행은 서비스가 들고 있다가 `stream_state`에 넘긴다."""
+
     graph: AgentGraph
     input: Command | dict[str, Any]
     config: RunnableConfig
@@ -50,6 +67,8 @@ class _PreparedRun:
     model: str
     run_logger: AgentRunLogger
     started: float = field(default_factory=time.perf_counter)
+    durability: Durability | None = None
+    """checkpoint 저장 시점. None이면 LangGraph 기본(async, 단계마다)."""
 
 
 class AgentService:
@@ -72,10 +91,15 @@ class AgentService:
     @staticmethod
     def resolve_end_user(authenticated_user_id: str | None, user_input: UserInput) -> EndUser:
         """인증된 ID > 요청 body의 user_id(검증 안 됨) > anonymous 순으로 사용자를 정한다."""
+        return AgentService.end_user_from(authenticated_user_id, user_input.user_id)
+
+    @staticmethod
+    def end_user_from(authenticated_user_id: str | None, client_user_id: str | None) -> EndUser:
+        """`resolve_end_user`와 같은 규칙. 요청 모델이 UserInput이 아닌 전용 엔드포인트용."""
         if authenticated_user_id:
             return EndUser(id=authenticated_user_id, source="auth")
-        if user_input.user_id:
-            return EndUser(id=user_input.user_id, source="client")
+        if client_user_id:
+            return EndUser(id=client_user_id, source="client")
         return EndUser(id=ANONYMOUS_USER_ID, source="anonymous")
 
     def list_agents(self) -> AgentsInfoResponse:
@@ -126,7 +150,7 @@ class AgentService:
         return self._stream_events(run, user_input)
 
     async def _stream_events(
-        self, run: _PreparedRun, user_input: StreamInput
+        self, run: PreparedRun, user_input: StreamInput
     ) -> AsyncIterator[StreamEvent]:
         status: RunStatus = "ok"
         error: BaseException | None = None
@@ -158,7 +182,7 @@ class AgentService:
                         yield StreamEvent(type="message", content=chat_message)
                 elif mode == "messages" and user_input.stream_tokens:
                     msg, metadata = event
-                    if "skip_stream" in metadata.get("tags", []):
+                    if SKIP_STREAM_TAG in metadata.get("tags", []):
                         continue
                     if not isinstance(msg, AIMessageChunk):
                         continue
@@ -233,11 +257,103 @@ class AgentService:
             self._log_run(run, mode="background", status=status, error=error)
         return last
 
+    def check_runnable(self, agent_id: str, model: AllModelEnum | None) -> None:
+        """에이전트가 있고(404) 로드됐고(503) 모델을 쓸 수 있는지(400).
+
+        입력 state를 만들기(DB 조회 등) 전에 부른다.
+        """
+        self._registry.get(agent_id)
+        if model is not None and model not in self._settings.available_models:
+            raise ModelNotAvailableError(model)
+
+    def prepare_state(
+        self,
+        agent_id: str,
+        input_state: dict[str, Any],
+        *,
+        end_user: EndUser,
+        model: AllModelEnum | None = None,
+        agent_config: dict[str, Any] | None = None,
+        thread_id: str | None = None,
+        durability: Durability | None = None,
+    ) -> PreparedRun:
+        """입력 state 실행을 검증·구성한다.
+
+        `thread_id`를 주면 checkpointer가 있는 에이전트는 그 thread의 state에 이어서 실행한다.
+        `durability="exit"`면 실행이 끝날 때 한 번만 저장한다 (중간 state·실패한 실행은 남지 않음).
+
+        스트림을 열기 전에 끝내므로 검증 오류는 일반 JSON 응답(404/400)으로 나간다.
+        """
+        self.check_runnable(agent_id, model)
+        run = self._build_run(
+            self._registry.get(agent_id),
+            agent_id,
+            model=model,
+            thread_id=thread_id,
+            run_id=None,
+            end_user=end_user,
+            agent_config=agent_config or {},
+            run_input=input_state,
+        )
+        if run.graph.checkpointer:  # checkpointer가 없으면 저장할 것도 없다 (LangGraph 경고)
+            run.durability = durability
+        return run
+
+    async def get_state(self, agent_id: str, thread_id: str) -> dict[str, Any]:
+        """checkpointer에 저장된 thread의 마지막 state 값. 없거나 메모리가 없는 에이전트면 {}."""
+        graph = self._registry.get(agent_id)
+        if not graph.checkpointer:
+            return {}
+        snapshot = await graph.aget_state({"configurable": {"thread_id": thread_id}})
+        return dict(snapshot.values or {})
+
+    async def stream_state(self, run: PreparedRun) -> AsyncIterator[StateStreamItem]:
+        """`prepare_state`로 만든 실행을 돌리며 진행(custom)·답변 토큰·단계별 state를 내보낸다.
+
+        물어보기처럼 입력 state가 필요하고 답을 토큰으로 보여 주는 에이전트용.
+        마지막 `values`가 최종 state다. 출력이 나온 뒤에도 그래프가 더 돌 수 있다(예: 대화 압축).
+        예외는 그대로 올린다 — 호출하는 서비스가 자기 이벤트 형식의 오류로 바꾼다.
+        로그는 `agent run finished`(mode=state_stream) 1줄.
+        """
+        status: RunStatus = "error"
+        error: BaseException | None = None
+        try:
+            async for mode, event in run.graph.astream(
+                run.input,
+                config=run.config,
+                stream_mode=["custom", "messages", "values"],
+                durability=run.durability,
+            ):
+                if mode == "values":
+                    yield StateStreamItem(kind="values", data=event)
+                elif mode == "custom":
+                    yield StateStreamItem(kind="custom", data=event.content[0])
+                else:
+                    msg, metadata = event
+                    if SKIP_STREAM_TAG in metadata.get("tags", []):
+                        continue
+                    if not isinstance(msg, AIMessageChunk):
+                        continue
+                    content = remove_tool_calls(msg.content)
+                    if content:
+                        yield StateStreamItem(
+                            kind="token", data=convert_message_content_to_string(content)
+                        )
+            status = "ok"
+        except (asyncio.CancelledError, GeneratorExit):
+            status = "cancelled"
+            raise
+        except Exception as exc:
+            error = exc
+            raise
+        finally:
+            self._log_run(run, mode="state_stream", status=status, error=error)
+
     @staticmethod
     def _log_run(
-        run: _PreparedRun,
+        run: PreparedRun,
         *,
-        mode: Literal["invoke", "stream", "background"],
+        mode: RunMode,
         status: RunStatus,
         error: BaseException | None,
     ) -> None:
@@ -266,7 +382,7 @@ class AgentService:
 
     async def _prepare(
         self, agent_id: str, user_input: UserInput, end_user: EndUser
-    ) -> _PreparedRun:
+    ) -> PreparedRun:
         graph = self._registry.get_chat(agent_id)
 
         if user_input.model is not None and user_input.model not in (
@@ -304,7 +420,7 @@ class AgentService:
         end_user: EndUser,
         agent_config: dict[str, Any],
         run_input: Command | dict[str, Any],
-    ) -> _PreparedRun:
+    ) -> PreparedRun:
         """RunnableConfig(configurable·LangSmith 메타데이터·콜백) 조립, log context 묶기."""
         run_id = run_id or uuid4()
         thread_id = thread_id or str(uuid4())
@@ -342,7 +458,7 @@ class AgentService:
             callbacks=[run_logger, *self._callbacks, *self._tracing_callbacks()],
         )
 
-        return _PreparedRun(
+        return PreparedRun(
             graph=graph,
             input=run_input,
             config=config,

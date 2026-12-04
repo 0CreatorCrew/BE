@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.agents import agent_registry
-from app.agents.memory import open_checkpointer, open_store
+from app.agents.memory import open_memory
 from app.api import health
 from app.api.errors import register_exception_handlers
 from app.api.middleware import REQUEST_ID_HEADER, RequestLoggingMiddleware
@@ -17,6 +17,7 @@ from app.core.embeddings import get_embedder
 from app.core.logging_config import configure_logging
 from app.core.tracing import tracing
 from app.db import database, vector_database
+from app.services.chat_service import chat_turns
 from app.services.rca_service import rca_runs
 
 logger = logging.getLogger(__name__)
@@ -49,13 +50,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     else:
         logger.warning("QDRANT_* settings are missing; starting without a vector store")
     try:
-        async with open_checkpointer(settings) as checkpointer, open_store(settings) as store:
+        async with open_memory(settings) as memory:
             await agent_registry.load_all()
-            agent_registry.attach_memory(checkpointer, store)
+            agent_registry.attach_memory(memory.checkpointer, memory.store)
             yield
     finally:
-        # 남은 RCA 실행을 cancelled로 기록한 뒤 DB 연결을 닫는다.
+        # 남은 RCA 실행을 cancelled로 기록하고 남은 채팅 턴을 닫은 뒤 DB 연결을 닫는다.
         await rca_runs.cancel_all()
+        await chat_turns.cancel_all()
         tracing.shutdown()
         await database.disconnect()
         await vector_database.disconnect()

@@ -61,8 +61,12 @@ def _skipped(ctx: InvestigationContext, skipped: Sequence[SkippedVariable]) -> l
     return [{**_var(ctx, s.variable), "reason": s.reason} for s in skipped]
 
 
-def _resolve_name(ctx: InvestigationContext, name: str) -> str:
-    """변수 이름 또는 화면 이름(label)을 열 이름으로. 없으면 비슷한 이름을 알려 준다."""
+def resolve_variable_name(ctx: InvestigationContext, name: str) -> str:
+    """변수 이름 또는 화면 이름(label)을 열 이름으로. 없으면 비슷한 이름을 알려 준다.
+
+    에이전트 노드(RCA 가설 정리, 물어보기 지표 해석)도 쓰는 공개 함수.
+    없으면 `StatsInputError(code="unknown_variable")`.
+    """
     if name in ctx.variables:
         return name
     by_label = {info.label: key for key, info in ctx.variables.items()}
@@ -71,7 +75,8 @@ def _resolve_name(ctx: InvestigationContext, name: str) -> str:
     candidates = difflib.get_close_matches(name, [*ctx.variables, *by_label], n=3, cutoff=0.4)
     hint = f" 비슷한 이름: {candidates}." if candidates else ""
     raise StatsInputError(
-        f"알 수 없는 변수 '{name}'.{hint} list_variables로 사용할 수 있는 변수를 확인하세요."
+        f"알 수 없는 변수 '{name}'.{hint} list_variables로 사용할 수 있는 변수를 확인하세요.",
+        code="unknown_variable",
     )
 
 
@@ -79,7 +84,10 @@ def _resolve(
     ctx: InvestigationContext, variables: Sequence[str] | None, *, exclude: Sequence[str] = ()
 ) -> list[str]:
     """None이면 원인 후보 변수 전체. 순서를 지키며 중복·제외 대상을 뺀다."""
-    names = ctx.factor_names() if variables is None else [_resolve_name(ctx, v) for v in variables]
+    if variables is None:
+        names = ctx.factor_names()
+    else:
+        names = [resolve_variable_name(ctx, v) for v in variables]
     resolved = [n for n in dict.fromkeys(names) if n not in exclude]
     if not resolved:
         raise StatsInputError("분석할 변수가 없습니다.")
@@ -233,7 +241,7 @@ async def correlate_with_outcome(
     alpha: float = 0.05,
     top_k: int = 10,
 ) -> dict[str, Any]:
-    outcome = ctx.outcome if outcome is None else _resolve_name(ctx, outcome)
+    outcome = ctx.outcome if outcome is None else resolve_variable_name(ctx, outcome)
     params = _params(
         SpearmanParams,
         variables=_resolve(ctx, variables, exclude=[outcome]),
@@ -280,7 +288,7 @@ async def compare_groups(
     """groups를 생략하면 focus 배치 vs 나머지 (CAPA: 조치 후 배치를 focus로 두면 조치 전후 비교)."""
     exclude: list[str] = []
     if groups is not None:
-        groups = groups.model_copy(update={"column": _resolve_name(ctx, groups.column)})
+        groups = groups.model_copy(update={"column": resolve_variable_name(ctx, groups.column)})
         exclude.append(groups.column)
     elif not ctx.table.focus_row_ids:
         raise StatsInputError("groups를 주거나 focus 배치가 있어야 그룹을 나눌 수 있습니다.")
@@ -331,7 +339,7 @@ async def rank_factors(
     max_importances: int = 10,
 ) -> dict[str, Any]:
     """RandomForest + SHAP. 전체 중요도 순위와 focus 배치별 기여 변수 top_k."""
-    outcome = ctx.outcome if outcome is None else _resolve_name(ctx, outcome)
+    outcome = ctx.outcome if outcome is None else resolve_variable_name(ctx, outcome)
     params = _params(
         RfShapParams,
         outcome=outcome,

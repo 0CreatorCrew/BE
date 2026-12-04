@@ -22,13 +22,13 @@ from langchain_core.messages import (
     AnyMessage,
     HumanMessage,
     SystemMessage,
-    ToolMessage,
 )
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode
 
+from app.agents.messages import answered_messages, tool_call_log
 from app.agents.rca import prompts
 from app.agents.rca.state import CONTEXT_KEY
 from app.agents.tools import build_investigation_tools, search_regulation
@@ -95,36 +95,6 @@ def evidence_kind(tool: str) -> EvidenceKind:
     if tool in RECORD_TOOLS:
         return "record"
     return "stat"
-
-
-def _answered_messages(messages: list[AnyMessage]) -> list[AnyMessage]:
-    """응답(ToolMessage)이 없는 tool_calls를 가진 AIMessage를 뺀다 (한도 초과로 멈춘 경우)."""
-    answered = {m.tool_call_id for m in messages if isinstance(m, ToolMessage)}
-    result = []
-    for m in messages:
-        if isinstance(m, AIMessage) and m.tool_calls:
-            if any(c["id"] not in answered for c in m.tool_calls):
-                continue
-        result.append(m)
-    return result
-
-
-def tool_call_log(messages: list[AnyMessage]) -> dict[str, dict[str, Any]]:
-    """tool_call_id → {id, name, args, error, content}. 응답이 있는 호출만."""
-    calls: dict[str, dict[str, Any]] = {}
-    for m in messages:
-        if isinstance(m, AIMessage):
-            for c in m.tool_calls:
-                calls[c["id"]] = {"id": c["id"], "name": c["name"], "args": c["args"]}
-    log: dict[str, dict[str, Any]] = {}
-    for m in messages:
-        if isinstance(m, ToolMessage) and m.tool_call_id in calls:
-            log[m.tool_call_id] = {
-                **calls[m.tool_call_id],
-                "error": m.status == "error",
-                "content": m.content,
-            }
-    return log
 
 
 def _document_ref(content: Any, summary: str) -> EvidenceRef | None:
@@ -257,7 +227,7 @@ def build_five_why_graph(model_factory: ModelFactory):
         return "conclude"
 
     async def conclude(state: FiveWhyState, config: RunnableConfig) -> dict:
-        messages = _answered_messages(state["messages"])
+        messages = answered_messages(state["messages"])
         calls = list(tool_call_log(messages).values())
         structured = model_factory(config["configurable"]["model"]).with_structured_output(
             FiveWhyDraft
@@ -275,7 +245,7 @@ def build_five_why_graph(model_factory: ModelFactory):
     def verify(state: FiveWhyState) -> dict:
         return {
             "chain": verify_chain(
-                state["hypothesis"], state["draft"], _answered_messages(state["messages"])
+                state["hypothesis"], state["draft"], answered_messages(state["messages"])
             )
         }
 

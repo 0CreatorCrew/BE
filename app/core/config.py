@@ -55,6 +55,13 @@ class Settings(BaseSettings):
     # 진행 SSE(GET /rca/{id}/events)가 DB의 진행 기록을 확인하는 간격(초).
     RCA_PROGRESS_POLL_SECONDS: float = Field(default=1.0, gt=0, le=10)
 
+    # 물어보기(Chat). 질문 하나의 툴 호출 한도, 배치 비교 표에 넣을 같은 제품·공정 최근 배치 수.
+    CHAT_MAX_TOOL_CALLS: int = Field(default=8, ge=1, le=20)
+    CHAT_MAX_REFERENCE_BATCHES: int = Field(default=200, ge=10, le=1000)
+    # 대화 압축: 대화가 이 토큰 수(근사)를 넘으면 최근 CHAT_MEMORY_KEEP_TURNS턴만 남기고 요약.
+    CHAT_MEMORY_MAX_TOKENS: int = Field(default=3000, ge=500, le=50000)
+    CHAT_MEMORY_KEEP_TURNS: int = Field(default=3, ge=1, le=20)
+
     # Database (PostgreSQL). 로컬은 compose.yaml의 postgres:18, 배포는 RDS.
     # 값이 하나라도 비어 있으면 DB 없이 기동한다 (DB 의존 API는 503).
     POSTGRES_HOST: str | None = None
@@ -73,6 +80,8 @@ class Settings(BaseSettings):
     # 실제 컬렉션(capa_kgmp_<해시>)은 재적재마다 이름이 바뀌고,
     # 적재 쪽이 alias를 새 컬렉션으로 옮긴다.
     QDRANT_COLLECTION_KGMP: str = "capa_kgmp"
+    # 규정 검색 최소 점수(코사인). 비우면 거르지 않는다. 이보다 낮으면 '문헌 결과 없음'으로 본다.
+    KGMP_SEARCH_MIN_SCORE: float | None = Field(default=None, ge=0, le=1)
 
     # 쿼리 임베딩 (onnxruntime CPU). 컬렉션 적재에 쓴 모델과 반드시 같아야 한다.
     EMBEDDING_MODEL: str = "intfloat/multilingual-e5-small"

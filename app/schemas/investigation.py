@@ -36,11 +36,14 @@ class VariableInfo(BaseModel):
 
 
 class FocusBatch(BaseModel):
-    """조사 대상 배치 (발생보고서의 배치·공정). 화면 3·10 배치 카드의 값."""
+    """조사 대상 배치 (발생보고서의 배치·공정). 화면 3·10 배치 카드의 값.
 
-    incident_id: int
-    incident_no: str
-    incident_type: str = Field(description="수율 이상 | 수율 일탈")
+    발생보고서 없이 배치 번호로 만든 컨텍스트(물어보기)는 incident 필드가 null이다.
+    """
+
+    incident_id: int | None = None
+    incident_no: str | None = None
+    incident_type: str | None = Field(default=None, description="수율 이상 | 수율 일탈")
     order_id: int
     batch_no: str
     product_id: int
@@ -53,7 +56,9 @@ class FocusBatch(BaseModel):
     work_start: datetime | None = None
     work_end: datetime | None = None
     yield_pct: Decimal | None = Field(default=None, description="이 배치·공정의 측정 수율(%)")
-    yield_lower_limit: Decimal = Field(description="보고 시점 하한(%) 스냅샷")
+    yield_lower_limit: Decimal = Field(
+        description="하한(%). 발생보고서는 보고 시점 스냅샷, 배치 번호 컨텍스트는 제조지시 하한"
+    )
     shortfall_pct: Decimal | None = Field(
         default=None, description="하한 - 수율 (%p). 하한 이상이면 0, 수율이 없으면 null"
     )
@@ -96,6 +101,13 @@ class InvestigationContext(BaseModel):
     records: dict[str, BatchFacts] = Field(
         default={}, description="배치 번호 → 숫자가 아닌 기록 (표의 배치만)"
     )
+    missing_batch_nos: list[str] = Field(
+        default=[], description="요청했지만 DB에 없는 배치 번호 (존재하지 않는 배치)"
+    )
+    excluded_batches: dict[str, str] = Field(
+        default={},
+        description="DB에는 있지만 표 범위 밖인 배치 번호 → 사유 (다른 제품, 공정 기록 없음 등)",
+    )
 
     @model_validator(mode="after")
     def _check_variables(self) -> Self:
@@ -119,6 +131,30 @@ class InvestigationContext(BaseModel):
             for name in self.table.features
             if name != self.outcome and self.variables[name].role == "factor"
         ]
+
+
+class BatchContextSet(BaseModel):
+    """여러 제품·공정의 배치를 함께 다룰 때 (물어보기). 그룹(제품 × 공정)마다 컨텍스트 하나.
+
+    각 컨텍스트의 `missing_batch_nos`·`excluded_batches`에도 같은 값이 들어 있어
+    어느 컨텍스트로 조회해도 없는 배치·범위 밖 배치를 구별해 알린다.
+    """
+
+    contexts: list[InvestigationContext] = []
+    missing_batch_nos: list[str] = Field(default=[], description="DB에 없는 배치 번호")
+    excluded_batches: dict[str, str] = Field(
+        default={}, description="DB에는 있지만 다루지 못하는 배치 → 사유"
+    )
+
+    def context_of(self, batch_no: str) -> InvestigationContext | None:
+        """그 배치를 대상(focus 행)으로 둔 컨텍스트, 없으면 표에 그 배치가 있는 첫 컨텍스트."""
+        for ctx in self.contexts:
+            if batch_no in ctx.table.focus_row_ids:
+                return ctx
+        for ctx in self.contexts:
+            if batch_no in ctx.table.row_ids:
+                return ctx
+        return None
 
 
 class EvidenceRef(BaseModel):

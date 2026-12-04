@@ -22,6 +22,13 @@ class Agent:
     chat: bool = True
     """False면 대화형 API(`/agents/{id}/invoke|stream`)에 노출하지 않는다.
     입력 state를 서비스가 만들어 넣어야 하는 에이전트(RCA 등)용."""
+    memory: bool | None = None
+    """lifespan의 공용 checkpointer/store를 붙일지. None이면 `chat`을 따른다.
+    대화형 API에는 숨기지만 thread 단위 세션이 필요한 에이전트(물어보기)는 True."""
+
+    @property
+    def uses_memory(self) -> bool:
+        return self.chat if self.memory is None else self.memory
 
 
 class AgentRegistry:
@@ -66,9 +73,11 @@ class AgentRegistry:
                 logger.exception("Failed to load agent: %s", agent_id)
 
     def attach_memory(self, checkpointer: BaseCheckpointSaver, store: BaseStore) -> None:
-        """대화형 에이전트에만 붙인다. chat=False 에이전트는 한 번에 끝까지 돌고 재개하지 않으므로
-        checkpointer가 필요 없다 (InMemorySaver에 큰 입력 state가 쌓이지 않게)."""
-        for agent_id, _ in self.items(chat_only=True):
+        """`Agent.uses_memory`인 에이전트에만 붙인다. RCA처럼 한 번에 끝까지 돌고 재개하지 않는
+        에이전트에는 붙이지 않는다 (큰 입력 state가 checkpointer에 쌓이지 않게)."""
+        for agent_id, agent in self._agents.items():
+            if not agent.uses_memory:
+                continue
             try:
                 graph = self.get(agent_id)
             except AgentNotReadyError:
@@ -83,6 +92,7 @@ agent_registry = AgentRegistry()
 
 
 def _register_agents() -> None:
+    from app.agents.chat.graph import chat_graph  # noqa: PLC0415 — 순환 import 방지
     from app.agents.rca.graph import rca_graph  # noqa: PLC0415 — 순환 import 방지
 
     agent_registry.register(
@@ -91,6 +101,18 @@ def _register_agents() -> None:
             description="수율 일탈·이상 근본원인 분석 (6M 가설, 가설별 5 Why, 우선순위)",
             graph_like=rca_graph,
             chat=False,
+        ),
+    )
+    # 이름과 달리 chat=False: 입력 state(배치 컨텍스트)가 필요해 /agents/*로는 열지 않고
+    # 전용 엔드포인트(POST /chat/threads/{thread_id}/messages)로만 실행한다.
+    # memory=True: 대화 세션(대화·요약·관심 배치)은 공용 checkpointer에 thread 단위로 남는다.
+    agent_registry.register(
+        "chat",
+        Agent(
+            description="물어보기: 운영 정보 조회·배치 비교·규정 검색 (SSE 답변)",
+            graph_like=chat_graph,
+            chat=False,  # 입력 데이터를 서비스가 만든다 → /agents/* 대화형 API에는 숨긴다
+            memory=True,  # thread 단위 세션 (대화·요약·관심 배치)
         ),
     )
 

@@ -1,9 +1,13 @@
 """컨텍스트 툴 공통 래퍼.
 
 state에서 꺼낸 값 → InvestigationContext, 입력 오류 → ToolException, 결과 → JSON 문자열.
+
+툴 오류 메시지는 `[code] 설명` 형식이다. LLM은 설명을 읽고 인자를 고치고,
+그래프(예: 물어보기 finalize)는 `parse_tool_error`로 code를 읽어 오류 종류를 구별한다.
 """
 
 import json
+import re
 from collections.abc import Awaitable, Callable
 from datetime import date, datetime
 from decimal import Decimal
@@ -18,6 +22,20 @@ DEFAULT_CONTEXT_KEY = "context"
 
 # LLM이 인자를 고치면 해결되는 오류. 그 밖의 예외는 버그라 그대로 올린다.
 _INPUT_ERRORS = (StatsInputError, ContextLookupError)
+_ERROR_RE = re.compile(r"^\[(?P<code>[a-z_]+)\]\s*(?P<message>.*)$", re.DOTALL)
+
+
+def format_tool_error(code: str, message: str) -> str:
+    """툴 오류 메시지. `ToolException(format_tool_error(...))`로 LLM에 돌려준다."""
+    return f"[{code}] {message}"
+
+
+def parse_tool_error(content: str) -> tuple[str | None, str]:
+    """`[code] 설명` → (code, 설명). 형식이 아니면 (None, 원문)."""
+    match = _ERROR_RE.match(content.strip())
+    if match is None:
+        return None, content
+    return match["code"], match["message"]
 
 
 def as_context(value: Any, context_key: str) -> InvestigationContext:
@@ -37,6 +55,28 @@ def _json_default(value: Any) -> Any:
     raise TypeError(f"not JSON serializable: {type(value).__name__}")
 
 
+def as_contexts(value: Any, contexts_key: str) -> list[InvestigationContext]:
+    """state의 컨텍스트 목록 (여러 제품·공정). 비어 있을 수 있다."""
+    if value is None:
+        raise RuntimeError(f"graph state has no '{contexts_key}' (list[InvestigationContext])")
+    return [as_context(v, contexts_key) for v in value]
+
+
+async def run_multi_tool(
+    fn: Callable[..., Awaitable[dict[str, Any]]],
+    ctx_values: Any,
+    contexts_key: str,
+    **kwargs: Any,
+) -> str:
+    """`run_tool`의 컨텍스트 목록판 (`compare_across_products`)."""
+    contexts = as_contexts(ctx_values, contexts_key)
+    try:
+        result = await fn(contexts, **kwargs)
+    except _INPUT_ERRORS as exc:
+        raise ToolException(format_tool_error(exc.code, str(exc))) from exc
+    return json.dumps(result, ensure_ascii=False, default=_json_default)
+
+
 async def run_tool(
     fn: Callable[..., Awaitable[dict[str, Any]]],
     ctx_value: Any,
@@ -47,5 +87,5 @@ async def run_tool(
     try:
         result = await fn(ctx, **kwargs)
     except _INPUT_ERRORS as exc:
-        raise ToolException(str(exc)) from exc
+        raise ToolException(format_tool_error(exc.code, str(exc))) from exc
     return json.dumps(result, ensure_ascii=False, default=_json_default)

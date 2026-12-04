@@ -55,6 +55,22 @@ class RcaConflictError(AppError):
     """지금 상태에서 RCA를 시작할 수 없음 (발생보고서 상태, 실행 중, CAPA로 잠김)."""
 
 
+class ChatThreadNotFoundError(NotFoundError):
+    """없는 대화이거나 다른 사용자의 대화 (존재 여부를 드러내지 않는다)."""
+
+    def __init__(self, thread_id: object) -> None:
+        super().__init__(f"Chat thread {thread_id} not found")
+        self.thread_id = str(thread_id)
+
+
+class ChatThreadBusyError(AppError):
+    """같은 대화에서 앞 질문의 답을 아직 만드는 중 (한 대화에 질문은 하나씩)."""
+
+    def __init__(self, thread_id: str) -> None:
+        super().__init__(f"Chat thread {thread_id} is still answering the previous message")
+        self.thread_id = thread_id
+
+
 class RcaInputError(AppError):
     """RCA 시작 입력이 부족함 (조사자를 정할 수 없음 등)."""
 
@@ -77,8 +93,30 @@ class VectorStoreUnavailableError(AppError):
 
 
 class StatsInputError(AppError):
-    """통계 분석 입력이 조건에 맞지 않음 (없는 변수, 분석 불가능한 표본 등)."""
+    """통계 분석 입력이 조건에 맞지 않음 (없는 변수, 분석 불가능한 표본 등).
+
+    `code`는 에이전트 툴 오류를 구별하는 짧은 이름 (툴 결과에 `[code]`로 붙는다).
+    """
+
+    def __init__(self, message: str, *, code: str = "invalid_input") -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class ContextLookupError(AppError):
-    """에이전트 조회 툴 입력이 분석 컨텍스트와 맞지 않음 (표에 없는 배치, 빈 조건 등)."""
+    """에이전트 조회 툴 입력이 분석 컨텍스트와 맞지 않음 (표에 없는 배치, 빈 조건 등).
+
+    `code`: `batch_not_found`(DB에 없는 배치), `batch_out_of_scope`(있지만 표 범위 밖),
+    `invalid_input`(그 밖의 인자 오류).
+    """
+
+    def __init__(self, message: str, *, code: str = "invalid_input") -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class BatchDataNotFoundError(NotFoundError):
+    """배치 번호 컨텍스트를 만들 배치가 하나도 없음 (빈 DB 등)."""
+
+    def __init__(self) -> None:
+        super().__init__("No batch data to analyze")

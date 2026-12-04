@@ -9,10 +9,12 @@ from app.core.config import Settings, get_settings
 from app.core.tracing import tracing
 from app.db import Database, database
 from app.repositories.batch_analysis_repository import BatchAnalysisRepository
+from app.repositories.chat_thread_repository import ChatThreadRepository
 from app.repositories.health_repository import HealthRepository
 from app.repositories.product_repository import ProductRepository
 from app.repositories.rca_repository import RcaRepository
 from app.services.agent_service import AgentService
+from app.services.chat_service import ChatService
 from app.services.health_service import HealthService
 from app.services.investigation_context_service import InvestigationContextService
 from app.services.product_service import ProductService
@@ -38,6 +40,10 @@ async def get_db_session(db: DatabaseDep) -> AsyncIterator[AsyncSession]:
 
 
 DbSessionDep = Annotated[AsyncSession, Depends(get_db_session)]
+
+# 스트리밍(SSE) 라우트용: 엔드포인트 함수가 끝날 때(응답 스트림 시작 전) 커밋·종료되는 세션.
+# 기본 DbSessionDep는 응답 전송이 끝난 뒤 정리되므로 LLM 스트리밍 내내 트랜잭션이 열려 있게 된다.
+FunctionDbSessionDep = Annotated[AsyncSession, Depends(get_db_session, scope="function")]
 
 
 async def get_optional_db_session(db: DatabaseDep) -> AsyncIterator[AsyncSession | None]:
@@ -134,3 +140,21 @@ async def get_rca_service(
 
 
 RcaServiceDep = Annotated[RcaService, Depends(get_rca_service)]
+
+
+# --- Chat (물어보기) ----------------------------------------------------------
+
+
+async def get_chat_service(
+    session: FunctionDbSessionDep, agent_service: AgentServiceDep, settings: SettingsDep
+) -> ChatService:
+    """컨텍스트 적재(prepare)까지만 세션을 쓴다. 스트림은 DB 없이 돈다."""
+    return ChatService(
+        _investigation_context_service(session),
+        ChatThreadRepository(session),
+        agent_service,
+        settings,
+    )
+
+
+ChatServiceDep = Annotated[ChatService, Depends(get_chat_service)]

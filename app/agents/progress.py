@@ -18,6 +18,10 @@ from langgraph.config import get_stream_writer
 from app.schemas.investigation import AgentStep
 
 CUSTOM_TYPE = "agent_step"
+ANSWER_DELTA_TYPE = "answer_delta"
+SKIP_STREAM_TAG = "skip_stream"
+"""LLM 호출에 `.with_config(tags=[SKIP_STREAM_TAG])`를 붙이면 그 토큰은 답변으로 나가지 않는다.
+구조화 출력·툴 루프처럼 사용자에게 보일 답이 아닌 호출에 붙인다 (AgentService가 거른다)."""
 
 
 def emit_step(stage: int, text: str, **data: Any) -> AgentStep:
@@ -29,3 +33,12 @@ def emit_step(stage: int, text: str, **data: Any) -> AgentStep:
         ChatMessage(role="custom", content=[{"type": CUSTOM_TYPE, **step.model_dump(mode="json")}])
     )
     return step
+
+
+def emit_answer(text: str) -> None:
+    """LLM 토큰이 아닌 답(확인 질문, 결정적 안내 문장)을 답변 조각으로 내보낸다.
+
+    물어보기 서비스가 SSE `delta`로 전달한다. 그래프 노드 실행 중에만 호출한다.
+    """
+    writer = get_stream_writer()
+    writer(ChatMessage(role="custom", content=[{"type": ANSWER_DELTA_TYPE, "text": text}]))
