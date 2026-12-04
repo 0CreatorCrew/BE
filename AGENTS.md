@@ -420,6 +420,7 @@ POST /api/v1/rca/{incident_id}  → RcaService.start  [tx] incident FOR UPDATE, 
                                    └ emit_step 이벤트마다 [tx] rca_agent_run.steps에 append
                                  [tx] 결과 저장 + run done + incident 'RCA 보고서 작성 중'
 GET  /rca/{id}/progress → steps를 접어 stage·6M 칸·5 Why done/total
+GET  /rca/{id}/events   → 같은 스냅샷을 SSE로 (연결 직후 1번 + 바뀔 때마다, 끝나면 [DONE])
 GET  /rca/{id}          → 저장된 결과 + 컨텍스트로 인자 차트 재구성
 GET  /rca/{id}/evidence?category_6m=방법
 ```
@@ -432,11 +433,27 @@ GET  /rca/{id}/evidence?category_6m=방법
   `RCA_RUN_TIMEOUT_SECONDS`가 지나도 running인 실행(워커가 죽은 경우)은 시작·진행 조회 때 `failed`로 정리한다.
 - 다시 분석: 가설·5 Why·근본원인·조사 데이터는 교체하고 `root_cause:*` 편집 기록도 지운다.
   보고서 서술 칸은 `rca_report_field_edit`에 있는 칸(사람이 고친 칸)이면 덮어쓰지 않는다.
-- 설정: `RCA_MAX_TOOL_CALLS_PER_HYPOTHESIS`(configurable `rca_max_tool_calls`), `RCA_MAX_CONCURRENCY`(동시 5 Why 수), `RCA_RUN_TIMEOUT_SECONDS`.
+- 설정: `RCA_MAX_TOOL_CALLS_PER_HYPOTHESIS`(configurable `rca_max_tool_calls`), `RCA_MAX_CONCURRENCY`(동시 5 Why 수), `RCA_RUN_TIMEOUT_SECONDS`,
+  `RCA_PROGRESS_POLL_SECONDS`(진행 SSE의 DB 확인 간격).
+
+### 진행 구독 (SSE) — 실행과 분리
+- **SSE는 DB에 저장된 진행 기록(`rca_agent_run.steps`·status)만 보낸다.** 그래프의 진행 이벤트는 전부 `on_custom`이
+  이벤트마다 저장하고, 구독은 그것을 `fold_progress`로 접어 보낸다. 그래서 실시간으로 보던 화면과 페이지를 벗어났다
+  다시 들어와 받은 화면이 정의상 같다. 워커 메모리에서 SSE로 바로 밀어 주는 경로를 만들지 않는다.
+- 구독이 끊겨도 분석(`rca_runs`)은 계속된다. 분석 태스크와 SSE 연결은 서로를 모른다.
+- `RcaService.watch_progress`: 첫 스냅샷을 먼저 읽어 404를 스트림 전에 낸다 → `RCA_PROGRESS_POLL_SECONDS`마다
+  가벼운 표식(`progress_marker`: run_id·status·steps 수·경과 초)만 보고, 바뀌었을 때만 전체 run을 읽는다.
+  틱마다 짧은 트랜잭션, 스트림 동안 세션을 붙잡지 않는다. 오래된 running 정리는 경과가 타임아웃을 넘었을 때만.
+- 형식: `retry: 3000` → `data: {"type": "progress", "content": RcaProgressResponse}`(매번 **전체 스냅샷**) …
+  → 실행이 끝나면 `data: [DONE]`. 변화가 없으면 15초마다 `: ping`. 한 연결은 최대 600초, 지나면 `[DONE]` 없이 닫혀
+  EventSource가 재연결하고 스냅샷부터 다시 받는다.
+- 경과 시간은 `run.elapsed_sec`(DB 시계 기준). `started_at`은 tz 없는 DB 시각이라 브라우저에서 빼면 어긋난다.
 
 ### 테스트
 - 그래프: `tests/agents/rca/fake_model.ScriptedModel`(bind_tools·with_structured_output만 흉내)로 LLM만 대본으로 바꾸고 툴·통계는 실제로 돈다.
 - API: `tests/db/test_rca.py`는 대본 RCA 그래프를 `get_agent_registry` override로 넣고 `rca_runs.wait(incident_id)`로 끝을 기다린다.
+  진행 SSE의 이탈·재진입은 `asyncio.Event`로 멈추는 대본 그래프 + `RcaService.watch_progress` 직접 소비로 확인한다
+  (httpx `ASGITransport`는 끝나지 않는 스트림을 점진적으로 읽지 못한다).
 
 ## Logging — `app/core/logging_config.py`, `app/api/middleware.py`
 
@@ -964,6 +981,8 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | RCA 그래프 노드에서 DB 조회·결과 저장 | 레이어 위반, LLM 도중 트랜잭션 장기 점유 | 입력은 서비스가 컨텍스트로, 저장은 서비스가 최종 `result`로 |
 | 백그라운드 RCA를 요청 단위 세션(`DbSessionDep`) 하나로 실행 | 수 분간 트랜잭션 점유, 진행 단계가 커밋 전까지 안 보임 | `database.transaction()` 단계별 짧은 트랜잭션 |
 | 입력 state가 필요한 에이전트를 chat 에이전트로 등록 | `/agents/{id}/invoke`로 컨텍스트 없이 실행됨 | `Agent(..., chat=False)` + 전용 서비스(`run_state`) |
+| RCA 진행을 워커 메모리 큐로 SSE에 직접 전달 | 다른 워커의 구독자는 못 받고, 재진입 시 화면이 실제 진행과 어긋남 | DB 진행 기록 기반 스냅샷 (`RcaService.watch_progress`) |
+| 분석 실행을 SSE 연결 안에서 돌리기 | 페이지를 벗어나면 분석이 취소되거나 진행을 잃음 | `POST`로 백그라운드 시작 + `GET …/events` 구독 분리 |
 | 공용 툴이 에이전트 state 전체 모양(TypedDict)에 의존 | state 설계가 바뀔 때마다 툴 수정 | `build_stats_tools(context_key)` — 컨텍스트 키 하나만 |
 | 진행 단계를 dict 그대로 `get_stream_writer()`에 쓰기 | `AgentService`가 메시지 변환 실패 → SSE error | `app.agents.progress.emit_step()` |
 | Holm 보정 하나 때문에 `statsmodels` 추가 | 의존성 증가 | `app.core.stats.hypothesis.holm` |
@@ -1003,7 +1022,7 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | RCA·CAPA 에이전트 입력 데이터            | `InvestigationContextService.build_context(incident_id)` |
 | 에이전트에 조회·통계·규정 검색 툴 붙이기   | `build_investigation_tools(context_key)` + `search_regulation` |
 | 에이전트 진행 단계 화면 갱신              | `emit_step(stage, text, **data)` (`app/agents/progress.py`) |
-| RCA 분석 시작·진행·결과                   | `POST /api/v1/rca/{id}` → `GET …/progress` → `GET /api/v1/rca/{id}` |
+| RCA 분석 시작·진행·결과                   | `POST /api/v1/rca/{id}` → `GET …/events`(SSE) 또는 `…/progress` → `GET /api/v1/rca/{id}` |
 | 입력 state로 에이전트 끝까지 실행          | `AgentService.run_state(agent_id, state, on_custom=...)` |
 | 새 에이전트 추가                        | `app/agents/{name}.py` → `agent_registry.register(...)` |
 | 에이전트에서 LLM 사용                   | `get_model(config["configurable"]["model"])`        |
