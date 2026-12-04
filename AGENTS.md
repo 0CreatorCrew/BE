@@ -8,7 +8,7 @@
 ## 프로젝트 개요 & 명령어
 
 - FastAPI 기반 API 서버, **Layered Architecture** (`app/` 아래 레이어별 패키지)
-- **LangGraph 에이전트 서비스** 골격 포함 ([agent-service-toolkit](https://github.com/JoshuaC215/agent-service-toolkit) 구조 차용). 등록된 에이전트: `rca`(근본원인 분석, 백그라운드 전용)
+- **LangGraph 에이전트 서비스** 골격 포함 ([agent-service-toolkit](https://github.com/JoshuaC215/agent-service-toolkit) 구조 차용). 등록된 에이전트: `rca`(근본원인 분석, 백그라운드 전용), `chat`(물어보기, `POST /chat/messages` SSE 전용)
 - Python **3.12** 고정, 환경/의존성 관리는 **uv만** 사용
 - DB: PostgreSQL — 로컬은 Docker `postgres:18`(`compose.yaml`), 배포는 AWS RDS. 스키마 정본은 `data/schema.sql`
 
@@ -87,14 +87,17 @@ app/
 │   ├── deps.py          # Annotated Depends 모음 (SettingsDep, ServiceDep, AgentRegistryDep 등)
 │   ├── errors.py        # 도메인 예외 → HTTP status 매핑
 │   ├── middleware.py    # RequestLoggingMiddleware (순수 ASGI, X-Request-ID, access 로그)
+│   ├── sse.py           # SSE 직렬화·헤더·StreamingResponse — api 레이어 공용 (아래 "SSE")
 │   ├── health.py        # GET /health (버전 prefix 없음)
 │   └── v1/
 │       ├── router.py    # api_router — 도메인 라우터를 여기서 include (prefix /api/v1)
 │       ├── rca.py       # RCA 시작(202)·진행·결과·근거 자료
+│       ├── chat.py      # 물어보기 POST /chat/messages (SSE)
 │       └── {domain}.py  # 도메인 라우터
 ├── services/            # [Business] 도메인 로직
-│   ├── agent_service.py # 에이전트 실행(invoke/stream) 오케스트레이션
-│   ├── investigation_context_service.py # 발생보고서 → InvestigationContext (RCA·CAPA 에이전트 입력)
+│   ├── agent_service.py # 에이전트 실행(invoke/stream, run_state, prepare_state/stream_state) 오케스트레이션
+│   ├── investigation_context_service.py # 발생보고서·배치 번호 → InvestigationContext (RCA·CAPA·Chat 입력)
+│   ├── chat_service.py  # 물어보기: 배치 후보 추출·컨텍스트 적재(prepare) → 이벤트 스트림(stream)
 │   ├── rca_service.py   # RCA 백그라운드 실행(rca_runs)·진행 접기·결과 저장/재구성
 │   └── {domain}_service.py
 ├── agents/              # [Agent] LangGraph 그래프와 실행 인프라
@@ -102,14 +105,14 @@ app/
 │   ├── callbacks.py     # AgentRunLogger — 실행 1건의 LLM 호출·토큰·툴 호출 집계 (내용 X)
 │   ├── lazy.py          # LazyLoadingAgent (async 초기화가 필요한 에이전트용)
 │   ├── memory.py        # checkpointer / store 생성 (memory | postgres)
-│   ├── messages.py      # LangChain 메시지 ↔ ChatMessage 변환
-│   ├── progress.py      # emit_step() — 진행 단계 custom 스트림 이벤트 (RCA 화면 4 등)
-│   ├── tools/           # RCA·CAPA 공용 툴 — 아래 "Agent Tools" 참고
-│   │   ├── _tooling.py      # 공통: state 값 → InvestigationContext, 입력 오류 → ToolException, JSON
+│   ├── messages.py      # LangChain 메시지 ↔ ChatMessage 변환, 툴 루프 정리(answered_messages·tool_call_log)
+│   ├── progress.py      # emit_step()·emit_answer()·SKIP_STREAM_TAG — 진행·답변 custom 스트림 이벤트
+│   ├── tools/           # RCA·CAPA·Chat 공용 툴 — 아래 "Agent Tools" 참고
+│   │   ├── _tooling.py      # 공통: state 값 → InvestigationContext, 입력 오류 → ToolException("[code] …"), JSON
 │   │   ├── analysis.py      # 통계 툴 계산층 (InvestigationContext, 인자) -> dict. state 무관
 │   │   ├── stats_tools.py   # build_stats_tools(context_key) — InjectedState 래퍼 6개
-│   │   ├── lookup.py        # 조회 툴 계산층 (배치 값·기록·같은 로트/설비 배치)
-│   │   ├── context_tools.py # build_context_tools(context_key) — 조회 툴 4개
+│   │   ├── lookup.py        # 조회·계산 툴 계산층 (배치 값·기록·같은 로트/설비 배치·배치 비교·집계)
+│   │   ├── context_tools.py # build_context_tools(context_key) — 조회·계산 툴 6개
 │   │   └── document_tools.py # search_regulation — KGMP 고시 검색
 │   ├── rca/             # RCA Agent — 아래 "RCA Agent" 참고
 │   │   ├── graph.py         # build_rca_graph(model_factory) / rca_graph
@@ -119,6 +122,12 @@ app/
 │   │   ├── screening.py     # 1단계 결정적 분석, 유사 사례, 인자 차트 series
 │   │   ├── scoring.py       # 근거 점수·판정 가드·우선순위 (순수 함수)
 │   │   └── prompts.py       # 프롬프트 + 6M별 툴 playbook
+│   ├── chat/            # Chat Agent (물어보기) — 아래 "Chat Agent" 참고
+│   │   ├── graph.py         # build_chat_graph(model_factory) / chat_graph
+│   │   ├── state.py         # ChatState (CONTEXT_KEY="chat_context")
+│   │   ├── targets.py       # resolve_targets — 질문 + 이전 맥락 → 대상 확정, 바로 답할 경우 (순수 함수)
+│   │   ├── nodes.py         # understand·resolve·answer_directly·agent·respond·finalize, 툴 결과 → 출처·issue·비교
+│   │   └── prompts.py       # 프롬프트 (질문 이해, 툴 루프, 답변)
 │   └── {agent_name}.py  # 에이전트 그래프
 ├── repositories/        # [Data Access] DB 쿼리. AsyncSession은 여기서만
 │   ├── product_repository.py  # 샘플 도메인
@@ -137,6 +146,8 @@ app/
 │   ├── investigation.py # InvestigationContext, VariableInfo, FocusBatch, BatchFacts, EvidenceRef, AgentStep
 │   ├── rca_agent.py     # RCA 그래프 내부 모델 (LLM 구조화 출력 *Draft, 검증된 FiveWhyChain, RcaResult)
 │   ├── rca.py           # RCA API DTO (진행·결과·근거 자료)
+│   ├── chat.py          # 물어보기 DTO (ChatContext, ChatResult, ChatIssue, 요청, SSE 이벤트 ChatStreamEvent)
+│   ├── chat_agent.py    # Chat 그래프 내부 모델 (LLM 구조화 출력 ChatPlan, 확정 대상 ChatTargets)
 │   └── {domain}.py
 └── db/
     ├── base.py          # Base + naming convention
@@ -151,12 +162,14 @@ tests/
 ├── test_{domain}.py     # DB 불필요한 테스트
 ├── stats/               # app/core/stats 단위 테스트 (합성 데이터, 외부 의존 없음)
 ├── agents/              # 공용 툴·progress 테스트 (합성 InvestigationContext, 외부 의존 없음)
-│   └── rca/             # RCA 그래프 — 대본 모델(fake_model.ScriptedModel) + 실제 툴·통계
+│   ├── rca/             # RCA 그래프 — 대본 모델(fake_model.ScriptedModel) + 실제 툴·통계
+│   └── chat/            # Chat 그래프 — 대본 모델(fake_model.ScriptedChatModel) + 실제 툴·통계
 ├── vector/              # 실제 Qdrant Cloud + 실제 임베딩 모델 테스트 (QDRANT_* 없으면 skip, 읽기 전용)
 └── db/                  # testcontainers postgres:18 통합 테스트 (Docker 없으면 skip)
     ├── conftest.py      # postgres_url(세션 스코프), database(get_database override + TRUNCATE)
     ├── test_schema.py   # schema.sql ↔ ORM 일치 검사
-    └── test_rca.py      # RCA API — 대본 RCA 그래프로 시작·진행·저장·다시 분석
+    ├── test_rca.py      # RCA API — 대본 RCA 그래프로 시작·진행·저장·다시 분석
+    └── test_chat.py     # 물어보기 API — SSE 순서·종료, seed 값 비교, 후속 질문 맥락
 ```
 
 ### 레이어 의존 규칙
@@ -338,11 +351,12 @@ RCA·CAPA 등 여러 기능이 공용으로 쓰는 통계 분석 모듈. DB·HTT
   LLM이 숫자 배열을 툴 인자로 넘기게 하지 않는다 (토큰 낭비·환각).
 - 툴 안에서는 `runner.run_*`를 호출하고, `StatsInputError`는 `ToolException`으로 바꿔 LLM이 변수명을 고쳐 재시도하게 한다.
 
-## Agent Tools — RCA·CAPA 공용 (`app/agents/tools/`, `app/schemas/investigation.py`)
+## Agent Tools — RCA·CAPA·Chat 공용 (`app/agents/tools/`, `app/schemas/investigation.py`)
 
 ### 데이터 흐름
 ```
 RCA/CAPA 서비스 ─ InvestigationContextService.build_context(incident_id)
+Chat 서비스     ─ InvestigationContextService.build_batch_context(batch_nos, process_name=...)
                    (BatchAnalysisRepository: focus 배치 + 같은 제품·공정 최근 배치 + 원료 시험 + IPC → FeatureTable)
       └─▶ 그래프 입력 state[context_key] = InvestigationContext
              └─▶ 툴: InjectedState(context_key)로 읽기만 → analysis.* → core.stats.runner.run_*
@@ -353,9 +367,13 @@ RCA/CAPA 서비스 ─ InvestigationContextService.build_context(incident_id)
   + `records`(배치 번호 → 숫자가 아닌 기록: 설비, 주성분 로트, 작업 시각, 정지 사유, 이탈 사유).
   변수 카탈로그는 `app/core/batch_variables.py` (원료 시험 `api_*`, IPC `ipc_*`는 DB 항목 마스터에서 자동 생성).
 - CAPA 조치 후 배치처럼 기준 범위 밖 배치는 `build_context(..., include_order_ids=[...])`로 넣는다.
+- `build_batch_context(batch_nos)`(발생보고서 없이 배치 번호로): 처음 찾은 배치의 제품·공정(지정 공정 → 수율 기록 공정)이
+  범위, 범위 안 요청 배치가 모두 `focus_row_ids`. DB에 없는 번호는 `missing_batch_nos`, 있지만 범위 밖(다른 제품·공정 기록 없음)은
+  `excluded_batches`(번호 → 사유). 찾은 배치가 없으면 수율이 기록된 최근 배치 범위. 값이 전부 없는 열도 남겨
+  "측정값 누락"을 "없는 변수"와 구별한다 (RCA `build_context`는 기존대로 빈 열을 버린다).
 
 ### 툴 목록
-`build_investigation_tools(context_key)` = 조회 4개 + 통계 6개. 따로 쓰려면 `build_context_tools` / `build_stats_tools`.
+`build_investigation_tools(context_key)` = 조회·계산 6개 + 통계 6개. 따로 쓰려면 `build_context_tools` / `build_stats_tools`.
 
 | 툴 | 화면 용도 |
 |---|---|
@@ -363,6 +381,8 @@ RCA/CAPA 서비스 ─ InvestigationContextService.build_context(incident_id)
 | `get_batch_values` | 여러 배치 값을 나란히 + 평소 값 — 유사 사례 비교 표 (최대 10배치) |
 | `get_batch_records` | 숫자가 아닌 기록 — 5 Why 근거 (정지 사유 null = 기록 없음) |
 | `find_batches` | 같은 주성분 로트·설비를 쓴 배치 — 유사 사례 후보 |
+| `compare_batches` | 기준 배치 대비 차이 (`diff = 대상 − 기준`, `pct_change`). 값이 없으면 `diff=null` + `missing` |
+| `aggregate_values` | 배치들(또는 최근 n개)의 mean·median·min·max. 결측은 빼고 `n_used`·`n_missing`·`missing_batches` |
 | `list_variables` | 쓸 수 있는 변수 이름 확인 (다른 툴 전에) |
 | `compare_to_usual` | 이번 값 vs 평소 값(비교 배치 중앙값) — 근거 자료 표, RCA 근거, 유효성 카드 |
 | `detect_outliers` | Z·IQR 이상치 — 가설 후보 |
@@ -378,10 +398,15 @@ RCA/CAPA 서비스 ─ InvestigationContextService.build_context(incident_id)
 - 결과는 JSON 문자열. 변수마다 `label`·`unit`·`category_6m`을 붙이고 반올림·top-k로 줄인다. `skipped`·`warnings`·n은 항상.
 - 입력 오류(`StatsInputError`, `ContextLookupError`) → `ToolException`(`handle_tool_error=True`)
   → ToolMessage(status="error")로 LLM에 돌아가 재시도.
+  메시지는 `[code] 설명` 형식(`_tooling.format_tool_error` / `parse_tool_error`). code: `batch_not_found`(DB에 없음),
+  `batch_out_of_scope`(분석 범위 밖), `unknown_variable`, `invalid_input`, `search_unavailable`. 에이전트는 code로 상태를 구별한다.
+- **결측은 0으로 계산하지 않는다.** 값이 없으면 `null` + `missing`(배치·변수)으로 돌려준다.
 - 조회 툴은 표에 있는 배치만 본다 (같은 제품·공정 최근 배치 + `include_order_ids`). 그 밖의 데이터가 필요하면
   툴에서 DB를 열지 말고 서비스가 컨텍스트에 더 적재한다.
   state에 컨텍스트가 없는 것은 그래프 구성 오류라 `RuntimeError`로 그대로 올린다.
-- 벡터 저장소 미설정·장애 시 `search_regulation`은 "확인 필요로 남기라"는 메시지를 돌려준다. SOP·제조지시서는 아직 미적재.
+- `search_regulation`: 벡터 저장소 미설정·장애 → `ToolException("[search_unavailable] …")`(도구 실패),
+  검색은 됐지만 맞는 조항 없음 → `status: "no_results"`(결과 없음), 있으면 `status: "ok"`.
+  `KGMP_SEARCH_MIN_SCORE`를 주면 그 미만 점수는 버린다. SOP·제조지시서는 아직 미적재.
 - 진행 단계는 노드에서 `emit_step(stage, text, **data)` — custom 스트림 → `AgentService`가 SSE `message`(type=custom)로 전달.
   백그라운드 실행(`AgentService.run_state`)은 `on_custom`으로 받아 이벤트마다 `rca_agent_run.steps`에 저장한다.
   반환된 `AgentStep`은 state(`steps`)에도 쌓는다. 로그에는 남기지 않는다.
@@ -454,6 +479,77 @@ GET  /rca/{id}/evidence?category_6m=방법
 - API: `tests/db/test_rca.py`는 대본 RCA 그래프를 `get_agent_registry` override로 넣고 `rca_runs.wait(incident_id)`로 끝을 기다린다.
   진행 SSE의 이탈·재진입은 `asyncio.Event`로 멈추는 대본 그래프 + `RcaService.watch_progress` 직접 소비로 확인한다
   (httpx `ASGITransport`는 끝나지 않는 스트림을 점진적으로 읽지 못한다).
+
+## Chat Agent (물어보기) — `app/agents/chat/`, `app/services/chat_service.py`, `app/api/v1/chat.py`
+
+운영 값 조회·배치 간 비교·통계·전문 지식(KGMP) 질문에 답한다. 채팅 기록 저장·추천 질문은 범위 밖.
+
+### 그래프
+```
+START → understand → resolve ─┬→ answer_directly ──────────┐
+                              └→ agent ⇄ tools → respond ───┴→ finalize → END
+```
+| 노드 | 방식 |
+|---|---|
+| `understand` | LLM 구조화 출력 `ChatPlan` (intent·질문에 **명시된** 배치·기준·공정·지표·원인 요인·확인 질문). `SKIP_STREAM_TAG` |
+| `resolve` | 결정적 `targets.resolve_targets(plan, prior, ctx)` → 대상 확정 + issue + 경로 |
+| `answer_directly` | 결정적 문장을 `emit_answer`로 (확인 질문, 요청 배치가 모두 없음/범위 밖, 원인 요인 데이터 없음 → "확정할 수 없습니다") |
+| `agent` ⇄ `tools` | 공용 툴 12개 + `search_regulation` ReAct. `SKIP_STREAM_TAG`, 툴 호출마다 `emit_step`. 예산 `CHAT_MAX_TOOL_CALLS` |
+| `respond` | 툴 결과로 최종 답 LLM 1회 — **이 노드 토큰만** SSE `delta`로 나간다 |
+| `finalize` | 결정적. 성공한 툴 결과에서 `sources`(규정 검색 결과 그대로)·`issues`·`comparisons`, 다음 `context` → `ChatResult` |
+
+### 대화 맥락 (stateless)
+- 서버는 대화를 저장하지 않는다 (checkpointer 없음, `Agent(chat=False)`). `done.context`(`ChatContext`: 배치·기준 배치·공정·지표·intent)를
+  클라이언트가 다음 요청 `context`로 그대로 보낸다. `history`(최근 ≤6턴)는 대명사 해석용 선택 입력.
+- 후속 질문은 질문에 배치가 없으면 이전 배치와 **비교 방향(`base_batch_no`)을 그대로** 이어받는다. 질문에 명시한 대상이 우선.
+  이전 intent가 compare면 "그럼 평균 타정 압력은?"(lookup)도 compare로 이어간다.
+- 서비스(`ChatService.prepare`)가 질문·맥락에서 배치 번호 후보를 정규식으로 뽑아(`extract_batch_candidates`, 최대 10개,
+  `10개`·`97%`·`2021년`처럼 단위가 붙은 수 제외) `build_batch_context`로 컨텍스트를 만든다. 실제 대상은 LLM(understand)이 정한다.
+
+### 데이터 상태 구별 — `ChatIssue.kind`
+| kind | 상황 |
+|---|---|
+| `batch_not_found` | DB에 없는 배치 |
+| `batch_out_of_scope` | 있지만 분석 범위 밖 (다른 제품, 공정 기록 없음) |
+| `missing_value` | 배치는 있지만 그 측정값 기록이 없음 — 값은 `null`, **0으로 계산하지 않는다** |
+| `unknown_metric` | 분석 데이터에 없는 지표 |
+| `no_documents` | 문헌 검색 결과 없음 (`no_results`) |
+| `tool_failed` | 검색 저장소 장애, 예상 못한 툴 예외 (`ToolNode(handle_tool_errors=tool_error_message)` → `[tool_failed]`) |
+| `insufficient_evidence` | 원인 질문인데 그 요인 데이터가 없음 (예: 습도) → 원인을 확정하지 않는다 |
+
+### API — `POST /api/v1/chat/messages`
+```
+요청 JSON: {"message": "...", "context": <이전 done.context | 생략>, "history": [...], "model": "...", "user_id": "..."}
+  → ChatService.prepare  [function 스코프 세션] 에이전트·모델 검증(404/400) → 배치 컨텍스트 적재(DB에 배치가 하나도 없으면 404) → 세션 종료
+  → ChatService.stream   [DB 없음] AgentService.stream_state("chat") → ChatStreamEvent
+  → api/sse.py           event: <type>\ndata: {"type": <type>, "content": ...}
+```
+- 이벤트: `status`(조회 진행) · `delta`(답변 조각) 0개 이상 → 마지막에 **`done`(ChatResult + run_id) 또는 `error` 한 건**. `[DONE]` 없음.
+- 스트림 중 예외는 `logger.exception` 후 일반 문구의 `error` 한 건으로 끝낸다 (내부 오류 내용은 보내지 않는다).
+- 질문이 몇 초~수십 초라 같은 요청에서 SSE로 답한다 (RCA처럼 백그라운드 + 구독으로 나누지 않는다).
+- 설정: `CHAT_MAX_TOOL_CALLS`(configurable `chat_max_tool_calls`), `CHAT_MAX_REFERENCE_BATCHES`(비교 기준 배치 수), `KGMP_SEARCH_MIN_SCORE`.
+
+### 테스트
+- 그래프: `tests/agents/chat/fake_model.ScriptedChatModel` — `with_structured_output`(plan)·`bind_tools`(툴 턴 대본)·`ainvoke`
+  (`GenericFakeChatModel`로 실제 토큰 스트리밍). 툴·통계는 실제로 돈다. 규정 검색은 `get_vector_search_repository`만 monkeypatch.
+- API: `tests/db/test_chat.py` — 대본 그래프(registry override)로 SSE 순서·`done`/`error` 종료·스트림 중 열린 트랜잭션 0,
+  실제 Chat 그래프 + 대본 LLM으로 seed 값·차이·없는 배치·누락값·후속 질문 맥락.
+
+## SSE — `app/api/sse.py`
+
+SSE는 HTTP 표현 형식이라 **api 레이어에서만** 만든다. 레이어마다 공용 지점이 따로 있다.
+
+| 레이어 | 공용 지점 | 하는 일 |
+|---|---|---|
+| agents | `app/agents/progress.py` | `emit_step`(진행)·`emit_answer`(결정적 답 조각) custom 이벤트, `SKIP_STREAM_TAG`(답이 아닌 LLM 호출). SSE를 모른다 |
+| services | 이벤트 스키마 (`ChatStreamEvent`, `RcaProgressEvent`, `StreamEvent`) | Pydantic 이벤트만 내보낸다. SSE 문자열·헤더·`fastapi`를 import하지 않는다 |
+| api | `app/api/sse.py` | `sse.data(...)`·`sse.event(name, ...)`·`retry()`·`PING`·`DONE`·`sse_response(lines)`(헤더 포함)·`response_doc(...)` |
+
+- 라우터끼리 SSE 도우미를 import하지 않는다 (`from app.api.v1.rca import _progress_sse` ✗). 공용은 `app.api.sse`에 둔다.
+- 헤더 `Cache-Control: no-cache`, `X-Accel-Buffering: no`는 `sse_response`가 붙인다 (프록시 버퍼링 방지).
+- 검증(404/400/422)은 스트림을 열기 **전에** 끝내 일반 JSON 에러로 응답한다. 스트림이 시작된 뒤의 오류는 각 형식의 error 이벤트로.
+- 스트리밍 라우트에서 DB가 필요하면 `FunctionDbSessionDep`(`Depends(get_db_session, scope="function")`)로 받아
+  엔드포인트 함수 안에서 적재를 끝낸다. `DbSessionDep`는 응답 전송이 끝난 뒤 정리되므로 스트림 내내 트랜잭션이 열려 있다.
 
 ## Logging — `app/core/logging_config.py`, `app/api/middleware.py`
 
@@ -755,6 +851,7 @@ def decode_token(token: str) -> dict:
 - 세션은 `DbSessionDep`로 주입한다. **요청 단위 트랜잭션**(`sessionmaker.begin()`): 정상 종료 시 commit, 예외 시 rollback.
   repository/service에서 `commit()`을 호출하지 않는다.
   예외: 요청보다 오래 도는 백그라운드 작업(RCA)은 `database.transaction()`으로 단계마다 짧은 트랜잭션을 연다.
+  SSE 등 스트리밍 응답 라우트는 `FunctionDbSessionDep`(`scope="function"`) — 엔드포인트 함수가 끝날 때(스트림 시작 전) 커밋·종료.
 - DB 접속 실패(`sqlalchemy.exc.OperationalError`)는 `app/api/errors.py`가 503 `Database unavailable`로 변환한다.
 - `/health`는 항상 200이고 `database: ok | unavailable | not_configured`로 DB 상태만 알려준다 (liveness가 DB 장애로 재시작하지 않도록).
 
@@ -982,7 +1079,12 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | 백그라운드 RCA를 요청 단위 세션(`DbSessionDep`) 하나로 실행 | 수 분간 트랜잭션 점유, 진행 단계가 커밋 전까지 안 보임 | `database.transaction()` 단계별 짧은 트랜잭션 |
 | 입력 state가 필요한 에이전트를 chat 에이전트로 등록 | `/agents/{id}/invoke`로 컨텍스트 없이 실행됨 | `Agent(..., chat=False)` + 전용 서비스(`run_state`) |
 | RCA 진행을 워커 메모리 큐로 SSE에 직접 전달 | 다른 워커의 구독자는 못 받고, 재진입 시 화면이 실제 진행과 어긋남 | DB 진행 기록 기반 스냅샷 (`RcaService.watch_progress`) |
-| 분석 실행을 SSE 연결 안에서 돌리기 | 페이지를 벗어나면 분석이 취소되거나 진행을 잃음 | `POST`로 백그라운드 시작 + `GET …/events` 구독 분리 |
+| 수 분 걸리는 분석(RCA)을 SSE 연결 안에서 돌리기 | 페이지를 벗어나면 분석이 취소되거나 진행을 잃음 | `POST`로 백그라운드 시작 + `GET …/events` 구독 분리 (짧은 질의응답인 Chat은 같은 요청 SSE) |
+| 라우터가 다른 라우터의 SSE 도우미(`_progress_sse` 등)를 import, 서비스가 SSE 문자열을 만듦 | 도메인 라우터 간 결합, services가 HTTP 형식에 묶임 | 서비스는 이벤트 스키마만, 직렬화·헤더는 `app.api.sse` |
+| 스트리밍 라우트에서 `DbSessionDep` 사용 | LLM 스트리밍 동안 트랜잭션·커넥션 점유 | `FunctionDbSessionDep`로 받아 스트림 전에 적재 완료 |
+| 결측값을 0으로 채워 차이·평균 계산 | 없는 기록이 실제 값처럼 보고됨 | `null` + `missing`/`n_missing`, Chat은 `missing_value` issue |
+| 근거(변수 데이터) 없는 원인 질문에 LLM이 그럴듯하게 답하게 둠 | 확인되지 않은 원인을 사실처럼 답함 | `resolve_targets`가 `insufficient_evidence` → "확정할 수 없습니다" |
+| 툴 오류를 메시지 문자열 내용으로 구별 | 문구가 바뀌면 상태 구별이 깨짐 | `[code] …` 형식 + `parse_tool_error` |
 | 공용 툴이 에이전트 state 전체 모양(TypedDict)에 의존 | state 설계가 바뀔 때마다 툴 수정 | `build_stats_tools(context_key)` — 컨텍스트 키 하나만 |
 | 진행 단계를 dict 그대로 `get_stream_writer()`에 쓰기 | `AgentService`가 메시지 변환 실패 → SSE error | `app.agents.progress.emit_step()` |
 | Holm 보정 하나 때문에 `statsmodels` 추가 | 의존성 증가 | `app.core.stats.hypothesis.holm` |
@@ -1024,6 +1126,11 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | 에이전트 진행 단계 화면 갱신              | `emit_step(stage, text, **data)` (`app/agents/progress.py`) |
 | RCA 분석 시작·진행·결과                   | `POST /api/v1/rca/{id}` → `GET …/events`(SSE) 또는 `…/progress` → `GET /api/v1/rca/{id}` |
 | 입력 state로 에이전트 끝까지 실행          | `AgentService.run_state(agent_id, state, on_custom=...)` |
+| 입력 state로 에이전트 실행하며 토큰·진행 받기 | `AgentService.prepare_state(...)` → `stream_state(run)` |
+| 배치 번호로 분석 컨텍스트                  | `InvestigationContextService.build_batch_context(batch_nos)` |
+| 물어보기 (질문 → SSE 답변)                 | `POST /api/v1/chat/messages` → `status`·`delta` … `done`/`error` |
+| SSE 응답 만들기                            | `app.api.sse` (`sse_response`, `event`, `data`) |
+| 스트리밍 라우트의 DB 세션                   | `FunctionDbSessionDep` (`scope="function"`) |
 | 새 에이전트 추가                        | `app/agents/{name}.py` → `agent_registry.register(...)` |
 | 에이전트에서 LLM 사용                   | `get_model(config["configurable"]["model"])`        |
 | 에이전트 대화 메모리                     | lifespan이 주입하는 checkpointer/store (`AGENT_MEMORY_BACKEND`) |

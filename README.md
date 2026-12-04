@@ -78,7 +78,7 @@ DB 계층(repository → service → api) 패턴 예시입니다.
 
 ## Agent API
 
-[agent-service-toolkit](https://github.com/JoshuaC215/agent-service-toolkit) 구조를 차용한 에이전트 실행 API입니다. 아직 등록된 에이전트는 없습니다.
+[agent-service-toolkit](https://github.com/JoshuaC215/agent-service-toolkit) 구조를 차용한 에이전트 실행 API입니다. 대화형으로 등록된 에이전트는 아직 없습니다 (`rca`·`chat`은 입력 데이터가 필요해 전용 API로만 실행).
 
 | Method | Path | 설명 |
 |---|---|---|
@@ -88,6 +88,34 @@ DB 계층(repository → service → api) 패턴 예시입니다.
 
 요청 본문: `{"message": "...", "thread_id": "...(선택)", "model": "gpt-6-luna(선택)", "agent_config": {}}`
 같은 `thread_id`로 요청하면 대화가 이어집니다. 대화 메모리는 현재 in-memory(`AGENT_MEMORY_BACKEND=memory`)라 재시작 시 사라집니다.
+
+## Chat API (물어보기)
+
+운영 값 조회·배치 비교·통계·KGMP 전문 지식 질문에 같은 요청에서 SSE로 답합니다.
+
+```bash
+curl -N -X POST http://localhost:8000/api/v1/chat/messages \
+  -H 'Content-Type: application/json' \
+  -d '{"message": "850번과 851번의 타정 수율을 비교해 줘"}'
+```
+
+```
+event: status
+data: {"type":"status","content":{"stage":1,"text":"질문을 이해하고 있어요","data":{}}}
+
+event: delta
+data: {"type":"delta","content":{"text":"851번 수율이 "}}
+
+event: done
+data: {"type":"done","content":{"answer":"...","intent":"compare","context":{"batch_nos":["850","851"],"base_batch_no":"850",...},"sources":[],"issues":[],"comparisons":[...],"run_id":"..."}}
+```
+
+- 스트림은 `done` 또는 `error` 한 건으로 끝납니다 (`[DONE]` 줄 없음).
+- 대화는 서버에 저장하지 않습니다. 후속 질문("그럼 평균 타정 압력은?")은 이전 `done.context`를 요청의 `context`로 보내면
+  같은 배치·비교 방향을 이어받습니다.
+- `issues[].kind`로 없는 배치(`batch_not_found`)·범위 밖 배치·측정값 누락(`missing_value`)·문헌 결과 없음(`no_documents`)·
+  도구 실패(`tool_failed`)·근거 부족(`insufficient_evidence`)을 구별합니다.
+- 에이전트·모델·입력 오류(404/400/422)는 스트림 전에 일반 JSON으로 응답합니다.
 
 ## Test / Lint
 
@@ -112,11 +140,13 @@ uv add --dev <package>    # 개발용
 app/
 ├── main.py           # FastAPI 앱 생성 (create_app), 라우터 등록, lifespan
 ├── core/             # 설정(config.py), 예외, LLM 팩토리(llm.py)
-├── api/              # [Presentation] 라우터, 의존성(deps.py), 예외→HTTP 매핑(errors.py)
+├── api/              # [Presentation] 라우터, 의존성(deps.py), 예외→HTTP 매핑(errors.py), SSE 형식(sse.py)
 │   ├── health.py     # GET /health
 │   └── v1/
 │       ├── router.py # /api/v1 하위 도메인 라우터 등록
 │       ├── agents.py # /api/v1/agents
+│       ├── chat.py   # /api/v1/chat/messages (SSE)
+│       ├── rca.py    # /api/v1/rca
 │       └── products.py # /api/v1/products
 ├── services/         # [Business] 도메인 로직
 ├── agents/           # [Agent] LangGraph 레지스트리, 대화 메모리, 메시지 변환
