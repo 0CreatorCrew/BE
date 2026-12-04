@@ -7,8 +7,7 @@ from langchain_core.messages import AIMessageChunk
 
 from app.agents.chat.graph import build_chat_graph
 from app.core.batch_variables import FIXED_VARIABLES
-from app.schemas.chat import ChatContext
-from app.schemas.chat_agent import ChatResult
+from app.schemas.chat import ChatContext, ChatResult
 from app.schemas.investigation import InvestigationContext
 from tests.agents.chat.fake_model import ScriptedChatModel
 from tests.agents.tools.conftest import make_context

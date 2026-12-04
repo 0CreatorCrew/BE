@@ -23,23 +23,19 @@ from app.agents.chat import prompts
 from app.agents.chat.state import CONTEXT_KEY, ChatState
 from app.agents.chat.targets import resolve_targets
 from app.agents.messages import answered_messages, tool_call_log
-from app.agents.progress import emit_answer, emit_step
+from app.agents.progress import SKIP_STREAM_TAG, emit_answer, emit_step
 from app.agents.tools import as_context, parse_tool_error
-from app.schemas.chat import ChatContext
-from app.schemas.chat_agent import (
+from app.schemas.chat import (
     ChatComparison,
+    ChatContext,
     ChatIssue,
     ChatIssueKind,
-    ChatPlan,
     ChatResult,
     ChatSource,
-    ChatTargets,
 )
+from app.schemas.chat_agent import ChatPlan, ChatTargets
 
 type ModelFactory = Callable[[str], BaseChatModel]
-
-SKIP_STREAM = "skip_stream"
-"""이 태그가 붙은 LLM 호출의 토큰은 답변 조각으로 내보내지 않는다 (AgentService가 거른다)."""
 
 DEFAULT_MAX_TOOL_CALLS = 8
 MAX_TOOL_CALLS_KEY = "chat_max_tool_calls"
@@ -201,7 +197,7 @@ class ChatNodes:
         structured = (
             _model(self._factory, config)
             .with_structured_output(ChatPlan)
-            .with_config(tags=[SKIP_STREAM])
+            .with_config(tags=[SKIP_STREAM_TAG])
         )
         plan = await structured.ainvoke(
             [
@@ -241,7 +237,9 @@ class ChatNodes:
     async def agent(self, state: ChatState, config: RunnableConfig) -> dict:
         ctx = as_context(state[CONTEXT_KEY], CONTEXT_KEY)
         bound = (
-            _model(self._factory, config).bind_tools(self._tools).with_config(tags=[SKIP_STREAM])
+            _model(self._factory, config)
+            .bind_tools(self._tools)
+            .with_config(tags=[SKIP_STREAM_TAG])
         )
         messages = state.get("messages") or []
         new = []

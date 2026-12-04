@@ -6,8 +6,8 @@
 import json
 from typing import Any
 
-from app.schemas.chat import ChatContext, ChatTurn
-from app.schemas.chat_agent import ChatIssue, ChatTargets
+from app.schemas.chat import ChatContext, ChatIssue, ChatTurn
+from app.schemas.chat_agent import ChatTargets
 from app.schemas.investigation import InvestigationContext
 
 HISTORY_CHARS = 400

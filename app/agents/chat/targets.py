@@ -18,8 +18,8 @@ from app.agents.chat.state import ChatRoute
 from app.agents.tools import analysis
 from app.agents.tools.lookup import normalize_batch_no
 from app.core.exceptions import StatsInputError
-from app.schemas.chat import ChatContext
-from app.schemas.chat_agent import ChatIssue, ChatPlan, ChatTargets
+from app.schemas.chat import ChatContext, ChatIssue
+from app.schemas.chat_agent import ChatPlan, ChatTargets
 from app.schemas.investigation import InvestigationContext
 
 NEEDS_BATCH_PROMPT = "어느 배치를 볼까요? 배치 번호를 알려 주세요. (예: 851번)"

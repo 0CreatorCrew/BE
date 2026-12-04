@@ -11,8 +11,8 @@ from typing import Annotated, Literal, TypedDict
 from langchain_core.messages import AnyMessage
 from langgraph.graph.message import add_messages
 
-from app.schemas.chat import ChatContext, ChatTurn
-from app.schemas.chat_agent import ChatIssue, ChatPlan, ChatResult, ChatTargets
+from app.schemas.chat import ChatContext, ChatIssue, ChatResult, ChatTurn
+from app.schemas.chat_agent import ChatPlan, ChatTargets
 from app.schemas.investigation import AgentStep, InvestigationContext
 
 CONTEXT_KEY = "chat_context"

@@ -19,6 +19,9 @@ from app.schemas.investigation import AgentStep
 
 CUSTOM_TYPE = "agent_step"
 ANSWER_DELTA_TYPE = "answer_delta"
+SKIP_STREAM_TAG = "skip_stream"
+"""LLM 호출에 `.with_config(tags=[SKIP_STREAM_TAG])`를 붙이면 그 토큰은 답변으로 나가지 않는다.
+구조화 출력·툴 루프처럼 사용자에게 보일 답이 아닌 호출에 붙인다 (AgentService가 거른다)."""
 
 
 def emit_step(stage: int, text: str, **data: Any) -> AgentStep:
