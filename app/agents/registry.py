@@ -66,7 +66,9 @@ class AgentRegistry:
                 logger.exception("Failed to load agent: %s", agent_id)
 
     def attach_memory(self, checkpointer: BaseCheckpointSaver, store: BaseStore) -> None:
-        for agent_id, _ in self.items():
+        """대화형 에이전트에만 붙인다. chat=False 에이전트는 한 번에 끝까지 돌고 재개하지 않으므로
+        checkpointer가 필요 없다 (InMemorySaver에 큰 입력 state가 쌓이지 않게)."""
+        for agent_id, _ in self.items(chat_only=True):
             try:
                 graph = self.get(agent_id)
             except AgentNotReadyError:
@@ -78,3 +80,19 @@ class AgentRegistry:
 # 실제 에이전트는 여기서 등록한다.
 # ex) agent_registry.register("chatbot", Agent(description="...", graph_like=chatbot))
 agent_registry = AgentRegistry()
+
+
+def _register_agents() -> None:
+    from app.agents.rca.graph import rca_graph  # noqa: PLC0415 — 순환 import 방지
+
+    agent_registry.register(
+        "rca",
+        Agent(
+            description="수율 일탈·이상 근본원인 분석 (6M 가설, 가설별 5 Why, 우선순위)",
+            graph_like=rca_graph,
+            chat=False,
+        ),
+    )
+
+
+_register_agents()

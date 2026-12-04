@@ -72,19 +72,18 @@ class Screening(BaseModel):
 
 class HypothesisDraft(BaseModel):
     category_6m: Category6M = Field(description="6M 범주")
-    title: str = Field(max_length=40, description="짧은 이름. 예: 셋업 장기화, 주성분 로트 205")
+    title: str = Field(description="짧은 이름(20자 안팎). 예: 셋업 장기화, 주성분 로트 205")
     statement: str = Field(
         description="가설 한 문장. 무엇이 어떻게 수율을 낮췄는지. 예: 셋업 중 정지로 셋업이 길어져 "
         "셋업 폐기가 늘었다"
     )
     key_variables: list[str] = Field(
         default=[],
-        max_length=4,
-        description="가설을 확인할 분석 변수 이름(list_variables의 variable). "
+        description="가설을 확인할 분석 변수 이름 1~3개 (주어진 변수 목록의 variable). "
         "데이터가 없으면 빈 목록",
     )
     key_value: str | None = Field(
-        default=None, max_length=50, description="대표 값 (단위 포함). 예: 212분, 205 로트"
+        default=None, description="대표 값 (단위 포함). 예: 212분, 205 로트"
     )
 
 
@@ -125,9 +124,7 @@ class WhyDraft(BaseModel):
 
 
 class FiveWhyDraft(BaseModel):
-    whys: list[WhyDraft] = Field(
-        min_length=1, max_length=MAX_WHYS, description="1번은 수율이 왜 낮았나에서 시작"
-    )
+    whys: list[WhyDraft] = Field(description="최대 5개. 1번은 수율이 왜 낮았나에서 시작")
     stop_reason: str | None = Field(
         default=None, description="5번 전에 멈췄으면 이유. 예: 정지 사유 기록 없음"
     )
@@ -195,7 +192,7 @@ class CauseGroupDraft(BaseModel):
     hypothesis_codes: list[str] = Field(
         min_length=1, description="같은 메커니즘으로 묶을 가설 코드"
     )
-    title: str = Field(max_length=40, description="원인 이름. 예: 셋업 장기화")
+    title: str = Field(description="원인 이름(20자 안팎). 예: 셋업 장기화")
     cause_desc: str = Field(description="인과관계가 드러나는 근본원인 문장")
 
 
@@ -310,5 +307,6 @@ class RcaResult(BaseModel):
     root_causes: list[RootCauseResult]
     evidence_rows: list[EvidenceRow]
     report: ReportDraft
+    evidence_ref: str = Field(description="근거 자료 출처 목록 (rca_report.evidence_ref)")
     similar_cases: list[SimilarCase] = []
     summary: str
