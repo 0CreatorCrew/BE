@@ -17,6 +17,10 @@ END
 $product_code$;
 ALTER TABLE product ALTER COLUMN product_code SET NOT NULL;
 
+ALTER TABLE people
+    ADD COLUMN IF NOT EXISTS login_id VARCHAR(100),
+    ADD COLUMN IF NOT EXISTS pwd_hash TEXT;
+
 ALTER TABLE material
     ADD COLUMN IF NOT EXISTS is_active_ingredient BOOLEAN DEFAULT false NOT NULL;
 
@@ -26,15 +30,19 @@ ALTER TABLE manufacturing_order
     ADD COLUMN IF NOT EXISTS source_type VARCHAR(20);
 
 ALTER TABLE mo_step
-    ALTER COLUMN yield_lower_limit TYPE NUMERIC(6,3),
     ADD COLUMN IF NOT EXISTS yield_upper_limit NUMERIC(6,3);
+ALTER TABLE mo_step
+    ALTER COLUMN yield_lower_limit TYPE NUMERIC(6,3),
+    ALTER COLUMN yield_upper_limit TYPE NUMERIC(6,3);
 
 ALTER TABLE batch_record
     ALTER COLUMN recorder_id DROP NOT NULL;
 
 ALTER TABLE ps_process_step
-    ALTER COLUMN yield_lower_limit TYPE NUMERIC(6,3),
     ADD COLUMN IF NOT EXISTS yield_upper_limit NUMERIC(6,3);
+ALTER TABLE ps_process_step
+    ALTER COLUMN yield_lower_limit TYPE NUMERIC(6,3),
+    ALTER COLUMN yield_upper_limit TYPE NUMERIC(6,3);
 
 ALTER TABLE br_step
     ALTER COLUMN operator_id DROP NOT NULL,
@@ -79,15 +87,15 @@ ALTER TABLE rca_data_source
     ADD COLUMN IF NOT EXISTS usual_value VARCHAR(50),
     ADD COLUMN IF NOT EXISTS factor_order INTEGER,
     ADD COLUMN IF NOT EXISTS related_causes VARCHAR(50),
-    ADD COLUMN IF NOT EXISTS variable_name VARCHAR(255);
+    ADD COLUMN IF NOT EXISTS variable_name VARCHAR(100);
 
 ALTER TABLE rca_hypothesis
     ADD COLUMN IF NOT EXISTS category_6m VARCHAR(10),
     ADD COLUMN IF NOT EXISTS title VARCHAR(100),
     ADD COLUMN IF NOT EXISTS key_value VARCHAR(50),
-    ADD COLUMN IF NOT EXISTS priority VARCHAR(255),
-    ADD COLUMN IF NOT EXISTS score VARCHAR(255),
-    ADD COLUMN IF NOT EXISTS rationale VARCHAR(255);
+    ADD COLUMN IF NOT EXISTS priority SMALLINT,
+    ADD COLUMN IF NOT EXISTS score NUMERIC(4,3),
+    ADD COLUMN IF NOT EXISTS rationale TEXT;
 
 ALTER TABLE capa_plan
     ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL;
@@ -147,9 +155,9 @@ CREATE TABLE IF NOT EXISTS rca_five_why (
     rca_id INTEGER NOT NULL,
     question TEXT NOT NULL,
     answer TEXT NOT NULL,
-    confirmation VARCHAR(4) NOT NULL,
-    evidence VARCHAR(255) DEFAULT '[]'::jsonb NOT NULL
+    confirmation VARCHAR(4) NOT NULL
 );
+ALTER TABLE rca_five_why ADD COLUMN IF NOT EXISTS evidence JSONB DEFAULT '[]'::jsonb NOT NULL;
 
 CREATE TABLE IF NOT EXISTS rca_report_field_edit (
     field_key VARCHAR(100) NOT NULL,
@@ -184,9 +192,9 @@ CREATE TABLE IF NOT EXISTS notification (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
     read_at TIMESTAMP,
     recipient_id INTEGER NOT NULL,
-    order_id INTEGER NOT NULL,
-    dismissed_at TIMESTAMP
+    order_id INTEGER NOT NULL
 );
+ALTER TABLE notification ADD COLUMN IF NOT EXISTS dismissed_at TIMESTAMP;
 
 CREATE TABLE IF NOT EXISTS chat_thread (
     thread_id UUID NOT NULL,
@@ -195,41 +203,166 @@ CREATE TABLE IF NOT EXISTS chat_thread (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL
 );
+ALTER TABLE chat_thread ADD COLUMN IF NOT EXISTS owner_person_id INTEGER
+    REFERENCES people (person_id) ON DELETE SET NULL;
 
--- 일부 ERD 내보내기 파일은 새 테이블에 기본 키 또는 외래 키만 추가했다.
--- 이미 있는 제약 이름을 유지하고 참조 대상 키를 먼저 선언한다.
+-- p8_3 시연 배치별 타정 수율 기준
+CREATE TABLE IF NOT EXISTS demo_tableting_yield (
+    product INTEGER NOT NULL,
+    batch TEXT NOT NULL,
+    batch_role TEXT NOT NULL,
+    target_qty INTEGER NOT NULL,
+    produced INTEGER NOT NULL,
+    other_waste INTEGER NOT NULL,
+    chipped INTEGER NOT NULL,
+    yield_lower_pct NUMERIC(5,2),
+    CONSTRAINT demo_tableting_yield_pkey PRIMARY KEY (product, batch),
+    CONSTRAINT demo_tableting_yield_batch_role_check CHECK (batch_role IN ('비교', '조사', '후속')),
+    CONSTRAINT demo_tableting_yield_target_qty_check CHECK (target_qty > 0),
+    CONSTRAINT demo_tableting_yield_other_waste_check CHECK (other_waste >= 0),
+    CONSTRAINT demo_tableting_yield_yield_lower_pct_check CHECK (yield_lower_pct BETWEEN 0 AND 100),
+    CONSTRAINT demo_tableting_yield_check CHECK (produced + other_waste = target_qty),
+    CONSTRAINT demo_tableting_yield_check1 CHECK (chipped BETWEEN 0 AND produced)
+);
+
+-- 이전 dump.sql을 적용한 p8_3의 RCA 열도 정본과 같은 타입으로 변환한다.
+DO $rca_types$
+BEGIN
+    IF NOT EXISTS (
+        SELECT FROM (VALUES
+            ('rca_hypothesis', 'priority', 'smallint'),
+            ('rca_hypothesis', 'score', 'numeric(4,3)'),
+            ('rca_hypothesis', 'rationale', 'text'),
+            ('rca_five_why', 'evidence', 'jsonb'),
+            ('rca_data_source', 'variable_name', 'character varying(100)')
+        ) AS expected(tbl, col, typ)
+        JOIN pg_attribute a ON a.attrelid = expected.tbl::regclass AND a.attname = expected.col
+        WHERE format_type(a.atttypid, a.atttypmod) <> expected.typ
+    ) THEN
+        RETURN;
+    END IF;
+
+    -- 명시적 캐스트에서 반올림·잘림으로 값이 바뀌면 전체 적용을 중단한다.
+    IF EXISTS (SELECT FROM rca_hypothesis
+               WHERE priority::numeric <> trunc(priority::numeric)
+                  OR priority::numeric NOT BETWEEN 1 AND 32767
+                  OR score::numeric <> round(score::numeric, 3)
+                  OR score::numeric NOT BETWEEN 0 AND 1) THEN
+        RAISE EXCEPTION 'rca_hypothesis.priority 또는 score를 손실 없이 변환할 수 없습니다';
+    END IF;
+    IF EXISTS (SELECT FROM rca_data_source WHERE char_length(variable_name) > 100) THEN
+        RAISE EXCEPTION 'rca_data_source.variable_name이 100자를 초과합니다';
+    END IF;
+    IF EXISTS (SELECT FROM rca_five_why WHERE jsonb_typeof(evidence::jsonb) IS DISTINCT FROM 'array') THEN
+        RAISE EXCEPTION 'rca_five_why.evidence에 JSON 배열이 필요합니다';
+    END IF;
+
+    ALTER TABLE rca_hypothesis
+        DROP CONSTRAINT IF EXISTS rca_hypothesis_priority_check,
+        DROP CONSTRAINT IF EXISTS rca_hypothesis_score_check;
+    ALTER TABLE rca_hypothesis
+        ALTER COLUMN priority TYPE SMALLINT USING priority::numeric::smallint,
+        ALTER COLUMN score TYPE NUMERIC(4,3) USING score::numeric,
+        ALTER COLUMN rationale TYPE TEXT;
+    ALTER TABLE rca_data_source ALTER COLUMN variable_name TYPE VARCHAR(100);
+    ALTER TABLE rca_five_why ALTER COLUMN evidence DROP DEFAULT;
+    ALTER TABLE rca_five_why ALTER COLUMN evidence TYPE JSONB USING evidence::jsonb;
+END
+$rca_types$;
+ALTER TABLE rca_five_why
+    ALTER COLUMN evidence SET DEFAULT '[]'::jsonb,
+    ALTER COLUMN evidence SET NOT NULL;
+
+-- 과거 정본의 기본 키·외래 키 이름을 p8_3에 맞춘다. 외래 키는 열 쌍으로 대조한다.
 DO $constraints$
 DECLARE
     item record;
+    cols text[];
+    existing_name text;
+    existing_definition text;
+    legacy_name text;
+    definition text;
 BEGIN
     FOR item IN
         SELECT * FROM (VALUES
-            ('br_process_condition', 'PK_BR_PROCESS_CONDITION',
-             'PRIMARY KEY (value_kind, seq, step_no, order_id, param_id)'),
-            ('br_step_loss', 'PK_BR_STEP_LOSS',
-             'PRIMARY KEY (loss_seq, step_no, order_id)'),
-            ('capa_eval_batch', 'PK_CAPA_EVAL_BATCH',
-             'PRIMARY KEY (action_type, cause_no, rca_id, step_no, order_id)'),
-            ('chat_thread', 'PK_CHAT_THREAD',
-             'PRIMARY KEY (thread_id)'),
-            ('notification', 'PK_NOTIFICATION',
-             'PRIMARY KEY (notification_id)'),
-            ('process_param', 'PK_PROCESS_PARAM',
-             'PRIMARY KEY (param_id)'),
-            ('process_param', 'process_param_param_code_key',
-             'UNIQUE (param_code)'),
-            ('product', 'product_product_code_key',
-             'UNIQUE (product_code)'),
-            ('ps_ipc_spec', 'PK_PS_IPC_SPEC',
-             'PRIMARY KEY (step_no, ps_id, ipc_item_id)'),
-            ('rca_agent_run', 'PK_RCA_AGENT_RUN',
-             'PRIMARY KEY (run_id)'),
-            ('rca_agent_run', 'rca_agent_run_incident_id_key',
-             'UNIQUE (incident_id, run_no)'),
-            ('rca_five_why', 'PK_RCA_FIVE_WHY',
-             'PRIMARY KEY (why_seq, hypothesis_id, rca_id)'),
-            ('rca_report_field_edit', 'PK_RCA_REPORT_FIELD_EDIT',
-             'PRIMARY KEY (field_key, rca_id)'),
+            ('br_process_condition', 'p', 'PK_BR_PROCESS_CONDITION', 'value_kind, seq, step_no, order_id, param_id', NULL::text, NULL::text),
+            ('br_step_loss', 'p', 'PK_BR_STEP_LOSS', 'loss_seq, step_no, order_id', NULL, NULL),
+            ('capa_eval_batch', 'p', 'PK_CAPA_EVAL_BATCH', 'action_type, cause_no, rca_id, step_no, order_id', NULL, NULL),
+            ('chat_thread', 'p', 'PK_CHAT_THREAD', 'thread_id', NULL, NULL),
+            ('notification', 'p', 'PK_NOTIFICATION', 'notification_id', NULL, NULL),
+            ('process_param', 'p', 'PK_PROCESS_PARAM', 'param_id', NULL, NULL),
+            ('ps_ipc_spec', 'p', 'PK_PS_IPC_SPEC', 'step_no, ps_id, ipc_item_id', NULL, NULL),
+            ('rca_agent_run', 'p', 'PK_RCA_AGENT_RUN', 'run_id', NULL, NULL),
+            ('rca_five_why', 'p', 'PK_RCA_FIVE_WHY', 'why_seq, hypothesis_id, rca_id', NULL, NULL),
+            ('rca_report_field_edit', 'p', 'PK_RCA_REPORT_FIELD_EDIT', 'field_key, rca_id', NULL, NULL),
+            ('people', 'u', 'people_login_id_key', 'login_id', NULL, NULL),
+            ('process_param', 'u', 'process_param_param_code_key', 'param_code', NULL, NULL),
+            ('product', 'u', 'product_product_code_key', 'product_code', NULL, NULL),
+            ('rca_agent_run', 'u', 'rca_agent_run_incident_id_key', 'incident_id, run_no', NULL, NULL),
+            ('br_process_condition', 'f', 'FK_br_step_TO_br_process_condition_1', 'step_no, order_id', 'br_step', 'step_no, order_id'),
+            ('br_process_condition', 'f', 'FK_process_param_TO_br_process_condition_1', 'param_id', 'process_param', 'param_id'),
+            ('br_step_loss', 'f', 'FK_br_step_TO_br_step_loss_1', 'step_no, order_id', 'br_step', 'step_no, order_id'),
+            ('capa_eval_batch', 'f', 'FK_br_step_TO_capa_eval_batch_1', 'step_no, order_id', 'br_step', 'step_no, order_id'),
+            ('capa_eval_batch', 'f', 'FK_capa_action_TO_capa_eval_batch_1', 'action_type, cause_no, rca_id', 'capa_action', 'action_type, cause_no, rca_id'),
+            ('incident_report', 'f', 'incident_report_approver_id_fkey', 'approver_id', 'people', 'person_id'),
+            ('notification', 'f', 'FK_manufacturing_order_TO_notification_1', 'order_id', 'manufacturing_order', 'order_id'),
+            ('notification', 'f', 'FK_people_TO_notification_1', 'recipient_id', 'people', 'person_id'),
+            ('process_param', 'f', 'FK_process_TO_process_param_1', 'process_id', 'process', 'process_id'),
+            ('ps_ipc_spec', 'f', 'FK_ipc_item_TO_ps_ipc_spec_1', 'ipc_item_id', 'ipc_item', 'ipc_item_id'),
+            ('ps_ipc_spec', 'f', 'FK_ps_process_step_TO_ps_ipc_spec_1', 'step_no, ps_id', 'ps_process_step', 'step_no, ps_id'),
+            ('rca_agent_run', 'f', 'FK_incident_report_TO_rca_agent_run_1', 'incident_id', 'incident_report', 'incident_id'),
+            ('rca_five_why', 'f', 'FK_rca_hypothesis_TO_rca_five_why_1', 'hypothesis_id, rca_id', 'rca_hypothesis', 'hypothesis_id, rca_id'),
+            ('rca_report_field_edit', 'f', 'FK_people_TO_rca_report_field_edit_1', 'editor_id', 'people', 'person_id'),
+            ('rca_report_field_edit', 'f', 'FK_rca_report_TO_rca_report_field_edit_1', 'rca_id', 'rca_report', 'rca_id')
+        ) AS rules(tbl, kind, target_name, columns, parent_tbl, parent_columns)
+        ORDER BY kind = 'f'
+    LOOP
+        cols := string_to_array(item.columns, ', ');
+        SELECT c.conname, pg_get_constraintdef(c.oid)
+            INTO existing_name, existing_definition
+            FROM pg_constraint c
+            WHERE c.conrelid = item.tbl::regclass AND c.contype = item.kind::"char"
+              AND (item.parent_tbl IS NULL OR c.confrelid = item.parent_tbl::regclass)
+              AND cardinality(c.conkey) = cardinality(cols)
+              AND NOT EXISTS (
+                  SELECT * FROM unnest(cols, string_to_array(item.parent_columns, ', '))
+                  EXCEPT
+                  SELECT src.attname::text, dst.attname::text
+                  FROM unnest(c.conkey, c.confkey) AS k(src_num, dst_num)
+                  JOIN pg_attribute src ON src.attrelid = c.conrelid AND src.attnum = k.src_num
+                  LEFT JOIN pg_attribute dst ON dst.attrelid = c.confrelid AND dst.attnum = k.dst_num
+              )
+            ORDER BY (c.conname = item.target_name) DESC, c.conname
+            LIMIT 1;
+        CASE item.kind
+            WHEN 'p' THEN
+                legacy_name := item.tbl || '_pkey';
+                definition := format('PRIMARY KEY (%s)', item.columns);
+            WHEN 'u' THEN
+                legacy_name := item.tbl || '_' || cols[1] || '_key';
+                definition := format('UNIQUE (%s)', item.columns);
+            WHEN 'f' THEN
+                legacy_name := item.tbl || '_' || cols[1] || '_fkey';
+                definition := format('FOREIGN KEY (%s) REFERENCES %I (%s)',
+                                     item.columns, item.parent_tbl, item.parent_columns);
+        END CASE;
+        IF existing_name IS NULL THEN
+            EXECUTE format('ALTER TABLE %I ADD CONSTRAINT %I %s', item.tbl, item.target_name, definition);
+        ELSIF existing_name IN (legacy_name, item.target_name) AND (
+            (item.tbl = 'rca_five_why' AND existing_definition = 'PRIMARY KEY (hypothesis_id, rca_id, why_seq)')
+            OR (item.tbl = 'rca_report_field_edit' AND existing_definition = 'PRIMARY KEY (rca_id, field_key)')
+        ) THEN
+            -- 두 복합 PK의 인덱스 열 순서도 바뀌었다. 외부 의존성이 있으면 전체가 롤백된다.
+            EXECUTE format('ALTER TABLE %I DROP CONSTRAINT %I, ADD CONSTRAINT %I %s',
+                           item.tbl, existing_name, item.target_name, definition);
+        ELSIF existing_name = legacy_name AND existing_name <> item.target_name THEN
+            EXECUTE format('ALTER TABLE %I RENAME CONSTRAINT %I TO %I',
+                           item.tbl, existing_name, item.target_name);
+        END IF;
+    END LOOP;
+
+    FOR item IN
+        SELECT * FROM (VALUES
             ('br_process_condition', 'br_process_condition_value_kind_check',
              $def$CHECK (value_kind IN ('설정', '실측'))$def$),
             ('br_step_loss', 'br_step_loss_scope_type_check',
@@ -257,49 +390,18 @@ BEGIN
             ('rca_hypothesis', 'rca_hypothesis_category_6m_check',
              $def$CHECK (category_6m IN ('자재', '설비', '방법', '측정', '인력', '환경'))$def$),
             ('rca_hypothesis', 'rca_hypothesis_priority_check',
-             $def$CHECK (priority::numeric >= 1 AND priority::numeric < 'Infinity'::numeric)$def$),
+             'CHECK (priority >= 1)'),
             ('rca_hypothesis', 'rca_hypothesis_review_status_check',
              $def$CHECK (review_status IN ('채택', '보류', '기각', '미확인'))$def$),
             ('rca_hypothesis', 'rca_hypothesis_score_check',
-             'CHECK (score::numeric BETWEEN 0 AND 1)'),
-            ('br_process_condition', 'FK_br_step_TO_br_process_condition_1',
-             'FOREIGN KEY (step_no, order_id) REFERENCES br_step (step_no, order_id)'),
-            ('br_process_condition', 'FK_process_param_TO_br_process_condition_1',
-             'FOREIGN KEY (param_id) REFERENCES process_param (param_id)'),
-            ('br_step_loss', 'FK_br_step_TO_br_step_loss_1',
-             'FOREIGN KEY (step_no, order_id) REFERENCES br_step (step_no, order_id)'),
-            ('capa_eval_batch', 'FK_br_step_TO_capa_eval_batch_1',
-             'FOREIGN KEY (step_no, order_id) REFERENCES br_step (step_no, order_id)'),
-            ('capa_eval_batch', 'FK_capa_action_TO_capa_eval_batch_1',
-             'FOREIGN KEY (action_type, cause_no, rca_id) REFERENCES capa_action (action_type, cause_no, rca_id)'),
-            ('incident_report', 'incident_report_approver_id_fkey',
-             'FOREIGN KEY (approver_id) REFERENCES people (person_id)'),
-            ('notification', 'FK_manufacturing_order_TO_notification_1',
-             'FOREIGN KEY (order_id) REFERENCES manufacturing_order (order_id)'),
-            ('notification', 'FK_people_TO_notification_1',
-             'FOREIGN KEY (recipient_id) REFERENCES people (person_id)'),
-            ('process_param', 'FK_process_TO_process_param_1',
-             'FOREIGN KEY (process_id) REFERENCES process (process_id)'),
-            ('ps_ipc_spec', 'FK_ipc_item_TO_ps_ipc_spec_1',
-             'FOREIGN KEY (ipc_item_id) REFERENCES ipc_item (ipc_item_id)'),
-            ('ps_ipc_spec', 'FK_ps_process_step_TO_ps_ipc_spec_1',
-             'FOREIGN KEY (step_no, ps_id) REFERENCES ps_process_step (step_no, ps_id)'),
-            ('rca_agent_run', 'FK_incident_report_TO_rca_agent_run_1',
-             'FOREIGN KEY (incident_id) REFERENCES incident_report (incident_id)'),
-            ('rca_five_why', 'FK_rca_hypothesis_TO_rca_five_why_1',
-             'FOREIGN KEY (hypothesis_id, rca_id) REFERENCES rca_hypothesis (hypothesis_id, rca_id)'),
-            ('rca_report_field_edit', 'FK_people_TO_rca_report_field_edit_1',
-             'FOREIGN KEY (editor_id) REFERENCES people (person_id)'),
-            ('rca_report_field_edit', 'FK_rca_report_TO_rca_report_field_edit_1',
-             'FOREIGN KEY (rca_id) REFERENCES rca_report (rca_id)')
+             'CHECK (score BETWEEN 0 AND 1)')
         ) AS rules(table_name, constraint_name, definition)
-        ORDER BY definition LIKE 'FOREIGN KEY%'
     LOOP
         IF NOT EXISTS (
             SELECT FROM pg_constraint
-            WHERE conrelid = item.table_name::regclass AND conname = item.constraint_name
+            WHERE conrelid = item.table_name::regclass AND contype = 'c' AND conname = item.constraint_name
         ) THEN
-            EXECUTE format('ALTER TABLE public.%I ADD CONSTRAINT %I %s',
+            EXECUTE format('ALTER TABLE %I ADD CONSTRAINT %I %s',
                            item.table_name, item.constraint_name, item.definition);
         END IF;
     END LOOP;

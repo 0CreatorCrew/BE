@@ -89,6 +89,9 @@ CREATE TABLE people (
     person_id INTEGER NOT NULL,
     role VARCHAR(20),
     person_name VARCHAR(20),
+    login_id VARCHAR(100),
+    pwd_hash TEXT,
+    CONSTRAINT people_login_id_key UNIQUE (login_id),
     CONSTRAINT people_pkey PRIMARY KEY (person_id)
 );
 COMMENT ON TABLE people IS '사람';
@@ -169,8 +172,8 @@ CREATE TABLE process_param (
     param_name VARCHAR(100) NOT NULL,
     unit VARCHAR(20),
     process_id INTEGER NOT NULL,
-    CONSTRAINT process_param_pkey PRIMARY KEY (param_id),
-    CONSTRAINT process_param_process_id_fkey FOREIGN KEY (process_id) REFERENCES process (process_id),
+    CONSTRAINT "PK_PROCESS_PARAM" PRIMARY KEY (param_id),
+    CONSTRAINT "FK_process_TO_process_param_1" FOREIGN KEY (process_id) REFERENCES process (process_id),
     CONSTRAINT process_param_param_code_key UNIQUE (param_code)
 );
 COMMENT ON TABLE process_param IS '공정 운전 인자 항목';
@@ -366,9 +369,9 @@ CREATE TABLE ps_ipc_spec (
     ipc_item_id INTEGER NOT NULL,
     lower_limit NUMERIC,
     upper_limit NUMERIC,
-    CONSTRAINT ps_ipc_spec_pkey PRIMARY KEY (step_no, ps_id, ipc_item_id),
-    CONSTRAINT ps_ipc_spec_step_no_fkey FOREIGN KEY (step_no, ps_id) REFERENCES ps_process_step (step_no, ps_id),
-    CONSTRAINT ps_ipc_spec_ipc_item_id_fkey FOREIGN KEY (ipc_item_id) REFERENCES ipc_item (ipc_item_id)
+    CONSTRAINT "PK_PS_IPC_SPEC" PRIMARY KEY (step_no, ps_id, ipc_item_id),
+    CONSTRAINT "FK_ps_process_step_TO_ps_ipc_spec_1" FOREIGN KEY (step_no, ps_id) REFERENCES ps_process_step (step_no, ps_id),
+    CONSTRAINT "FK_ipc_item_TO_ps_ipc_spec_1" FOREIGN KEY (ipc_item_id) REFERENCES ipc_item (ipc_item_id)
 );
 COMMENT ON TABLE ps_ipc_spec IS '제품표준서별 공정 IPC 기준';
 COMMENT ON COLUMN ps_ipc_spec.step_no IS '공정 순서';
@@ -415,13 +418,13 @@ CREATE TABLE br_process_condition (
     param_id INTEGER NOT NULL,
     value NUMERIC,
     observed_at TIMESTAMP,
-    CONSTRAINT br_process_condition_pkey PRIMARY KEY (value_kind, seq, step_no, order_id, param_id),
-    CONSTRAINT br_process_condition_step_no_fkey FOREIGN KEY (step_no, order_id) REFERENCES br_step (step_no, order_id),
-    CONSTRAINT br_process_condition_param_id_fkey FOREIGN KEY (param_id) REFERENCES process_param (param_id),
+    CONSTRAINT "PK_BR_PROCESS_CONDITION" PRIMARY KEY (value_kind, seq, step_no, order_id, param_id),
+    CONSTRAINT "FK_br_step_TO_br_process_condition_1" FOREIGN KEY (step_no, order_id) REFERENCES br_step (step_no, order_id),
+    CONSTRAINT "FK_process_param_TO_br_process_condition_1" FOREIGN KEY (param_id) REFERENCES process_param (param_id),
     CONSTRAINT br_process_condition_value_kind_check CHECK (value_kind IN ('설정', '실측'))
 );
 COMMENT ON TABLE br_process_condition IS '제조기록서별 공정 운전 인자';
-COMMENT ON COLUMN br_process_condition.value_kind IS '값 구분. CHECK IN (설정, 실측)';
+COMMENT ON COLUMN br_process_condition.value_kind IS 'CHECK IN (''설정'',''실측'')';
 COMMENT ON COLUMN br_process_condition.seq IS '순번. 같은 인자를 여러 번 기록할 때 1부터 증가';
 COMMENT ON COLUMN br_process_condition.step_no IS '공정 순서';
 COMMENT ON COLUMN br_process_condition.order_id IS '제조 ID';
@@ -442,8 +445,8 @@ CREATE TABLE br_step_loss (
     elapsed_to_min NUMERIC,
     detection_point VARCHAR(50),
     source_ref TEXT NOT NULL,
-    CONSTRAINT br_step_loss_pkey PRIMARY KEY (loss_seq, step_no, order_id),
-    CONSTRAINT br_step_loss_step_no_fkey FOREIGN KEY (step_no, order_id) REFERENCES br_step (step_no, order_id),
+    CONSTRAINT "PK_BR_STEP_LOSS" PRIMARY KEY (loss_seq, step_no, order_id),
+    CONSTRAINT "FK_br_step_TO_br_step_loss_1" FOREIGN KEY (step_no, order_id) REFERENCES br_step (step_no, order_id),
     CONSTRAINT br_step_loss_scope_type_check CHECK (scope_type IN ('STEP_TOTAL', 'WINDOW', 'OUTSIDE_WINDOW'))
 );
 COMMENT ON TABLE br_step_loss IS '공정별 손실 실적';
@@ -620,7 +623,7 @@ COMMENT ON COLUMN rca_report.observed_problem IS '관찰된 문제. Agent 초안
 COMMENT ON COLUMN rca_report.fishbone_image_url IS '6M 특성요인도 이미지. 파일 경로 또는 URL';
 COMMENT ON COLUMN rca_report.other_hypotheses IS '기타 가설 검토 결과';
 COMMENT ON COLUMN rca_report.evidence_ref IS '상세 조사 기록 및 검증 근거. 문서 번호 또는 링크';
-COMMENT ON COLUMN rca_report.five_why IS '5Why 분석 경로 요약. 가설별 단계는 rca_five_why';
+COMMENT ON COLUMN rca_report.five_why IS '요약. 가설별 단계는 RCA 가설별 5 Why(rca_five_why)';
 COMMENT ON COLUMN rca_report.limitations IS '조사 한계 및 추가 확인. 원인 미확정이면 추가 조사 항목도 여기에';
 COMMENT ON COLUMN rca_report.incident_id IS '발생보고서 ID. UNIQUE: 발생보고서 1건당 RCA 1건. 제품·배치·공정·설비·수율·물질수지는 발생보고서에서 조회';
 COMMENT ON COLUMN rca_report.investigator_id IS '조사 담당자 ID';
@@ -655,9 +658,9 @@ COMMENT ON COLUMN rca_data_source.data_detail IS '상세 내용. 조회 기간, 
 COMMENT ON COLUMN rca_data_source.category_6m IS '6M 범주. 근거 자료 화면의 탭. CHECK IN (자재, 설비, 방법, 측정, 인력, 환경)';
 COMMENT ON COLUMN rca_data_source.current_value IS '이번 값. 단위 포함 표시값 (예: 212분, 기록 없음)';
 COMMENT ON COLUMN rca_data_source.usual_value IS '평소 값. 비교 배치 기준 표시값 (예: 48분). 없으면 NULL';
-COMMENT ON COLUMN rca_data_source.factor_order IS '영향을 준 인자 순서. 1~6이면 RCA 결과의 영향을 준 인자, NULL이면 근거 자료 표에만 나옴. 배치별 값 그래프는 data_item으로 조회해 계산';
+COMMENT ON COLUMN rca_data_source.factor_order IS 'CHECK BETWEEN 1 AND 6. 1~6이면 RCA 결과의 영향을 준 인자, NULL이면 근거 자료 표에만 나옴. 배치별 값 그래프는 data_item으로 조회해 계산';
 COMMENT ON COLUMN rca_data_source.related_causes IS '관련 원인 표시값. 예: R1,R2 / 보류 / ?. 분석할 때마다 다시 씀';
-COMMENT ON COLUMN rca_data_source.variable_name IS '분석 변수 이름. 배치 비교 변수 열 이름 (예: setup_duration_min). 배치별 값 그래프를 다시 계산할 때 사용. 기록 항목이면 NULL';
+COMMENT ON COLUMN rca_data_source.variable_name IS '배치 비교 변수 열 이름 (예: setup_duration_min). 배치별 값 그래프 재계산용. 기록 항목이면 NULL';
 
 -- RCA 가설
 CREATE TABLE rca_hypothesis (
@@ -689,8 +692,8 @@ COMMENT ON COLUMN rca_hypothesis.review_status IS '리뷰 상태. CHECK IN (채�
 COMMENT ON COLUMN rca_hypothesis.category_6m IS '6M 범주. CHECK IN (자재, 설비, 방법, 측정, 인력, 환경). 원인 후보의 공정 칸: 자재면 원료, 그 외는 발생 공정명';
 COMMENT ON COLUMN rca_hypothesis.title IS '짧은 이름. 예: 셋업 장기화, 주성분 로트 205, 원인 미확인';
 COMMENT ON COLUMN rca_hypothesis.key_value IS '대표 값. 단위 포함 표시값 (예: 212분, 205 로트, 42,173정)';
-COMMENT ON COLUMN rca_hypothesis.priority IS '우선순위. 1이 가장 유력. RCA Agent가 근거 점수와 판정으로 매김';
-COMMENT ON COLUMN rca_hypothesis.score IS '근거 점수. 0~1. 근거 강도·이탈 정도·수율과의 연관성·변수 중요도로 계산';
+COMMENT ON COLUMN rca_hypothesis.priority IS 'CHECK >= 1. 1이 가장 유력. RCA Agent가 근거 점수와 판정으로 매김';
+COMMENT ON COLUMN rca_hypothesis.score IS 'CHECK BETWEEN 0 AND 1. 근거 강도·이탈 정도·수율과의 연관성·변수 중요도로 계산';
 COMMENT ON COLUMN rca_hypothesis.rationale IS '판정 이유. 채택·보류·기각·미확인으로 본 이유와 우선순위 근거';
 
 -- RCA 근본원인
@@ -715,36 +718,36 @@ COMMENT ON COLUMN rca_root_cause.hypothesis_id IS '검토 가설 ID. 같은 RCA�
 
 -- RCA 가설별 5 Why
 CREATE TABLE rca_five_why (
+    why_seq INTEGER NOT NULL,
     hypothesis_id INTEGER NOT NULL,
     rca_id INTEGER NOT NULL,
-    why_seq INTEGER NOT NULL,
     question TEXT NOT NULL,
     answer TEXT NOT NULL,
     confirmation VARCHAR(4) NOT NULL,
     evidence JSONB DEFAULT '[]'::jsonb NOT NULL,
-    CONSTRAINT rca_five_why_pkey PRIMARY KEY (hypothesis_id, rca_id, why_seq),
-    CONSTRAINT rca_five_why_hypothesis_id_fkey FOREIGN KEY (hypothesis_id, rca_id) REFERENCES rca_hypothesis (hypothesis_id, rca_id),
+    CONSTRAINT "PK_RCA_FIVE_WHY" PRIMARY KEY (why_seq, hypothesis_id, rca_id),
+    CONSTRAINT "FK_rca_hypothesis_TO_rca_five_why_1" FOREIGN KEY (hypothesis_id, rca_id) REFERENCES rca_hypothesis (hypothesis_id, rca_id),
     CONSTRAINT rca_five_why_why_seq_check CHECK (why_seq BETWEEN 1 AND 5),
     CONSTRAINT rca_five_why_confirmation_check CHECK (confirmation IN ('확인', '추정'))
 );
 COMMENT ON TABLE rca_five_why IS 'RCA 가설별 5 Why';
-COMMENT ON COLUMN rca_five_why.hypothesis_id IS '가설 ID. 원인 번호(R1, R2)는 rca_root_cause.hypothesis_id로 찾음';
+COMMENT ON COLUMN rca_five_why.hypothesis_id IS '원인 번호(R1, R2)는 rca_root_cause.hypothesis_id로 찾음. FK (hypothesis_id, rca_id) → rca_hypothesis';
 COMMENT ON COLUMN rca_five_why.rca_id IS 'RCA ID';
-COMMENT ON COLUMN rca_five_why.why_seq IS 'Why 순서. 1~5';
+COMMENT ON COLUMN rca_five_why.why_seq IS 'CHECK BETWEEN 1 AND 5';
 COMMENT ON COLUMN rca_five_why.question IS '질문. 예: 왜 셋업이 길어졌나';
 COMMENT ON COLUMN rca_five_why.answer IS '답. 예: 203분 정지';
 COMMENT ON COLUMN rca_five_why.confirmation IS '확인 여부. CHECK IN (확인, 추정). 기록으로 확인했으면 확인';
-COMMENT ON COLUMN rca_five_why.evidence IS '근거 목록. [{"kind": "stat", "tool": "compare_to_usual", "summary": "셋업 시간 212분, 평소 48분", "variables": [...], "batches": [...], "ref": {...}}]. 확인이면 데이터·문서 근거가 1개 이상';
+COMMENT ON COLUMN rca_five_why.evidence IS '[{kind, tool, summary, variables, batches, ref}]. 확인이면 데이터·문서 근거가 1개 이상';
 
 -- RCA 보고서 칸별 수정 기록
 CREATE TABLE rca_report_field_edit (
-    rca_id INTEGER NOT NULL,
     field_key VARCHAR(100) NOT NULL,
-    editor_id INTEGER NOT NULL,
+    rca_id INTEGER NOT NULL,
     edited_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
-    CONSTRAINT rca_report_field_edit_pkey PRIMARY KEY (rca_id, field_key),
-    CONSTRAINT rca_report_field_edit_rca_id_fkey FOREIGN KEY (rca_id) REFERENCES rca_report (rca_id),
-    CONSTRAINT rca_report_field_edit_editor_id_fkey FOREIGN KEY (editor_id) REFERENCES people (person_id)
+    editor_id INTEGER NOT NULL,
+    CONSTRAINT "PK_RCA_REPORT_FIELD_EDIT" PRIMARY KEY (field_key, rca_id),
+    CONSTRAINT "FK_rca_report_TO_rca_report_field_edit_1" FOREIGN KEY (rca_id) REFERENCES rca_report (rca_id),
+    CONSTRAINT "FK_people_TO_rca_report_field_edit_1" FOREIGN KEY (editor_id) REFERENCES people (person_id)
 );
 COMMENT ON TABLE rca_report_field_edit IS 'RCA 보고서 칸별 수정 기록';
 COMMENT ON COLUMN rca_report_field_edit.rca_id IS 'RCA ID';
@@ -755,14 +758,14 @@ COMMENT ON COLUMN rca_report_field_edit.edited_at IS '마지막으로 고친 일
 -- RCA Agent 실행 기록
 CREATE TABLE rca_agent_run (
     run_id UUID NOT NULL,
-    incident_id INTEGER NOT NULL,
     run_no INTEGER NOT NULL,
     status VARCHAR(10) NOT NULL,
     started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
     finished_at TIMESTAMP,
     steps JSONB DEFAULT '[]'::jsonb NOT NULL,
-    CONSTRAINT rca_agent_run_pkey PRIMARY KEY (run_id),
-    CONSTRAINT rca_agent_run_incident_id_fkey FOREIGN KEY (incident_id) REFERENCES incident_report (incident_id),
+    incident_id INTEGER NOT NULL,
+    CONSTRAINT "PK_RCA_AGENT_RUN" PRIMARY KEY (run_id),
+    CONSTRAINT "FK_incident_report_TO_rca_agent_run_1" FOREIGN KEY (incident_id) REFERENCES incident_report (incident_id),
     CONSTRAINT rca_agent_run_incident_id_key UNIQUE (incident_id, run_no),
     CONSTRAINT rca_agent_run_status_check CHECK (status IN ('running', 'done', 'failed', 'cancelled'))
 );
@@ -773,7 +776,7 @@ COMMENT ON COLUMN rca_agent_run.run_no IS '실행 회차. RCA 분석 n회. UNIQU
 COMMENT ON COLUMN rca_agent_run.status IS '실행 상태. CHECK IN (running, done, failed, cancelled). failed·cancelled면 화면에 RCA 분석하기';
 COMMENT ON COLUMN rca_agent_run.started_at IS '시작 일시';
 COMMENT ON COLUMN rca_agent_run.finished_at IS '종료 일시. 걸린 초 = finished_at - started_at. 진행 중이면 NULL';
-COMMENT ON COLUMN rca_agent_run.steps IS '한 일 목록. [{"stage": 1, "text": "자료 모으기, ...", "at": "..."}]. 진행 중에도 덧붙임. 기록을 지워도 분석 결과는 남음';
+COMMENT ON COLUMN rca_agent_run.steps IS '[{stage, text, at}]. 진행 중에도 덧붙임. 기록을 지워도 분석 결과는 남음';
 
 -- CAPA 계획
 CREATE TABLE capa_plan (
@@ -863,12 +866,12 @@ CREATE TABLE capa_eval_batch (
     rca_id INTEGER NOT NULL,
     step_no INTEGER NOT NULL,
     order_id INTEGER NOT NULL,
-    CONSTRAINT capa_eval_batch_pkey PRIMARY KEY (action_type, cause_no, rca_id, step_no, order_id),
-    CONSTRAINT capa_eval_batch_action_type_fkey FOREIGN KEY (action_type, cause_no, rca_id) REFERENCES capa_action (action_type, cause_no, rca_id),
-    CONSTRAINT capa_eval_batch_step_no_fkey FOREIGN KEY (step_no, order_id) REFERENCES br_step (step_no, order_id)
+    CONSTRAINT "PK_CAPA_EVAL_BATCH" PRIMARY KEY (action_type, cause_no, rca_id, step_no, order_id),
+    CONSTRAINT "FK_capa_action_TO_capa_eval_batch_1" FOREIGN KEY (action_type, cause_no, rca_id) REFERENCES capa_action (action_type, cause_no, rca_id),
+    CONSTRAINT "FK_br_step_TO_capa_eval_batch_1" FOREIGN KEY (step_no, order_id) REFERENCES br_step (step_no, order_id)
 );
 COMMENT ON TABLE capa_eval_batch IS 'CAPA 배치 연결';
-COMMENT ON COLUMN capa_eval_batch.action_type IS '조치 유형. 시정조치 / 예방조치';
+COMMENT ON COLUMN capa_eval_batch.action_type IS '시정조치 / 예방조치. 원인 1개당 각 1건. 조치 ID(CA-R1-01 등)는 유형+원인번호로 생성';
 COMMENT ON COLUMN capa_eval_batch.cause_no IS '원인 번호. R1=1, R2=2 … 최대 18';
 COMMENT ON COLUMN capa_eval_batch.rca_id IS 'RCA ID';
 COMMENT ON COLUMN capa_eval_batch.step_no IS '공정 순서. CAPA 조치의 유효성을 평가하는 후속 배치의 대상 공정 순번이다. step_no와 order_id로 br_step의 같은 공정 기록을 참조한다.';
@@ -1086,9 +1089,9 @@ CREATE TABLE notification (
     recipient_id INTEGER NOT NULL,
     order_id INTEGER NOT NULL,
     dismissed_at TIMESTAMP,
-    CONSTRAINT notification_pkey PRIMARY KEY (notification_id),
-    CONSTRAINT notification_recipient_id_fkey FOREIGN KEY (recipient_id) REFERENCES people (person_id),
-    CONSTRAINT notification_order_id_fkey FOREIGN KEY (order_id) REFERENCES manufacturing_order (order_id)
+    CONSTRAINT "PK_NOTIFICATION" PRIMARY KEY (notification_id),
+    CONSTRAINT "FK_people_TO_notification_1" FOREIGN KEY (recipient_id) REFERENCES people (person_id),
+    CONSTRAINT "FK_manufacturing_order_TO_notification_1" FOREIGN KEY (order_id) REFERENCES manufacturing_order (order_id)
 );
 COMMENT ON TABLE notification IS '알림';
 COMMENT ON COLUMN notification.notification_id IS '알림 ID';
@@ -1108,13 +1111,33 @@ CREATE TABLE chat_thread (
     title VARCHAR(200) NOT NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
-    CONSTRAINT chat_thread_pkey PRIMARY KEY (thread_id)
+    owner_person_id INTEGER REFERENCES people (person_id) ON DELETE SET NULL,
+    CONSTRAINT "PK_CHAT_THREAD" PRIMARY KEY (thread_id)
 );
 COMMENT ON TABLE chat_thread IS '물어보기 대화 목록';
 COMMENT ON COLUMN chat_thread.thread_id IS '대화 ID. 에이전트 checkpointer의 thread_id와 같은 값 (메시지는 checkpointer에 저장)';
-COMMENT ON COLUMN chat_thread.user_id IS '사용자 ID. 내부 식별자만 (resolve_end_user 결과). 개인정보 금지';
+COMMENT ON COLUMN chat_thread.user_id IS '내부 식별자만 (resolve_end_user 결과). 개인정보 금지. 인증 도입 전이라 people FK 없음';
 COMMENT ON COLUMN chat_thread.title IS '제목. 첫 질문 등';
 COMMENT ON COLUMN chat_thread.created_at IS '생성 일시';
 COMMENT ON COLUMN chat_thread.updated_at IS '최근 대화 일시';
+
+-- p8_3 시연 배치별 타정 수율 기준
+CREATE TABLE demo_tableting_yield (
+    product INTEGER NOT NULL,
+    batch TEXT NOT NULL,
+    batch_role TEXT NOT NULL,
+    target_qty INTEGER NOT NULL,
+    produced INTEGER NOT NULL,
+    other_waste INTEGER NOT NULL,
+    chipped INTEGER NOT NULL,
+    yield_lower_pct NUMERIC(5,2),
+    CONSTRAINT demo_tableting_yield_pkey PRIMARY KEY (product, batch),
+    CONSTRAINT demo_tableting_yield_batch_role_check CHECK (batch_role IN ('비교', '조사', '후속')),
+    CONSTRAINT demo_tableting_yield_target_qty_check CHECK (target_qty > 0),
+    CONSTRAINT demo_tableting_yield_other_waste_check CHECK (other_waste >= 0),
+    CONSTRAINT demo_tableting_yield_yield_lower_pct_check CHECK (yield_lower_pct BETWEEN 0 AND 100),
+    CONSTRAINT demo_tableting_yield_check CHECK (produced + other_waste = target_qty),
+    CONSTRAINT demo_tableting_yield_check1 CHECK (chipped BETWEEN 0 AND produced)
+);
 
 COMMIT;
