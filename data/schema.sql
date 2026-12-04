@@ -638,6 +638,7 @@ CREATE TABLE rca_data_source (
     usual_value VARCHAR(50),
     factor_order INTEGER,
     related_causes VARCHAR(50),
+    variable_name VARCHAR(100),
     CONSTRAINT rca_data_source_pkey PRIMARY KEY (data_source_id),
     CONSTRAINT rca_data_source_rca_id_fkey FOREIGN KEY (rca_id) REFERENCES rca_report (rca_id),
     CONSTRAINT rca_data_source_rca_id_key UNIQUE (rca_id, source_system, data_item),
@@ -656,6 +657,7 @@ COMMENT ON COLUMN rca_data_source.current_value IS '이번 값. 단위 포함 �
 COMMENT ON COLUMN rca_data_source.usual_value IS '평소 값. 비교 배치 기준 표시값 (예: 48분). 없으면 NULL';
 COMMENT ON COLUMN rca_data_source.factor_order IS '영향을 준 인자 순서. 1~6이면 RCA 결과의 영향을 준 인자, NULL이면 근거 자료 표에만 나옴. 배치별 값 그래프는 data_item으로 조회해 계산';
 COMMENT ON COLUMN rca_data_source.related_causes IS '관련 원인 표시값. 예: R1,R2 / 보류 / ?. 분석할 때마다 다시 씀';
+COMMENT ON COLUMN rca_data_source.variable_name IS '분석 변수 이름. 배치 비교 변수 열 이름 (예: setup_duration_min). 배치별 값 그래프를 다시 계산할 때 사용. 기록 항목이면 NULL';
 
 -- RCA 가설
 CREATE TABLE rca_hypothesis (
@@ -667,11 +669,16 @@ CREATE TABLE rca_hypothesis (
     category_6m VARCHAR(10),
     title VARCHAR(100),
     key_value VARCHAR(50),
+    priority SMALLINT,
+    score NUMERIC(4,3),
+    rationale TEXT,
     CONSTRAINT rca_hypothesis_pkey PRIMARY KEY (hypothesis_id, rca_id),
     CONSTRAINT rca_hypothesis_rca_id_fkey FOREIGN KEY (rca_id) REFERENCES rca_report (rca_id),
     CONSTRAINT rca_hypothesis_rca_id_key UNIQUE (rca_id, hypothesis_code),
     CONSTRAINT rca_hypothesis_review_status_check CHECK (review_status IN ('채택', '보류', '기각', '미확인')),
-    CONSTRAINT rca_hypothesis_category_6m_check CHECK (category_6m IN ('자재', '설비', '방법', '측정', '인력', '환경'))
+    CONSTRAINT rca_hypothesis_category_6m_check CHECK (category_6m IN ('자재', '설비', '방법', '측정', '인력', '환경')),
+    CONSTRAINT rca_hypothesis_priority_check CHECK (priority >= 1),
+    CONSTRAINT rca_hypothesis_score_check CHECK (score BETWEEN 0 AND 1)
 );
 COMMENT ON TABLE rca_hypothesis IS 'RCA 가설';
 COMMENT ON COLUMN rca_hypothesis.hypothesis_id IS '가설 ID';
@@ -682,6 +689,9 @@ COMMENT ON COLUMN rca_hypothesis.review_status IS '리뷰 상태. CHECK IN (채�
 COMMENT ON COLUMN rca_hypothesis.category_6m IS '6M 범주. CHECK IN (자재, 설비, 방법, 측정, 인력, 환경). 원인 후보의 공정 칸: 자재면 원료, 그 외는 발생 공정명';
 COMMENT ON COLUMN rca_hypothesis.title IS '짧은 이름. 예: 셋업 장기화, 주성분 로트 205, 원인 미확인';
 COMMENT ON COLUMN rca_hypothesis.key_value IS '대표 값. 단위 포함 표시값 (예: 212분, 205 로트, 42,173정)';
+COMMENT ON COLUMN rca_hypothesis.priority IS '우선순위. 1이 가장 유력. RCA Agent가 근거 점수와 판정으로 매김';
+COMMENT ON COLUMN rca_hypothesis.score IS '근거 점수. 0~1. 근거 강도·이탈 정도·수율과의 연관성·변수 중요도로 계산';
+COMMENT ON COLUMN rca_hypothesis.rationale IS '판정 이유. 채택·보류·기각·미확인으로 본 이유와 우선순위 근거';
 
 -- RCA 근본원인
 CREATE TABLE rca_root_cause (
@@ -711,6 +721,7 @@ CREATE TABLE rca_five_why (
     question TEXT NOT NULL,
     answer TEXT NOT NULL,
     confirmation VARCHAR(4) NOT NULL,
+    evidence JSONB DEFAULT '[]'::jsonb NOT NULL,
     CONSTRAINT rca_five_why_pkey PRIMARY KEY (hypothesis_id, rca_id, why_seq),
     CONSTRAINT rca_five_why_hypothesis_id_fkey FOREIGN KEY (hypothesis_id, rca_id) REFERENCES rca_hypothesis (hypothesis_id, rca_id),
     CONSTRAINT rca_five_why_why_seq_check CHECK (why_seq BETWEEN 1 AND 5),
@@ -723,6 +734,7 @@ COMMENT ON COLUMN rca_five_why.why_seq IS 'Why 순서. 1~5';
 COMMENT ON COLUMN rca_five_why.question IS '질문. 예: 왜 셋업이 길어졌나';
 COMMENT ON COLUMN rca_five_why.answer IS '답. 예: 203분 정지';
 COMMENT ON COLUMN rca_five_why.confirmation IS '확인 여부. CHECK IN (확인, 추정). 기록으로 확인했으면 확인';
+COMMENT ON COLUMN rca_five_why.evidence IS '근거 목록. [{"kind": "stat", "tool": "compare_to_usual", "summary": "셋업 시간 212분, 평소 48분", "variables": [...], "batches": [...], "ref": {...}}]. 확인이면 데이터·문서 근거가 1개 이상';
 
 -- RCA 보고서 칸별 수정 기록
 CREATE TABLE rca_report_field_edit (

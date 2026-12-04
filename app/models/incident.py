@@ -15,6 +15,7 @@ from sqlalchemy import (
     Integer,
     Numeric,
     PrimaryKeyConstraint,
+    SmallInteger,
     String,
     Text,
     UniqueConstraint,
@@ -48,6 +49,9 @@ CATEGORIES_6M = ("자재", "설비", "방법", "측정", "인력", "환경")
 
 HYPOTHESIS_REVIEW_STATUSES = ("채택", "보류", "기각", "미확인")
 """rca_hypothesis.review_status 값."""
+
+FIVE_WHY_CONFIRMATIONS = ("확인", "추정")
+"""rca_five_why.confirmation 값. 확인은 기록·통계·문서 근거가 있을 때만."""
 
 RCA_AGENT_RUN_STATUSES = ("running", "done", "failed", "cancelled")
 """rca_agent_run.status 값."""
@@ -305,6 +309,9 @@ class RcaDataSource(Base):
     related_causes: Mapped[str | None] = mapped_column(
         String(50), nullable=True, comment="관련 원인 표시값"
     )
+    variable_name: Mapped[str | None] = mapped_column(
+        String(100), nullable=True, comment="분석 변수 이름"
+    )
 
 
 class RcaHypothesis(Base):
@@ -317,6 +324,8 @@ class RcaHypothesis(Base):
         UniqueConstraint("rca_id", "hypothesis_code", name="rca_hypothesis_rca_id_key"),
         CheckConstraint(_in("review_status", HYPOTHESIS_REVIEW_STATUSES), name="review_status"),
         CheckConstraint(_in("category_6m", CATEGORIES_6M), name="category_6m"),
+        CheckConstraint("priority >= 1", name="priority"),
+        CheckConstraint("score BETWEEN 0 AND 1", name="score"),
     )
 
     hypothesis_id: Mapped[int] = mapped_column(
@@ -329,6 +338,9 @@ class RcaHypothesis(Base):
     category_6m: Mapped[str | None] = mapped_column(String(10), nullable=True, comment="6M 범주")
     title: Mapped[str | None] = mapped_column(String(100), nullable=True, comment="짧은 이름")
     key_value: Mapped[str | None] = mapped_column(String(50), nullable=True, comment="대표 값")
+    priority: Mapped[int | None] = mapped_column(SmallInteger, nullable=True, comment="우선순위")
+    score: Mapped[Decimal | None] = mapped_column(Numeric(4, 3), nullable=True, comment="근거 점수")
+    rationale: Mapped[str | None] = mapped_column(Text, nullable=True, comment="판정 이유")
 
 
 class RcaRootCause(Base):
@@ -367,7 +379,7 @@ class RcaFiveWhy(Base):
             name="rca_five_why_hypothesis_id_fkey",
         ),
         CheckConstraint("why_seq BETWEEN 1 AND 5", name="why_seq"),
-        CheckConstraint("confirmation IN ('확인', '추정')", name="confirmation"),
+        CheckConstraint(_in("confirmation", FIVE_WHY_CONFIRMATIONS), name="confirmation"),
     )
 
     hypothesis_id: Mapped[int] = mapped_column(Integer, comment="가설 ID")
@@ -376,6 +388,9 @@ class RcaFiveWhy(Base):
     question: Mapped[str] = mapped_column(Text, comment="질문")
     answer: Mapped[str] = mapped_column(Text, comment="답")
     confirmation: Mapped[str] = mapped_column(String(4), comment="확인 여부")
+    evidence: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, server_default=text("'[]'::jsonb"), comment="근거 목록"
+    )
 
 
 class RcaReportFieldEdit(Base):
