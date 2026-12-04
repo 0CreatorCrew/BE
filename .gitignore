@@ -229,3 +229,4 @@ __marimo__/
 .vscode/
 
 CLAUDE.md
+scripts/seed_local.py
