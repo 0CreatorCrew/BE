@@ -135,6 +135,36 @@ data: {"type":"done","content":{"answer":"...","intent":"compare","session":{"fo
   문헌 결과 없음(`no_documents`)·도구 실패(`tool_failed`)·근거 부족(`insufficient_evidence`)을 구별합니다.
 - 에이전트·모델·입력 오류(404/400/422), 남의 대화(404), 앞 질문에 답하는 중(409)은 스트림 전에 일반 JSON으로 응답합니다.
 
+## Notifications API (알림)
+
+수율 감지 모듈이 수율 일탈·이상 추세를 보내면 수신자별 알림을 저장하고, 접속 중인 수신자에게 SSE로 보냅니다.
+수신자는 인증 도입 전까지 `recipient_id`(= `people.person_id`)로 구분합니다.
+
+| Method | Path | 설명 |
+|---|---|---|
+| POST | `/api/v1/notifications/yield-events` | 감지 결과 → 수신자별 알림 (201). 같은 배치·공정·유형은 다시 만들지 않음 |
+| GET | `/api/v1/notifications?recipient_id=7` | 최신순 목록 + 미읽음 건수 |
+| GET | `/api/v1/notifications/unread-count?recipient_id=7` | 종 배지 |
+| POST | `/api/v1/notifications/{id}/read?recipient_id=7` | 지금 확인하기·대시보드에서 보기 (읽음은 처음 한 번만 기록) |
+| GET | `/api/v1/notifications/events?recipient_id=7` | 새 알림 SSE (`Last-Event-ID`로 재연결하면 놓친 알림부터) |
+
+```bash
+curl -N "http://localhost:8000/api/v1/notifications/events?recipient_id=7" &
+
+curl -s -X POST http://localhost:8000/api/v1/notifications/yield-events \
+  -H 'Content-Type: application/json' \
+  -d '{"notification_type": "수율 일탈", "order_id": 851, "step_no": 3, "yield_pct": 96.506, "recipient_ids": [7, 8]}'
+```
+
+```
+id: 3
+event: notification
+data: {"type":"notification","content":{"notification_id":3,"recipient_id":7,"type_label":"수율 일탈","title":"수율 일탈, Batch 851","summary":"타정 수율 96.506, 하한 97.684 아래","read":false,"target":{"order_id":851,"batch_no":"851","step_no":3,"process_name":"타정"},"yield_detail":{"yield_pct":"96.506","yield_lower_limit":"97.684","shortfall":"1.178","unit":"%p",...},...},"unread_count":2}
+```
+
+- 나중에 보기·알림 센터 닫기는 API를 부르지 않습니다 (알림 상태 유지).
+- 이미 데이터가 있는 DB에는 `data/alter/2026-12-04_notification.sql`을 적용합니다.
+
 ## Test / Lint
 
 ```bash
@@ -164,6 +194,7 @@ app/
 │       ├── router.py # /api/v1 하위 도메인 라우터 등록
 │       ├── agents.py # /api/v1/agents
 │       ├── chat.py   # /api/v1/chat/threads (대화, 질문 SSE)
+│       ├── notifications.py # /api/v1/notifications (알림 생성·목록·읽음·SSE)
 │       ├── rca.py    # /api/v1/rca
 │       └── products.py # /api/v1/products
 ├── services/         # [Business] 도메인 로직

@@ -15,6 +15,7 @@ from app.core.exceptions import (
     DatabaseNotConfiguredError,
     ModelNotAvailableError,
     NotFoundError,
+    NotificationInputError,
     RcaConflictError,
     RcaInputError,
     ReservedConfigKeyError,
@@ -38,6 +39,7 @@ _STATUS_BY_ERROR: dict[type[AppError], int] = {
     RcaConflictError: status.HTTP_409_CONFLICT,
     ChatThreadBusyError: status.HTTP_409_CONFLICT,
     RcaInputError: status.HTTP_422_UNPROCESSABLE_CONTENT,
+    NotificationInputError: status.HTTP_422_UNPROCESSABLE_CONTENT,
     VectorStoreNotConfiguredError: status.HTTP_503_SERVICE_UNAVAILABLE,
     VectorStoreUnavailableError: status.HTTP_503_SERVICE_UNAVAILABLE,
 }

@@ -42,9 +42,14 @@ def data(payload: BaseModel | str) -> str:
     return f"{_data_lines(_payload(payload))}\n"
 
 
-def event(name: str, payload: BaseModel | str) -> str:
-    """이름 있는 이벤트 한 건 (`event: name` + `data: ...`). addEventListener(name)로 받는다."""
-    return f"event: {name}\n{_data_lines(_payload(payload))}\n"
+def event(name: str, payload: BaseModel | str, *, id: str | int | None = None) -> str:
+    """이름 있는 이벤트 한 건 (`event: name` + `data: ...`). addEventListener(name)로 받는다.
+
+    `id`를 주면 `id:` 줄을 붙인다. EventSource가 재연결할 때 마지막 id를 `Last-Event-ID`
+    헤더로 보내므로, 서버는 그 뒤의 이벤트부터 다시 보낼 수 있다.
+    """
+    head = f"id: {id}\n" if id is not None else ""
+    return f"{head}event: {name}\n{_data_lines(_payload(payload))}\n"
 
 
 def retry(ms: int = SSE_RETRY_MS) -> str:

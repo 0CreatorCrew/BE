@@ -28,6 +28,7 @@ from app.main import app
 from app.models import (
     CapaPlan,
     IncidentReport,
+    Notification,
     People,
     RcaAgentRun,
     RcaDataSource,
@@ -298,6 +299,31 @@ async def test_rca_rerun_keeps_edited_fields(
     client: AsyncClient, database: Database, rca_registry: AgentRegistry
 ) -> None:
     await _prepare(database)
+    # 수율 감지 모듈이 만든 알림: 이상 추세 → 수율 일탈, 일탈은 읽음
+    for notification_type in ("수율 이상", "수율 일탈"):
+        response = await client.post(
+            "/api/v1/notifications/yield-events",
+            json={
+                "notification_type": notification_type,
+                "order_id": 8,
+                "step_no": 3,
+                "yield_pct": "96.506",
+                "recipient_ids": [7],
+            },
+        )
+        assert response.status_code == 201, response.text
+    deviation_id = response.json()["notifications"][0]["notification_id"]
+    read = await client.post(
+        f"/api/v1/notifications/{deviation_id}/read", params={"recipient_id": 7}
+    )
+    alerts_before = {
+        (n["notification_id"], n["read_at"])
+        for n in (await client.get("/api/v1/notifications", params={"recipient_id": 7})).json()[
+            "items"
+        ]
+    }
+    assert read.status_code == 200 and len(alerts_before) == 2
+
     await _run(client)
     async with database.transaction() as session:
         report = await session.scalar(select(RcaReport))
@@ -319,6 +345,11 @@ async def test_rca_rerun_keeps_edited_fields(
     # 분석 결과는 교체 (쌓이지 않음)
     assert await _count(database, RcaHypothesis) == 3
     assert await _count(database, RcaFiveWhy) == 2
+    # 알림은 수율 감지 결과로만 생긴다: 1차·2차 RCA 뒤에도 2건, 읽음 상태 그대로
+    assert await _count(database, Notification) == 2
+    listed = await client.get("/api/v1/notifications", params={"recipient_id": 7})
+    assert {(n["notification_id"], n["read_at"]) for n in listed.json()["items"]} == alerts_before
+    assert listed.json()["unread_count"] == 1
 
 
 async def test_rca_failure_is_recorded(
