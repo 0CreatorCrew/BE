@@ -56,6 +56,7 @@ from app.services import rca_service
 from app.services.agent_service import AgentService
 from app.services.investigation_context_service import InvestigationContextService
 from app.services.rca_service import RcaService, rca_runs
+from tests.db.accounts import login, password_hash
 from tests.db.test_investigation_context import _seed
 
 pytestmark = pytest.mark.anyio
@@ -220,7 +221,17 @@ def rca_registry() -> Iterator[AgentRegistry]:
 async def _prepare(db: Database, status: str = "RCA 진행 중") -> None:
     await _seed(db)
     async with db.transaction() as session:
-        await session.execute(insert(People), [{"person_id": 7, "person_name": "조사자"}])
+        await session.execute(
+            insert(People),
+            [
+                {
+                    "person_id": 7,
+                    "person_name": "조사자",
+                    "login_id": "user-7",
+                    "pwd_hash": password_hash(),
+                }
+            ],
+        )
         await session.execute(
             update(IncidentReport)
             .where(IncidentReport.incident_id == INCIDENT)
@@ -312,15 +323,12 @@ async def test_rca_rerun_keeps_edited_fields(
             },
         )
         assert response.status_code == 201, response.text
+    await login(client, 7)
     deviation_id = response.json()["notifications"][0]["notification_id"]
-    read = await client.post(
-        f"/api/v1/notifications/{deviation_id}/read", params={"recipient_id": 7}
-    )
+    read = await client.post(f"/api/v1/notifications/{deviation_id}/read")
     alerts_before = {
         (n["notification_id"], n["read_at"])
-        for n in (await client.get("/api/v1/notifications", params={"recipient_id": 7})).json()[
-            "items"
-        ]
+        for n in (await client.get("/api/v1/notifications")).json()["items"]
     }
     assert read.status_code == 200 and len(alerts_before) == 2
 
@@ -347,7 +355,7 @@ async def test_rca_rerun_keeps_edited_fields(
     assert await _count(database, RcaFiveWhy) == 2
     # 알림은 수율 감지 결과로만 생긴다: 1차·2차 RCA 뒤에도 2건, 읽음 상태 그대로
     assert await _count(database, Notification) == 2
-    listed = await client.get("/api/v1/notifications", params={"recipient_id": 7})
+    listed = await client.get("/api/v1/notifications")
     assert {(n["notification_id"], n["read_at"]) for n in listed.json()["items"]} == alerts_before
     assert listed.json()["unread_count"] == 1
 

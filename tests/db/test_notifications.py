@@ -17,13 +17,14 @@ from datetime import datetime
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import insert, select
+from sqlalchemy import select
 
 from app.core.config import get_settings
 from app.db import Database
-from app.models import Notification, People
+from app.models import Notification
 from app.schemas.notification import NotificationStreamEvent, YieldEventRequest
 from app.services.notification_service import NotificationService
+from tests.db.accounts import add_accounts, login
 from tests.db.test_investigation_context import TABLETING, _seed
 
 pytestmark = pytest.mark.anyio
@@ -35,11 +36,7 @@ FOCUS_ORDER = 8  # B8: 타정 수율 96.506, 하한 97.684
 
 async def _prepare(db: Database) -> None:
     await _seed(db)
-    async with db.transaction() as session:
-        await session.execute(
-            insert(People),
-            [{"person_id": A, "person_name": "A"}, {"person_id": B, "person_name": "B"}],
-        )
+    await add_accounts(db, A, B)
 
 
 def _event(notification_type: str = "수율 일탈", **overrides: object) -> dict:
@@ -61,15 +58,15 @@ async def _notify(client: AsyncClient, body: dict) -> dict:
 
 
 async def _list(client: AsyncClient, recipient_id: int) -> dict:
-    response = await client.get(URL, params={"recipient_id": recipient_id})
+    await login(client, recipient_id)
+    response = await client.get(URL)
     assert response.status_code == 200, response.text
     return response.json()
 
 
 async def _read(client: AsyncClient, notification_id: int, recipient_id: int) -> dict:
-    response = await client.post(
-        f"{URL}/{notification_id}/read", params={"recipient_id": recipient_id}
-    )
+    await login(client, recipient_id)
+    response = await client.post(f"{URL}/{notification_id}/read")
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -173,7 +170,7 @@ async def test_later_keeps_unread_and_read_is_recorded_once(
     assert again["unread_count"] == 1
     assert again["notification"]["read_at"] == read_at  # 최초 한 번만 기록
 
-    badge = await client.get(f"{URL}/unread-count", params={"recipient_id": A})
+    badge = await client.get(f"{URL}/unread-count", params={"recipient_id": B})
     assert badge.json() == {"unread_count": 1}
 
 
@@ -210,9 +207,10 @@ async def test_other_recipient_cannot_read_and_bad_input_is_422(
     await _prepare(database)
     created = await _notify(client, _event(recipient_ids=[A]))
     [notification] = created["notifications"]
+    await login(client, B)
 
     response = await client.post(
-        f"{URL}/{notification['notification_id']}/read", params={"recipient_id": B}
+        f"{URL}/{notification['notification_id']}/read", params={"recipient_id": A}
     )
     assert response.status_code == 404
     assert (await _list(client, A))["unread_count"] == 1

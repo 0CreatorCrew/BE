@@ -49,7 +49,7 @@ LANGSMITH_TRACING=true
 LANGSMITH_API_KEY=lsv2_...
 ```
 
-- 서비스 전체가 키 1개를 씁니다. 서비스 사용자는 트레이스의 `metadata.user_id`로 구분합니다 (LangSmith 필터 `metadata_key = user_id`). 지금은 요청 body의 `user_id`, 인증 도입 후에는 토큰의 사용자 ID가 쓰입니다.
+- 서비스 전체가 키 1개를 씁니다. 서비스 사용자는 트레이스의 `metadata.user_id`로 구분합니다 (LangSmith 필터 `metadata_key = user_id`). 로그인 상태에서는 세션의 `person_id`를 씁니다. 일반 에이전트의 익명 호출은 기존 body의 `user_id`를 사용할 수 있습니다.
 - 로그의 `run_id`로 LangSmith 트레이스를 바로 찾을 수 있습니다.
 - `APP_ENV=prod`에서는 입력/출력 내용을 보내지 않습니다 (`LANGSMITH_HIDE_CONTENT`로 변경 가능). 배포 환경의 API 키는 K8s Secret으로 주입합니다.
 
@@ -90,6 +90,27 @@ DB 계층(repository → service → api) 패턴 예시입니다.
 같은 `thread_id`로 요청하면 대화가 이어집니다. 대화 메모리는 `AGENT_MEMORY_BACKEND`로 고릅니다:
 `memory`(기본, 재시작 시 사라짐) / `postgres`(`POSTGRES_*` DB의 `agent_memory` 스키마에 저장, 물어보기 세션 유지에 권장).
 
+## 사용자 인증과 마이페이지
+
+기존 DB에는 `data/alter/2026-12-04_user_session.sql`을 먼저 적용합니다. 로그인을 허용할 사람의
+`people.login_id`에 고유 ID를, `pwd_hash`에 Argon2id 해시를 저장합니다. 해시는
+`uv run python -c 'from argon2 import PasswordHasher; from getpass import getpass; print(PasswordHasher().hash(getpass()))'`
+로 생성할 수 있습니다. dev·prod는 모든 워커에 동일한 `SESSION_SECRET`(무작위 32자 이상)이 필요합니다.
+로컬에서 키를 생략하면 앱 재시작 시 다시 로그인해야 합니다.
+
+| 요청 | 응답 |
+|---|---|
+| `POST /api/v1/auth/login` · JSON `{"login_id":"…","password":"…"}` | 성공 시 204와 8시간 세션 쿠키, 자격 증명 불일치 시 401 |
+| `POST /api/v1/auth/logout` | 204, 브라우저 세션 쿠키 삭제 |
+| `GET /api/v1/auth/status` | 200, `{"authenticated":true}` 또는 `{"authenticated":false}` |
+| `GET /api/v1/users/me` | 로그인한 사람의 `person_id`, `login_id`, `person_name`, `role`. 미로그인은 401 |
+
+채팅과 개인 알림에는 로그인 쿠키가 필요합니다. 아래 curl 예시는 로그인 응답을
+`-c "$COOKIE_JAR"`로 저장한 쿠키 파일을 사용합니다. 다른 origin에서 호출하는 프런트엔드는
+`CORS_ORIGINS`에 등록하고 fetch에 `credentials: "include"`, EventSource에
+`{withCredentials: true}`를 지정합니다. 쿠키는 SameSite=Lax이므로 프런트와 API를 같은 사이트에서
+제공하고, 운영 환경에서는 HTTPS를 사용합니다. 인증 도입 전 대화는 검증된 소유자 연결이 있어야 열 수 있습니다.
+
 ## Chat API (물어보기)
 
 운영 값 조회·배치 비교·통계·KGMP 전문 지식 질문에 답합니다. 대화(thread)를 만든 뒤 그 대화에 질문하면
@@ -97,22 +118,22 @@ DB 계층(repository → service → api) 패턴 예시입니다.
 
 | Method | Path | 설명 |
 |---|---|---|
-| POST | `/api/v1/chat/threads` | 대화 만들기 (201) `{"user_id": "...", "title": "...(선택)"}` |
-| GET | `/api/v1/chat/threads/{thread_id}?user_id=...` | 다시 열기: 최근 대화, 지금 대상·관심 배치, 요약 여부, 답하는 중인지 |
+| POST | `/api/v1/chat/threads` | 대화 만들기 (201) `{"title": "...(선택)"}` |
+| GET | `/api/v1/chat/threads/{thread_id}` | 다시 열기: 최근 대화, 지금 대상·관심 배치, 요약 여부, 답하는 중인지 |
 | POST | `/api/v1/chat/threads/{thread_id}/messages` | 질문 → SSE |
 
 ```bash
-THREAD=$(curl -s -X POST http://localhost:8000/api/v1/chat/threads \
-  -H 'Content-Type: application/json' -d '{"user_id": "u-1"}' | jq -r .thread_id)
+THREAD=$(curl -s -b "$COOKIE_JAR" -X POST http://localhost:8000/api/v1/chat/threads \
+  -H 'Content-Type: application/json' -d '{}' | jq -r .thread_id)
 
-curl -N -X POST http://localhost:8000/api/v1/chat/threads/$THREAD/messages \
+curl -N -b "$COOKIE_JAR" -X POST http://localhost:8000/api/v1/chat/threads/$THREAD/messages \
   -H 'Content-Type: application/json' \
-  -d '{"message": "850번과 851번의 타정 수율을 비교해 줘", "user_id": "u-1"}'
+  -d '{"message": "850번과 851번의 타정 수율을 비교해 줘"}'
 
 # 같은 대화에 이어서 — 배치를 다시 말하지 않아도 850 기준 851 비교로 이어진다
-curl -N -X POST http://localhost:8000/api/v1/chat/threads/$THREAD/messages \
+curl -N -b "$COOKIE_JAR" -X POST http://localhost:8000/api/v1/chat/threads/$THREAD/messages \
   -H 'Content-Type: application/json' \
-  -d '{"message": "그럼 평균 타정 압력은?", "user_id": "u-1"}'
+  -d '{"message": "그럼 평균 타정 압력은?"}'
 ```
 
 ```
@@ -138,18 +159,18 @@ data: {"type":"done","content":{"answer":"...","intent":"compare","session":{"fo
 ## Notifications API (알림)
 
 수율 감지 모듈이 수율 일탈·이상 추세를 보내면 수신자별 알림을 저장하고, 접속 중인 수신자에게 SSE로 보냅니다.
-수신자는 인증 도입 전까지 `recipient_id`(= `people.person_id`)로 구분합니다.
+개인 알림 조회·읽음·구독은 로그인 세션의 사람 ID를 사용합니다.
 
 | Method | Path | 설명 |
 |---|---|---|
 | POST | `/api/v1/notifications/yield-events` | 감지 결과 → 수신자별 알림 (201). 같은 배치·공정·유형은 다시 만들지 않음 |
-| GET | `/api/v1/notifications?recipient_id=7` | 최신순 목록 + 미읽음 건수 |
-| GET | `/api/v1/notifications/unread-count?recipient_id=7` | 종 배지 |
-| POST | `/api/v1/notifications/{id}/read?recipient_id=7` | 지금 확인하기·대시보드에서 보기 (읽음은 처음 한 번만 기록) |
-| GET | `/api/v1/notifications/events?recipient_id=7` | 새 알림 SSE (`Last-Event-ID`로 재연결하면 놓친 알림부터) |
+| GET | `/api/v1/notifications` | 최신순 목록 + 미읽음 건수 |
+| GET | `/api/v1/notifications/unread-count` | 종 배지 |
+| POST | `/api/v1/notifications/{id}/read` | 지금 확인하기·대시보드에서 보기 (읽음은 처음 한 번만 기록) |
+| GET | `/api/v1/notifications/events` | 새 알림 SSE (`Last-Event-ID`로 재연결하면 놓친 알림부터) |
 
 ```bash
-curl -N "http://localhost:8000/api/v1/notifications/events?recipient_id=7" &
+curl -N -b "$COOKIE_JAR" "http://localhost:8000/api/v1/notifications/events" &
 
 curl -s -X POST http://localhost:8000/api/v1/notifications/yield-events \
   -H 'Content-Type: application/json' \

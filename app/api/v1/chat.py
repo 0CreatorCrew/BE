@@ -13,14 +13,13 @@
 """
 
 from collections.abc import AsyncIterator
-from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, status
 from fastapi.responses import StreamingResponse
 
 from app.api import sse
-from app.api.deps import AuthenticatedUserIdDep, ChatServiceDep
+from app.api.deps import ChatServiceDep, PersonIdDep
 from app.schemas.chat import (
     ChatMessageRequest,
     ChatStreamEvent,
@@ -42,11 +41,10 @@ _NOT_FOUND = {status.HTTP_404_NOT_FOUND: {"description": "없는 대화이거나
 )
 async def create_thread(
     request: ChatThreadCreate,
+    person_id: PersonIdDep,
     service: ChatServiceDep,
-    authenticated_user_id: AuthenticatedUserIdDep,
 ) -> ChatThreadResponse:
-    end_user = service.resolve_end_user(authenticated_user_id, request.user_id)
-    return await service.create_thread(request, end_user)
+    return await service.create_thread(request, person_id)
 
 
 @router.get(
@@ -60,15 +58,10 @@ async def create_thread(
 )
 async def get_thread(
     thread_id: UUID,
+    person_id: PersonIdDep,
     service: ChatServiceDep,
-    authenticated_user_id: AuthenticatedUserIdDep,
-    user_id: Annotated[
-        str | None, Query(max_length=100, description="대화를 만든 사용자 (인증 전)")
-    ] = None,
 ) -> ChatThreadDetail:
-    return await service.get_thread(
-        thread_id, service.resolve_end_user(authenticated_user_id, user_id)
-    )
+    return await service.get_thread(thread_id, person_id)
 
 
 @router.post(
@@ -94,11 +87,10 @@ async def get_thread(
 async def post_message(
     thread_id: UUID,
     request: ChatMessageRequest,
+    person_id: PersonIdDep,
     service: ChatServiceDep,
-    authenticated_user_id: AuthenticatedUserIdDep,
 ) -> StreamingResponse:
-    end_user = service.resolve_end_user(authenticated_user_id, request.user_id)
-    prepared = await service.prepare(thread_id, request, end_user)
+    prepared = await service.prepare(thread_id, request, person_id)
     return sse.sse_response(_lines(service.stream(prepared)))
 
 

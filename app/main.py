@@ -1,10 +1,12 @@
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from secrets import token_urlsafe
 
 import anyio
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.sessions import SessionMiddleware
 
 from app.agents import agent_registry
 from app.agents.memory import open_memory
@@ -73,6 +75,17 @@ def create_app() -> FastAPI:
         debug=settings.DEBUG,
         lifespan=lifespan,
         openapi_url="/openapi.json" if settings.APP_ENV in SHOW_DOCS_IN else None,
+    )
+
+    if settings.SESSION_SECRET is None and settings.APP_ENV != "local":
+        raise ValueError("SESSION_SECRET is required in dev and prod")
+    app.add_middleware(
+        SessionMiddleware,
+        secret_key=settings.SESSION_SECRET.get_secret_value()
+        if settings.SESSION_SECRET
+        else token_urlsafe(32),
+        max_age=8 * 60 * 60,
+        https_only=settings.APP_ENV == "prod",
     )
 
     if settings.CORS_ORIGINS:

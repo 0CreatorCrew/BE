@@ -89,6 +89,9 @@ CREATE TABLE people (
     person_id INTEGER NOT NULL,
     role VARCHAR(20),
     person_name VARCHAR(20),
+    login_id VARCHAR(100),
+    pwd_hash TEXT,
+    CONSTRAINT people_login_id_key UNIQUE (login_id),
     CONSTRAINT people_pkey PRIMARY KEY (person_id)
 );
 COMMENT ON TABLE people IS '사람';
@@ -1117,6 +1120,7 @@ CREATE TABLE chat_thread (
     title VARCHAR(200) NOT NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    owner_person_id INTEGER REFERENCES people (person_id) ON DELETE SET NULL,
     CONSTRAINT chat_thread_pkey PRIMARY KEY (thread_id)
 );
 COMMENT ON TABLE chat_thread IS '물어보기 대화 목록';

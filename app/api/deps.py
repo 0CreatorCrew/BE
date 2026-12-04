@@ -1,20 +1,24 @@
 from collections.abc import AsyncIterator
 from typing import Annotated
 
-from fastapi import Depends
+from fastapi import Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents import AgentRegistry, agent_registry
 from app.core.config import Settings, get_settings
+from app.core.exceptions import AuthenticationError
 from app.core.tracing import tracing
 from app.db import Database, database
 from app.repositories.batch_analysis_repository import BatchAnalysisRepository
 from app.repositories.chat_thread_repository import ChatThreadRepository
 from app.repositories.health_repository import HealthRepository
 from app.repositories.notification_repository import NotificationRepository
+from app.repositories.people_repository import PeopleRepository
 from app.repositories.product_repository import ProductRepository
 from app.repositories.rca_repository import RcaRepository
+from app.schemas.auth import UserProfile
 from app.services.agent_service import AgentService
+from app.services.auth_service import AuthService
 from app.services.chat_service import ChatService
 from app.services.health_service import HealthService
 from app.services.investigation_context_service import InvestigationContextService
@@ -95,9 +99,45 @@ InvestigationContextServiceDep = Annotated[
 # --- Auth -------------------------------------------------------------------
 
 
-async def get_authenticated_user_id() -> str | None:
-    """인증된 서비스 사용자 ID. JWT 도입 시 이 함수만 토큰의 sub를 반환하도록 바꾼다."""
-    return None
+async def get_auth_service(session: FunctionDbSessionDep) -> AuthService:
+    return AuthService(PeopleRepository(session))
+
+
+AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
+
+
+async def get_session_profile(request: Request, db: DatabaseDep) -> UserProfile | None:
+    person_id = request.session.get("person_id")
+    if person_id is None:
+        return None
+    async with db.transaction() as session:
+        profile = await AuthService(PeopleRepository(session)).profile(person_id)
+    if profile is None:
+        request.session.clear()
+    return profile
+
+
+OptionalProfileDep = Annotated[UserProfile | None, Depends(get_session_profile)]
+
+
+async def require_profile(profile: OptionalProfileDep) -> UserProfile:
+    if profile is None:
+        raise AuthenticationError("로그인이 필요합니다.")
+    return profile
+
+
+CurrentProfileDep = Annotated[UserProfile, Depends(require_profile)]
+
+
+async def get_person_id(profile: CurrentProfileDep) -> int:
+    return profile.person_id
+
+
+PersonIdDep = Annotated[int, Depends(get_person_id)]
+
+
+async def get_authenticated_user_id(profile: OptionalProfileDep) -> str | None:
+    return str(profile.person_id) if profile else None
 
 
 AuthenticatedUserIdDep = Annotated[str | None, Depends(get_authenticated_user_id)]
