@@ -20,7 +20,6 @@ from app.agents.chat.prompts import SUMMARY_SYSTEM
 from app.core.config import Settings
 from app.core.exceptions import ChatThreadBusyError
 from app.models import ChatThread
-from app.schemas.agent import EndUser
 from app.schemas.chat import DEFAULT_THREAD_TITLE, ChatMessageRequest, ChatStreamEvent
 from app.schemas.chat_agent import ChatPlan
 from app.schemas.investigation import BatchContextSet
@@ -31,7 +30,7 @@ from tests.agents.chat.fake_model import ScriptedChatModel, call, one_call
 
 pytestmark = pytest.mark.anyio
 
-USER = EndUser(id="u1", source="client")
+USER = 1
 LONG_ANSWER = "청소 밸리데이션은 잔류물 허용 기준을 정하고 확인한다. " * 25  # ≈ 350토큰
 
 
@@ -51,7 +50,7 @@ class _Threads:
     def add(self) -> uuid.UUID:
         thread_id = uuid.uuid4()
         self.rows[thread_id] = ChatThread(
-            thread_id=thread_id, user_id=USER.id, title=DEFAULT_THREAD_TITLE
+            thread_id=thread_id, user_id=str(USER), owner_person_id=USER, title=DEFAULT_THREAD_TITLE
         )
         return thread_id
 

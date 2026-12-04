@@ -33,19 +33,27 @@ from app.schemas.chat_agent import ChatPlan
 from app.services.chat_service import chat_turns, extract_batch_candidates
 from tests.agents.chat.conftest import use_kgmp
 from tests.agents.chat.fake_model import ScriptedChatModel, call, one_call
+from tests.db.accounts import add_accounts, login
 from tests.db.test_investigation_context import _seed
 
 pytestmark = pytest.mark.anyio
 
 THREADS = "/api/v1/chat/threads"
-USER = "u-1"
+USER = 7
+
+
+@pytest.fixture(name="client")
+async def logged_in_client(client: AsyncClient, database: Database) -> AsyncClient:
+    await add_accounts(database, USER, 8)
+    await login(client, USER)
+    return client
 
 
 # ── 도우미 ─────────────────────────────────────────────────────────────────────
 
 
 async def _thread(client: AsyncClient, **body: Any) -> str:
-    response = await client.post(THREADS, json={"user_id": USER, **body})
+    response = await client.post(THREADS, json=body)
     assert response.status_code == 201
     return response.json()["thread_id"]
 
@@ -53,7 +61,7 @@ async def _thread(client: AsyncClient, **body: Any) -> str:
 async def _ask(client: AsyncClient, thread_id: str, message: str, **body: Any) -> Response:
     """질문 → SSE 끝까지. 그 턴의 압축·저장(답 뒤에 이어짐)이 끝날 때까지 기다린다."""
     response = await client.post(
-        f"{THREADS}/{thread_id}/messages", json={"message": message, "user_id": USER, **body}
+        f"{THREADS}/{thread_id}/messages", json={"message": message, **body}
     )
     await chat_turns.wait(thread_id)
     return response
@@ -222,7 +230,7 @@ async def test_empty_message_is_422(client: AsyncClient, database: Database) -> 
 
 
 async def test_create_thread(client: AsyncClient, database: Database) -> None:
-    response = await client.post(THREADS, json={"user_id": USER, "title": "B8 수율 조사"})
+    response = await client.post(THREADS, json={"user_id": "8", "title": "B8 수율 조사"})
 
     assert response.status_code == 201
     body = response.json()
@@ -230,7 +238,7 @@ async def test_create_thread(client: AsyncClient, database: Database) -> None:
     assert body["title"] == "B8 수율 조사"
     async with database.transaction() as session:
         owner = await session.scalar(
-            text("SELECT user_id FROM chat_thread WHERE thread_id = :id"),
+            text("SELECT owner_person_id FROM chat_thread WHERE thread_id = :id"),
             {"id": body["thread_id"]},
         )
     assert owner == USER
@@ -239,12 +247,13 @@ async def test_create_thread(client: AsyncClient, database: Database) -> None:
 async def test_other_users_thread_is_404(client: AsyncClient, database: Database) -> None:
     thread_id = await _thread(client)
 
+    await login(client, 8)
     stranger = await client.post(
-        f"{THREADS}/{thread_id}/messages", json={"message": "B8 수율", "user_id": "u-2"}
+        f"{THREADS}/{thread_id}/messages", json={"message": "B8 수율", "user_id": str(USER)}
     )
-    peek = await client.get(f"{THREADS}/{thread_id}", params={"user_id": "u-2"})
-    missing = await client.get(f"{THREADS}/{uuid.uuid4()}", params={"user_id": USER})
-    bad_id = await client.get(f"{THREADS}/not-a-uuid", params={"user_id": USER})
+    peek = await client.get(f"{THREADS}/{thread_id}", params={"user_id": str(USER)})
+    missing = await client.get(f"{THREADS}/{uuid.uuid4()}")
+    bad_id = await client.get(f"{THREADS}/not-a-uuid")
 
     assert (stranger.status_code, peek.status_code, missing.status_code) == (404, 404, 404)
     assert stranger.headers["content-type"].startswith("application/json")
@@ -257,9 +266,7 @@ async def test_question_while_answering_is_409(
     thread_id = await _thread(client)
     turn = await chat_turns.claim(thread_id)  # 앞 질문에 답하는 중
     try:
-        response = await client.post(
-            f"{THREADS}/{thread_id}/messages", json={"message": "B8 수율", "user_id": USER}
-        )
+        response = await client.post(f"{THREADS}/{thread_id}/messages", json={"message": "B8 수율"})
     finally:
         chat_turns.release(turn)
 
@@ -280,8 +287,8 @@ async def test_first_question_becomes_title(
             scripted_chat.use(_knowledge_model())
             await _ask(client, tid, question)
 
-    first = (await client.get(f"{THREADS}/{thread_id}", params={"user_id": USER})).json()
-    kept = (await client.get(f"{THREADS}/{titled}", params={"user_id": USER})).json()
+    first = (await client.get(f"{THREADS}/{thread_id}")).json()
+    kept = (await client.get(f"{THREADS}/{titled}")).json()
 
     assert first["title"] == "수율 일탈은 규정상 어떻게 조사해?"  # 두 번째 질문으로 바뀌지 않음
     assert kept["title"] == "내 제목"
@@ -368,7 +375,7 @@ async def test_compare_values_match_seed_and_follow_up_keeps_direction(
     assert follow[1]["thread_id"] == thread_id
 
     # 다시 열기: 대화 4개 + 지금 대상·관심 배치
-    snapshot = await client.get(f"{THREADS}/{thread_id}", params={"user_id": USER})
+    snapshot = await client.get(f"{THREADS}/{thread_id}")
     body = snapshot.json()
     assert [(m["role"], m["content"]) for m in body["messages"]][:2] == [
         ("user", "B7과 B8의 타정 수율을 비교해 줘"),
@@ -456,7 +463,7 @@ async def test_conversation_survives_restart_with_postgres_memory(
             )
         )
         name, follow = _events(await _ask(client, thread_id, "그럼 셋업 시간은?"))[-1]
-        snapshot = await client.get(f"{THREADS}/{thread_id}", params={"user_id": USER})
+        snapshot = await client.get(f"{THREADS}/{thread_id}")
 
     assert name == "done"
     [row] = follow["comparisons"]
