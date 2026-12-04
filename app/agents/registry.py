@@ -19,6 +19,9 @@ type AgentGraphLike = Pregel | LazyLoadingAgent
 class Agent:
     description: str
     graph_like: AgentGraphLike
+    chat: bool = True
+    """False면 대화형 API(`/agents/{id}/invoke|stream`)에 노출하지 않는다.
+    입력 state를 서비스가 만들어 넣어야 하는 에이전트(RCA 등)용."""
 
 
 class AgentRegistry:
@@ -30,8 +33,15 @@ class AgentRegistry:
             raise ValueError(f"Agent '{agent_id}' is already registered")
         self._agents[agent_id] = agent
 
-    def items(self) -> list[tuple[str, Agent]]:
-        return list(self._agents.items())
+    def items(self, *, chat_only: bool = False) -> list[tuple[str, Agent]]:
+        return [(k, a) for k, a in self._agents.items() if a.chat or not chat_only]
+
+    def get_chat(self, agent_id: str) -> AgentGraph:
+        """대화형 API용. chat=False 에이전트는 없는 것으로 본다."""
+        agent = self._agents.get(agent_id)
+        if agent is None or not agent.chat:
+            raise AgentNotFoundError(agent_id)
+        return self.get(agent_id)
 
     def get(self, agent_id: str) -> AgentGraph:
         agent = self._agents.get(agent_id)

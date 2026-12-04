@@ -1,7 +1,7 @@
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 from uuid import UUID, uuid4
@@ -20,6 +20,7 @@ from app.agents.messages import (
 )
 from app.core.config import Settings
 from app.core.exceptions import ModelNotAvailableError, ReservedConfigKeyError
+from app.core.llm_models import AllModelEnum
 from app.core.logging_config import bind_log_context, get_log_context
 from app.schemas.agent import (
     AgentInfo,
@@ -81,7 +82,7 @@ class AgentService:
         return AgentsInfoResponse(
             agents=[
                 AgentInfo(key=agent_id, description=agent.description)
-                for agent_id, agent in self._registry.items()
+                for agent_id, agent in self._registry.items(chat_only=True)
             ],
             models=sorted(self._settings.available_models),
             default_model=self._settings.DEFAULT_MODEL,
@@ -177,11 +178,65 @@ class AgentService:
         finally:
             self._log_run(run, mode="stream", status=status, error=error)
 
+    async def run_state(
+        self,
+        agent_id: str,
+        input_state: dict[str, Any],
+        *,
+        end_user: EndUser,
+        model: AllModelEnum | None = None,
+        thread_id: str | None = None,
+        run_id: UUID | None = None,
+        on_custom: Callable[[Any], Awaitable[None]] | None = None,
+        max_concurrency: int | None = None,
+    ) -> dict[str, Any]:
+        """서비스가 만든 입력 state로 그래프를 끝까지 돌리고 마지막 state를 돌려준다.
+
+        RCA처럼 백그라운드로 도는 에이전트용. 진행 단계(`emit_step`)는 `on_custom`으로 받는다.
+        로그·LangSmith 설정은 대화형 실행과 같다 (`agent run finished`, mode=background).
+        """
+        graph = self._registry.get(agent_id)
+        if model is not None and model not in self._settings.available_models:
+            raise ModelNotAvailableError(model)
+        run = self._build_run(
+            graph,
+            agent_id,
+            model=model,
+            thread_id=thread_id,
+            run_id=run_id,
+            end_user=end_user,
+            agent_config={},
+            run_input=input_state,
+        )
+        if max_concurrency is not None:
+            run.config["max_concurrency"] = max_concurrency
+        status: RunStatus = "error"
+        error: BaseException | None = None
+        last: dict[str, Any] = {}
+        try:
+            async for mode, event in run.graph.astream(
+                run.input, config=run.config, stream_mode=["custom", "values"]
+            ):
+                if mode == "values":
+                    last = event
+                elif on_custom is not None:
+                    await on_custom(event)
+            status = "ok"
+        except asyncio.CancelledError:
+            status = "cancelled"
+            raise
+        except Exception as exc:
+            error = exc
+            raise
+        finally:
+            self._log_run(run, mode="background", status=status, error=error)
+        return last
+
     @staticmethod
     def _log_run(
         run: _PreparedRun,
         *,
-        mode: Literal["invoke", "stream"],
+        mode: Literal["invoke", "stream", "background"],
         status: RunStatus,
         error: BaseException | None,
     ) -> None:
@@ -211,7 +266,7 @@ class AgentService:
     async def _prepare(
         self, agent_id: str, user_input: UserInput, end_user: EndUser
     ) -> _PreparedRun:
-        graph = self._registry.get(agent_id)
+        graph = self._registry.get_chat(agent_id)
 
         if user_input.model is not None and user_input.model not in (
             self._settings.available_models
@@ -220,9 +275,39 @@ class AgentService:
         if overlap := RESERVED_CONFIG_KEYS & user_input.agent_config.keys():
             raise ReservedConfigKeyError(overlap)
 
-        run_id = uuid4()
-        thread_id = user_input.thread_id or str(uuid4())
-        model = user_input.model or self._settings.DEFAULT_MODEL
+        run = self._build_run(
+            graph,
+            agent_id,
+            model=user_input.model,
+            thread_id=user_input.thread_id,
+            run_id=None,
+            end_user=end_user,
+            agent_config=user_input.agent_config,
+            run_input={"messages": [HumanMessage(content=user_input.message)]},
+        )
+        # 이전 실행이 interrupt로 멈춰 있으면 이번 입력을 resume 값으로 사용한다.
+        if graph.checkpointer:
+            state = await graph.aget_state(config=run.config)
+            if any(task.interrupts for task in state.tasks):
+                run.input = Command(resume=user_input.message)
+        return run
+
+    def _build_run(
+        self,
+        graph: AgentGraph,
+        agent_id: str,
+        *,
+        model: AllModelEnum | None,
+        thread_id: str | None,
+        run_id: UUID | None,
+        end_user: EndUser,
+        agent_config: dict[str, Any],
+        run_input: Command | dict[str, Any],
+    ) -> _PreparedRun:
+        """RunnableConfig(configurable·LangSmith 메타데이터·콜백) 조립, log context 묶기."""
+        run_id = run_id or uuid4()
+        thread_id = thread_id or str(uuid4())
+        model = model or self._settings.DEFAULT_MODEL
         # 장기 메모리(store) 네임스페이스. 익명 사용자끼리 메모리가 섞이지 않게 실행마다 분리한다.
         memory_user_id = (
             f"{ANONYMOUS_USER_ID}:{uuid4()}" if end_user.source == "anonymous" else end_user.id
@@ -233,7 +318,7 @@ class AgentService:
         )
 
         configurable: dict[str, Any] = {
-            **user_input.agent_config,
+            **agent_config,
             "thread_id": thread_id,
             "user_id": memory_user_id,
             "model": model,
@@ -255,15 +340,6 @@ class AgentService:
             configurable=configurable,
             callbacks=[run_logger, *self._callbacks, *self._tracing_callbacks()],
         )
-
-        # 이전 실행이 interrupt로 멈춰 있으면 이번 입력을 resume 값으로 사용한다.
-        run_input: Command | dict[str, Any] = {
-            "messages": [HumanMessage(content=user_input.message)]
-        }
-        if graph.checkpointer:
-            state = await graph.aget_state(config=config)
-            if any(task.interrupts for task in state.tasks):
-                run_input = Command(resume=user_input.message)
 
         return _PreparedRun(
             graph=graph,
