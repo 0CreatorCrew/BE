@@ -3,13 +3,17 @@
 import logging
 
 from fastapi import FastAPI, Request, status
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import OperationalError
 
+from app.api.v1.auth import login
 from app.core.exceptions import (
     AgentNotFoundError,
     AgentNotReadyError,
     AppError,
+    AuthenticationError,
     ChatThreadBusyError,
     ContextLookupError,
     DatabaseNotConfiguredError,
@@ -28,6 +32,7 @@ logger = logging.getLogger(__name__)
 
 # 하위 클래스는 MRO를 따라 가장 가까운 상위 클래스의 status를 쓴다 (예: ProductNotFoundError → 404).
 _STATUS_BY_ERROR: dict[type[AppError], int] = {
+    AuthenticationError: status.HTTP_401_UNAUTHORIZED,
     NotFoundError: status.HTTP_404_NOT_FOUND,
     AgentNotFoundError: status.HTTP_404_NOT_FOUND,
     AgentNotReadyError: status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -66,5 +71,15 @@ async def _handle_db_operational_error(request: Request, exc: Exception) -> JSON
 
 
 def register_exception_handlers(app: FastAPI) -> None:
+    app.add_exception_handler(RequestValidationError, _handle_validation_error)
     app.add_exception_handler(AppError, _handle_app_error)
     app.add_exception_handler(OperationalError, _handle_db_operational_error)
+
+
+async def _handle_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+    # 누락 필드나 잘못된 JSON의 기본 오류에는 비밀번호를 포함한 입력이 담길 수 있다.
+    if request.scope.get("endpoint") is login:
+        return JSONResponse(
+            status_code=422, content={"detail": "로그인 요청 형식이 올바르지 않습니다."}
+        )
+    return await request_validation_exception_handler(request, exc)

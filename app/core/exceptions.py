@@ -132,3 +132,7 @@ class BatchDataNotFoundError(NotFoundError):
 
     def __init__(self) -> None:
         super().__init__("No batch data to analyze")
+
+
+class AuthenticationError(AppError):
+    """로그인이 필요하거나 자격 증명이 올바르지 않다."""

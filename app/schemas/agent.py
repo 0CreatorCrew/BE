@@ -29,7 +29,7 @@ class UserInput(BaseModel):
         default=None,
         description=(
             "서비스 사용자(End-User) 내부 ID. 트레이싱·장기 메모리에서 사용자를 구분한다. "
-            "인증이 붙으면 무시되고 토큰의 사용자 ID가 쓰인다. 이메일·이름 등 개인정보 금지"
+            "로그인 상태에서는 세션의 사람 ID를 사용한다. 이메일·이름 등 개인정보 금지"
         ),
     )
     agent_config: dict[str, Any] = Field(
