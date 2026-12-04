@@ -62,6 +62,9 @@ class Settings(BaseSettings):
     CHAT_MEMORY_MAX_TOKENS: int = Field(default=3000, ge=500, le=50000)
     CHAT_MEMORY_KEEP_TURNS: int = Field(default=3, ge=1, le=20)
 
+    # 알림 SSE(GET /notifications/events)가 DB에서 새 알림을 확인하는 간격(초).
+    NOTIFICATION_POLL_SECONDS: float = Field(default=2.0, gt=0, le=10)
+
     # Database (PostgreSQL). 로컬은 compose.yaml의 postgres:18, 배포는 RDS.
     # 값이 하나라도 비어 있으면 DB 없이 기동한다 (DB 의존 API는 503).
     POSTGRES_HOST: str | None = None

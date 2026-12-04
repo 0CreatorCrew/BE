@@ -94,12 +94,14 @@ app/
 │       ├── router.py    # api_router — 도메인 라우터를 여기서 include (prefix /api/v1)
 │       ├── rca.py       # RCA 시작(202)·진행·결과·근거 자료
 │       ├── chat.py      # 물어보기 대화 만들기·다시 열기, 질문 POST /chat/threads/{id}/messages (SSE)
+│       ├── notifications.py # 알림: 감지 결과 → 수신자별 알림, 목록·미읽음 배지·읽음, 실시간 SSE
 │       └── {domain}.py  # 도메인 라우터
 ├── services/            # [Business] 도메인 로직
 │   ├── agent_service.py # 에이전트 실행(invoke/stream, run_state, prepare_state/stream_state) 오케스트레이션
 │   ├── investigation_context_service.py # 발생보고서·배치 번호 → InvestigationContext (RCA·CAPA·Chat 입력)
 │   ├── chat_service.py  # 물어보기: 대화(소유·제목), 세션 읽기·컨텍스트 적재(prepare) → 턴 태스크(ChatTurnRegistry) → 이벤트 스트림
 │   ├── rca_service.py   # RCA 백그라운드 실행(rca_runs)·진행 접기·결과 저장/재구성
+│   ├── notification_service.py # 알림 공통 모듈: 수율 감지 결과 → 수신자별 알림(중복 무시), 목록·읽음, DB 폴링 구독
 │   └── {domain}_service.py
 ├── agents/              # [Agent] LangGraph 그래프와 실행 인프라
 │   ├── registry.py      # AgentRegistry + agent_registry (에이전트 등록 위치)
@@ -135,6 +137,7 @@ app/
 │   ├── vector_search_repository.py  # Qdrant 검색 (범용 search + search_kgmp). 에이전트 Tool 공용
 │   ├── batch_analysis_repository.py # 배치 비교 분석 행 (focus 배치, 같은 제품·공정 배치, 원료 시험, IPC)
 │   ├── rca_repository.py # rca_agent_run·rca_report·가설·5 Why·근본원인·조사 데이터
+│   ├── notification_repository.py # notification (중복 무시 insert, 수신자별 목록·새 알림·미읽음, 읽음 최초 1번)
 │   ├── chat_thread_repository.py # 물어보기 대화 목록 chat_thread (소유자·제목·최근 질문 일시)
 │   └── {domain}_repository.py
 ├── models/              # SQLAlchemy ORM 모델 45개 (data/schema.sql을 따른다)
@@ -150,6 +153,7 @@ app/
 │   ├── rca.py           # RCA API DTO (진행·결과·근거 자료)
 │   ├── chat.py          # 물어보기 DTO (ChatSessionMemory·ChatFocus·InterestBatch, ChatResult, ChatIssue, 대화 ChatThread*, SSE ChatStreamEvent)
 │   ├── chat_agent.py    # Chat 그래프 내부 모델 (LLM 구조화 출력 ChatPlan, 확정 대상 ChatTargets)
+│   ├── notification.py  # 알림 DTO (YieldEventRequest, NotificationItem·YieldDetail·NotificationTarget, SSE NotificationStreamEvent)
 │   └── {domain}.py
 └── db/
     ├── base.py          # Base + naming convention
@@ -163,6 +167,7 @@ tests/
 ├── conftest.py          # anyio_backend, client, fake_registry(echo 에이전트) fixture
 ├── test_{domain}.py     # DB 불필요한 테스트
 ├── test_chat_turns.py  # 물어보기 턴 태스크 — done 뒤 압축·저장, 연결 끊김, 409·대기 (DB 불필요)
+├── test_notification_text.py # 알림 제목·요약·부족분(%p), SSE id 줄 (DB 불필요)
 ├── stats/               # app/core/stats 단위 테스트 (합성 데이터, 외부 의존 없음)
 ├── agents/              # 공용 툴·progress 테스트 (합성 InvestigationContext, 외부 의존 없음)
 │   ├── rca/             # RCA 그래프 — 대본 모델(fake_model.ScriptedModel) + 실제 툴·통계
@@ -173,6 +178,7 @@ tests/
     ├── test_schema.py   # schema.sql ↔ ORM 일치 검사
     ├── test_rca.py      # RCA API — 대본 RCA 그래프로 시작·진행·저장·다시 분석
     ├── test_agent_memory.py # Postgres checkpointer — 새 풀에서도 이어지는 thread, agent_memory 스키마
+    ├── test_notifications.py # 알림 API — 부족분·ID 일치, 이상 추세+일탈 2건·재감지 무시, 읽음 1번, 수신자 분리·재연결
     └── test_chat.py     # 물어보기 API — 대화 소유·409·제목, SSE 순서·종료, seed 값 비교, 후속 질문, 재시작 뒤 맥락
 ```
 
@@ -589,6 +595,45 @@ POST …/messages {"message": "...", "model": "...", "user_id": "..."}
   Postgres checkpointer로 풀·그래프를 새로 만들어도(재시작) 이어지는 대화.
   `_ask`는 SSE 뒤 `chat_turns.wait(thread_id)`로 저장까지 기다린다.
 
+## Notifications (알림) — `app/services/notification_service.py`, `app/api/v1/notifications.py`
+
+수율 일탈·이상 추세 알림의 공통 모듈 (화면 1 수율 일탈 알림 창, 2 알림 센터, 종 배지). RCA·CAPA·조치 알림도 여기에 붙인다.
+
+### 흐름
+```
+수율 감지 모듈 ─ POST /api/v1/notifications/yield-events  (또는 NotificationService.notify_yield_event)
+   {notification_type: 수율 일탈|수율 이상, order_id, step_no, yield_pct, yield_lower_limit?, detected_at?, recipient_ids}
+   → [tx] mo_step·수신자 확인(없으면 422) → 수신자별 INSERT … ON CONFLICT DO NOTHING (notification_dedup_key) → 커밋
+GET  /notifications?recipient_id=          최신순 목록 + unread_count (종 배지)
+GET  /notifications/unread-count?recipient_id=
+POST /notifications/{id}/read?recipient_id=   read_at 최초 1번 (다른 수신자·없는 알림 404)
+GET  /notifications/events?recipient_id=      SSE (DB 폴링, Last-Event-ID → after_id → 연결 후 새 알림)
+```
+| 규칙 | 내용 |
+|---|---|
+| 생성 | **수율 감지 결과로만** 만든다. 수신자는 감지 모듈이 정한다(`recipient_ids`). RCA·CAPA 서비스는 알림을 만들거나 지우지 않는다 |
+| 중복 | `notification_dedup_key` = (수신자, 배치, 공정, 유형) UNIQUE NULLS NOT DISTINCT. 같은 감지 결과 재전송·RCA 재실행 → 건수·읽음 그대로. 이상 추세 → 수율 일탈은 2건 |
+| 스냅샷 | `step_no`·`yield_pct`·`yield_lower_limit`는 **감지 당시 값**. 하한을 생략하면 mo_step 하한. 공정 이름·배치 번호는 조인 |
+| 부족분 | `yield_detail.shortfall` = 적용 하한 − 실제 수율 (Decimal, 단위 `%p`). 수율 일탈만, 이상 추세는 null |
+| 읽음 | 배지 = `read_at IS NULL` 건수. 지금 확인하기·수율 대시보드에서 보기 → `POST …/read`. 나중에 보기·X는 호출 없음. `dismissed_at`은 쓰지 않는다 |
+| 화면 이름 | 저장값 `수율 이상` → `type_label` `이상 추세` (`TYPE_LABELS`). 제목·요약은 생성 시 서버가 만든다 (`build_text`) |
+| 수신자 | 인증 전이라 query `recipient_id`(= people.person_id). JWT 도입 시 토큰 사용자로 바꾼다 |
+
+### 실시간 (SSE)
+- RCA 진행 SSE와 같은 원칙: **DB에 커밋된 알림만** 보낸다. `NOTIFICATION_POLL_SECONDS`마다 짧은 트랜잭션으로
+  `notification_id > 커서`를 읽는다. 워커 메모리로 밀어 주지 않으므로 워커가 여럿이어도 같은 결과다.
+- 형식: `retry: 3000` → `id: <notification_id>` / `event: notification` / `data: NotificationStreamEvent`(알림 + unread_count).
+  새 알림이 없으면 15초마다 `: ping`, 600초 후 닫힘 → EventSource가 `Last-Event-ID`로 재연결하면 끊긴 동안 만든 알림부터.
+- 시작 커서가 없으면 연결 시점의 최신 ID부터 (그 전 알림은 목록 API). 팝업·목록·SSE의 `notification_id`는 같다.
+- 한계: 커서가 ID 순서라, 같은 수신자의 알림 두 건이 동시에 다른 트랜잭션으로 커밋되며 ID 순서와 커밋 순서가 뒤바뀌면
+  SSE가 앞 ID를 건너뛸 수 있다 (목록에는 있다). 감지가 동시에 몰리는 구조가 되면 LISTEN/NOTIFY나 created 커서로 바꾼다.
+- 읽음 변경(다른 탭에서 읽음)은 SSE로 보내지 않는다. 배지는 목록·`unread-count`·다음 이벤트의 `unread_count`로 맞춘다.
+
+### 테스트
+- `tests/test_notification_text.py` — 제목·요약, 부족분 1.178%p, 이상 추세 부족분 null, `sse.event(..., id=)`.
+- `tests/db/test_notifications.py` — 이슈 완료 조건 4개 + 다른 수신자 404·잘못된 입력 422. SSE는 `service.watch` 직접 소비.
+- `tests/db/test_rca.py::test_rca_rerun_keeps_edited_fields` — 1·2차 RCA 뒤에도 알림 2건·read_at 그대로.
+
 ## SSE — `app/api/sse.py`
 
 SSE는 HTTP 표현 형식이라 **api 레이어에서만** 만든다. 레이어마다 공용 지점이 따로 있다.
@@ -596,8 +641,8 @@ SSE는 HTTP 표현 형식이라 **api 레이어에서만** 만든다. 레이어�
 | 레이어 | 공용 지점 | 하는 일 |
 |---|---|---|
 | agents | `app/agents/progress.py` | `emit_step`(진행)·`emit_answer`(결정적 답 조각) custom 이벤트, `SKIP_STREAM_TAG`(답이 아닌 LLM 호출). SSE를 모른다 |
-| services | 이벤트 스키마 (`ChatStreamEvent`, `RcaProgressEvent`, `StreamEvent`) | Pydantic 이벤트만 내보낸다. SSE 문자열·헤더·`fastapi`를 import하지 않는다 |
-| api | `app/api/sse.py` | `sse.data(...)`·`sse.event(name, ...)`·`retry()`·`PING`·`DONE`·`sse_response(lines)`(헤더 포함)·`response_doc(...)` |
+| services | 이벤트 스키마 (`ChatStreamEvent`, `RcaProgressEvent`, `NotificationStreamEvent`, `StreamEvent`) | Pydantic 이벤트만 내보낸다. SSE 문자열·헤더·`fastapi`를 import하지 않는다 |
+| api | `app/api/sse.py` | `sse.data(...)`·`sse.event(name, ..., id=)`·`retry()`·`PING`·`DONE`·`sse_response(lines)`(헤더 포함)·`response_doc(...)` |
 
 - 라우터끼리 SSE 도우미를 import하지 않는다 (`from app.api.v1.rca import _progress_sse` ✗). 공용은 `app.api.sse`에 둔다.
 - 헤더 `Cache-Control: no-cache`, `X-Accel-Buffering: no`는 `sse_response`가 붙인다 (프록시 버퍼링 방지).
@@ -1133,6 +1178,7 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | 백그라운드 RCA를 요청 단위 세션(`DbSessionDep`) 하나로 실행 | 수 분간 트랜잭션 점유, 진행 단계가 커밋 전까지 안 보임 | `database.transaction()` 단계별 짧은 트랜잭션 |
 | 입력 state가 필요한 에이전트를 chat 에이전트로 등록 | `/agents/{id}/invoke`로 컨텍스트 없이 실행됨 | `Agent(..., chat=False)` + 전용 서비스(`run_state`) |
 | RCA 진행을 워커 메모리 큐로 SSE에 직접 전달 | 다른 워커의 구독자는 못 받고, 재진입 시 화면이 실제 진행과 어긋남 | DB 진행 기록 기반 스냅샷 (`RcaService.watch_progress`) |
+| RCA·CAPA 서비스에서 알림을 만들거나 다시 만들기 | RCA 재실행마다 알림이 늘거나 읽음이 풀림 | 알림은 수율 감지 결과로만 (`notify_yield_event`, `notification_dedup_key`) |
 | 수 분 걸리는 분석(RCA)을 SSE 연결 안에서 돌리기 | 페이지를 벗어나면 분석이 취소되거나 진행을 잃음 | `POST`로 백그라운드 시작 + `GET …/events` 구독 분리 (짧은 질의응답인 Chat은 같은 요청 SSE) |
 | 라우터가 다른 라우터의 SSE 도우미(`_progress_sse` 등)를 import, 서비스가 SSE 문자열을 만듦 | 도메인 라우터 간 결합, services가 HTTP 형식에 묶임 | 서비스는 이벤트 스키마만, 직렬화·헤더는 `app.api.sse` |
 | 스트리밍 라우트에서 `DbSessionDep` 사용 | LLM 스트리밍 동안 트랜잭션·커넥션 점유 | `FunctionDbSessionDep`로 받아 스트림 전에 적재 완료 |
@@ -1188,6 +1234,8 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | 배치 번호로 분석 컨텍스트                  | `InvestigationContextService.build_batch_context(batch_nos)` (제품·공정별: `build_batch_contexts`) |
 | 물어보기 (질문 → SSE 답변)                 | `POST /api/v1/chat/threads` → `POST …/{thread_id}/messages` → `status`·`delta` … `done`/`error` |
 | 물어보기 화면 다시 열기                     | `GET /api/v1/chat/threads/{thread_id}` |
+| 수율 감지 결과로 알림 만들기                 | `POST /api/v1/notifications/yield-events` (또는 `NotificationService.notify_yield_event`) |
+| 알림 목록·배지·읽음·실시간                   | `GET /api/v1/notifications` · `…/unread-count` · `POST …/{id}/read` · `GET …/events`(SSE) |
 | SSE 응답 만들기                            | `app.api.sse` (`sse_response`, `event`, `data`) |
 | 스트리밍 라우트의 DB 세션                   | `FunctionDbSessionDep` (`scope="function"`) |
 | 새 에이전트 추가                        | `app/agents/{name}.py` → `agent_registry.register(...)` |

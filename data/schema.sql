@@ -1086,20 +1086,29 @@ CREATE TABLE notification (
     recipient_id INTEGER NOT NULL,
     order_id INTEGER NOT NULL,
     dismissed_at TIMESTAMP,
+    step_no INTEGER,
+    yield_pct NUMERIC(6,3),
+    yield_lower_limit NUMERIC(6,3),
     CONSTRAINT notification_pkey PRIMARY KEY (notification_id),
     CONSTRAINT notification_recipient_id_fkey FOREIGN KEY (recipient_id) REFERENCES people (person_id),
-    CONSTRAINT notification_order_id_fkey FOREIGN KEY (order_id) REFERENCES manufacturing_order (order_id)
+    CONSTRAINT notification_order_id_fkey FOREIGN KEY (order_id) REFERENCES manufacturing_order (order_id),
+    CONSTRAINT notification_step_no_fkey FOREIGN KEY (step_no, order_id) REFERENCES mo_step (step_no, order_id),
+    CONSTRAINT notification_dedup_key UNIQUE NULLS NOT DISTINCT (recipient_id, order_id, step_no, notification_type)
 );
 COMMENT ON TABLE notification IS '알림';
 COMMENT ON COLUMN notification.notification_id IS '알림 ID';
-COMMENT ON COLUMN notification.notification_type IS '알림 유형. incident_report.incident_type과 같은 값 (수율 이상 / 수율 일탈)';
+COMMENT ON COLUMN notification.notification_type IS '알림 유형. incident_report.incident_type과 같은 값 (수율 이상 / 수율 일탈). 화면 이름은 수율 이상 → 이상 추세';
 COMMENT ON COLUMN notification.title IS '제목';
 COMMENT ON COLUMN notification.summary IS '한 줄 설명';
 COMMENT ON COLUMN notification.created_at IS '생성 일시';
-COMMENT ON COLUMN notification.read_at IS '읽은 일시. NULL이면 안 읽음 (빨간 점). 알림 센터 판을 열면 채움';
+COMMENT ON COLUMN notification.read_at IS '읽은 일시. NULL이면 안 읽음 (빨간 점, 종 배지 건수). 지금 확인하기·수율 대시보드에서 보기로 배치를 열면 최초 한 번 채움';
 COMMENT ON COLUMN notification.recipient_id IS '수신자 ID. 알림 받는 사람';
 COMMENT ON COLUMN notification.order_id IS '제조 ID. 알림 대상 배치. 배치 번호·제품은 제조지시서에서 조회';
-COMMENT ON COLUMN notification.dismissed_at IS '목록에서 뺀 일시. NULL이면 알림 센터 목록에 남음 (숫자 배지). 수율 대시보드에서 보기를 누르면 채움';
+COMMENT ON COLUMN notification.dismissed_at IS '사용하지 않음. 나중에 보기·알림 센터 닫기는 화면만 닫고 알림 상태를 바꾸지 않는다';
+COMMENT ON COLUMN notification.step_no IS '공정 순서. 감지된 공정 (mo_step). 공정과 무관한 알림이면 NULL';
+COMMENT ON COLUMN notification.yield_pct IS '감지 당시 실제 수율(%)';
+COMMENT ON COLUMN notification.yield_lower_limit IS '감지 당시 적용 하한(%). 부족분 = 적용 하한 - 실제 수율 (%p)';
+COMMENT ON CONSTRAINT notification_dedup_key ON notification IS '수신자·배치·공정·유형마다 알림 1건. 같은 감지 결과를 다시 받거나 RCA를 다시 실행해도 늘지 않는다';
 
 -- 물어보기 대화 목록
 CREATE TABLE chat_thread (

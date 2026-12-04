@@ -11,12 +11,14 @@ from app.db import Database, database
 from app.repositories.batch_analysis_repository import BatchAnalysisRepository
 from app.repositories.chat_thread_repository import ChatThreadRepository
 from app.repositories.health_repository import HealthRepository
+from app.repositories.notification_repository import NotificationRepository
 from app.repositories.product_repository import ProductRepository
 from app.repositories.rca_repository import RcaRepository
 from app.services.agent_service import AgentService
 from app.services.chat_service import ChatService
 from app.services.health_service import HealthService
 from app.services.investigation_context_service import InvestigationContextService
+from app.services.notification_service import NotificationService
 from app.services.product_service import ProductService
 from app.services.rca_service import RcaService
 
@@ -158,3 +160,14 @@ async def get_chat_service(
 
 
 ChatServiceDep = Annotated[ChatService, Depends(get_chat_service)]
+
+
+# --- Notifications (알림) -------------------------------------------------------
+
+
+async def get_notification_service(db: DatabaseDep, settings: SettingsDep) -> NotificationService:
+    """호출마다 짧은 트랜잭션을 연다 (SSE 폴링이 요청 내내 세션을 붙잡지 않도록)."""
+    return NotificationService(db, settings, repository_factory=NotificationRepository)
+
+
+NotificationServiceDep = Annotated[NotificationService, Depends(get_notification_service)]

@@ -71,6 +71,18 @@ class ChatThreadBusyError(AppError):
         self.thread_id = thread_id
 
 
+class NotificationNotFoundError(NotFoundError):
+    """없는 알림이거나 다른 수신자의 알림 (존재 여부를 드러내지 않는다)."""
+
+    def __init__(self, notification_id: int) -> None:
+        super().__init__(f"Notification {notification_id} not found")
+        self.notification_id = notification_id
+
+
+class NotificationInputError(AppError):
+    """알림을 만들 수 없는 입력 (없는 배치 공정, 없는 수신자)."""
+
+
 class RcaInputError(AppError):
     """RCA 시작 입력이 부족함 (조사자를 정할 수 없음 등)."""
 
