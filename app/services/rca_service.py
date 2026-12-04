@@ -2,6 +2,9 @@
 
 실행은 백그라운드다. POST는 실행 기록만 남기고 202를 돌려주며, 그래프는 `rca_runs`가 돌린다.
 
+진행 구독(SSE)은 실행과 분리돼 있다. 구독은 DB에 저장된 진행 기록(`rca_agent_run.steps`)만
+읽어 스냅샷으로 보내므로, 페이지를 벗어났다 다시 들어와도 실제 진행과 같은 화면이 된다.
+
 트랜잭션: 요청 단위 세션(`DbSessionDep`)을 쓰지 않고 단계마다 `Database.transaction()`으로
 짧게 연다. LLM이 도는 수 분 동안 트랜잭션을 열어 두지 않고, 진행 단계가 바로 보이도록
 단계마다 커밋한다.
@@ -9,7 +12,7 @@
 
 import asyncio
 import logging
-from collections.abc import Callable, Coroutine, Sequence
+from collections.abc import AsyncIterator, Callable, Coroutine, Sequence
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
@@ -65,6 +68,13 @@ START_STATUSES = ("RCA 진행 중", "RCA 보고서 작성 중")
 RUNNING_STATUS = "RCA 진행 중"
 DONE_STATUS = "RCA 보고서 작성 중"
 MAX_CAUSE_CANDIDATES = 3
+HEARTBEAT_SECONDS = 15.0
+"""진행 SSE에서 변화가 없을 때 연결 유지 신호를 보내는 간격 (프록시·ALB idle 끊김 방지)."""
+MAX_STREAM_SECONDS = 600.0
+"""진행 SSE 한 연결의 최대 길이. 지나면 닫고 EventSource 자동 재연결 → 스냅샷부터 다시."""
+
+type ProgressKey = tuple[UUID, str, int]
+"""(run_id, status, steps 수). 진행 스냅샷이 바뀌었는지 판단한다."""
 
 type RepositoryFactory = Callable[[AsyncSession], RcaRepository]
 type ContextServiceFactory = Callable[[AsyncSession], InvestigationContextService]
@@ -164,7 +174,7 @@ class RcaService:
                 run = await repo.insert_run(incident_id, uuid4())
                 if incident.status != RUNNING_STATUS:
                     await repo.set_incident_status(incident_id, RUNNING_STATUS)
-                accepted = RcaRunAccepted(incident_id=incident_id, run=_run(run))
+                accepted = RcaRunAccepted(incident_id=incident_id, run=_run(run, 0.0))
                 discovered_at = incident.discovered_at
         except IntegrityError as exc:  # 다른 워커와 동시에 시작 (run_no UNIQUE)
             raise RcaConflictError(f"RCA for incident {incident_id} is already running") from exc
@@ -278,15 +288,70 @@ class RcaService:
     # ── 진행 ─────────────────────────────────────────────────────────────────
 
     async def get_progress(self, incident_id: int) -> RcaProgressResponse:
+        _, progress = await self._read_progress(incident_id)
+        return progress
+
+    async def watch_progress(self, incident_id: int) -> AsyncIterator[RcaProgressResponse | None]:
+        """진행 구독. 첫 스냅샷을 먼저 읽어 404를 스트림 시작 전에 낸다.
+
+        돌려준 이터레이터는 첫 스냅샷, 그다음 DB 진행 기록이 바뀔 때마다 전체 스냅샷을 낸다.
+        실행이 끝나면 마지막 스냅샷 뒤에 끝난다. `None`은 연결 유지 신호.
+        구독이 끊겨도 분석(`rca_runs`)에는 영향이 없다.
+        """
+        key, first = await self._read_progress(incident_id)
+        return self._watch(incident_id, key, first)
+
+    async def _read_progress(self, incident_id: int) -> tuple[ProgressKey, RcaProgressResponse]:
         async with self._database.transaction() as session:
             repo = self._repository(session)
             if await repo.get_incident(incident_id) is None:
                 raise IncidentNotFoundError(incident_id)
             await repo.expire_stale_runs(incident_id, self._settings.RCA_RUN_TIMEOUT_SECONDS)
-            run = await repo.get_latest_run(incident_id)
-            if run is None:
+            marker = await repo.progress_marker(incident_id)
+            if marker is None:
                 raise RcaNotFoundError(incident_id, "RCA run")
-            return fold_progress(incident_id, run)
+            run = await repo.get_run(marker["run_id"])
+            return _progress_key(run), fold_progress(incident_id, run, marker["elapsed_sec"])
+
+    async def _watch(
+        self, incident_id: int, key: ProgressKey, first: RcaProgressResponse
+    ) -> AsyncIterator[RcaProgressResponse | None]:
+        yield first
+        if first.run.status != "running":
+            return
+        loop = asyncio.get_running_loop()
+        opened = last_sent = loop.time()
+        while loop.time() - opened < MAX_STREAM_SECONDS:
+            await asyncio.sleep(self._settings.RCA_PROGRESS_POLL_SECONDS)
+            changed = await self._poll_progress(incident_id, key)
+            if changed is None:
+                if loop.time() - last_sent >= HEARTBEAT_SECONDS:
+                    last_sent = loop.time()
+                    yield None
+                continue
+            key, progress = changed
+            last_sent = loop.time()
+            yield progress
+            if progress.run.status != "running":
+                return
+
+    async def _poll_progress(
+        self, incident_id: int, key: ProgressKey
+    ) -> tuple[ProgressKey, RcaProgressResponse] | None:
+        """표식(run_id, status, steps 수)이 바뀌었을 때만 전체 run을 읽어 접는다."""
+        async with self._database.transaction() as session:
+            repo = self._repository(session)
+            marker = await repo.progress_marker(incident_id)
+            if marker is None:
+                return None
+            timeout = self._settings.RCA_RUN_TIMEOUT_SECONDS
+            if marker["status"] == "running" and marker["elapsed_sec"] > timeout:
+                await repo.expire_stale_runs(incident_id, timeout)
+                marker = await repo.progress_marker(incident_id)
+            if (marker["run_id"], marker["status"], marker["n_steps"]) == key:
+                return None
+            run = await repo.get_run(marker["run_id"])
+            return _progress_key(run), fold_progress(incident_id, run, marker["elapsed_sec"])
 
     # ── 결과 ─────────────────────────────────────────────────────────────────
 
@@ -301,6 +366,7 @@ class RcaService:
             root_causes = await repo.list_root_causes(report.rca_id)
             data_sources = await repo.list_data_sources(report.rca_id)
             run = await repo.get_latest_run(incident_id)
+            marker = await repo.progress_marker(incident_id)
             done_run = await repo.get_latest_done_run(incident_id)
             ctx = await self._context_service(session).build_context(incident_id)
 
@@ -314,7 +380,7 @@ class RcaService:
             incident_id=incident_id,
             rca_id=report.rca_id,
             rca_no=report.rca_no,
-            run=_run(run) if run is not None else None,
+            run=_run(run, marker["elapsed_sec"] if marker else None) if run is not None else None,
             focus=FocusSummary(
                 batch_no=ctx.focus.batch_no,
                 process_name=ctx.focus.process_name,
@@ -404,7 +470,11 @@ def rca_number(discovered_at: datetime, batch_no: str) -> str:
     return f"RCA-{discovered_at:%Y}-{discovered_at:%m%d}-{batch_no}"[:50]
 
 
-def _run(run: RcaAgentRun) -> RcaRun:
+def _progress_key(run: RcaAgentRun) -> ProgressKey:
+    return (run.run_id, run.status, len(run.steps or []))
+
+
+def _run(run: RcaAgentRun, elapsed_sec: float | None = None) -> RcaRun:
     duration = None
     if run.finished_at is not None:
         duration = round((run.finished_at - run.started_at).total_seconds(), 1)
@@ -415,6 +485,7 @@ def _run(run: RcaAgentRun) -> RcaRun:
         started_at=run.started_at,
         finished_at=run.finished_at,
         duration_sec=duration,
+        elapsed_sec=round(elapsed_sec, 1) if elapsed_sec is not None else None,
     )
 
 
@@ -427,7 +498,9 @@ def _step_from_event(event: Any) -> dict[str, Any] | None:
     return AgentStep.model_validate(step).model_dump(mode="json")
 
 
-def fold_progress(incident_id: int, run: RcaAgentRun) -> RcaProgressResponse:
+def fold_progress(
+    incident_id: int, run: RcaAgentRun, elapsed_sec: float | None = None
+) -> RcaProgressResponse:
     """steps를 앞에서부터 접어 지금 단계·6M 칸 상태를 만든다."""
     steps = [AgentStep.model_validate(s) for s in run.steps or []]
     hypotheses: dict[str, dict[str, Any]] = {}  # code → 칸 값 (가설 세우기 순서)
@@ -466,7 +539,7 @@ def fold_progress(incident_id: int, run: RcaAgentRun) -> RcaProgressResponse:
 
     return RcaProgressResponse(
         incident_id=incident_id,
-        run=_run(run),
+        run=_run(run, elapsed_sec),
         stage=stage,
         stage_label=STAGE_LABELS[stage],
         five_why_done=done,

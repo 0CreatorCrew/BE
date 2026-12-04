@@ -93,6 +93,23 @@ class RcaRepository:
         )
         return await self._session.scalar(stmt)
 
+    async def progress_marker(self, incident_id: int) -> dict[str, Any] | None:
+        """최신 실행의 가벼운 표식 (SSE가 바뀌었는지 볼 때). 경과 초는 DB 시계 기준."""
+        result = await self._session.execute(
+            text(
+                "SELECT run_id, run_no, status, jsonb_array_length(steps) AS n_steps, "
+                "EXTRACT(EPOCH FROM coalesce(finished_at, LOCALTIMESTAMP) - started_at) "
+                "AS elapsed_sec "
+                "FROM rca_agent_run WHERE incident_id = :incident_id "
+                "ORDER BY run_no DESC LIMIT 1"
+            ),
+            {"incident_id": incident_id},
+        )
+        row = result.mappings().first()
+        if row is None:
+            return None
+        return {**row, "elapsed_sec": max(0.0, float(row["elapsed_sec"]))}
+
     async def get_latest_run(self, incident_id: int) -> RcaAgentRun | None:
         stmt = (
             select(RcaAgentRun)

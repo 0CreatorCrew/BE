@@ -1,9 +1,12 @@
 """RCA API — 실제 PostgreSQL 18 (testcontainers) + 대본 RCA 그래프.
 
 그래프는 LLM 없이 진행 단계(1~6)를 내보내고 실제 컨텍스트로 만든 `RcaResult`를 돌려준다.
-서비스의 백그라운드 실행·진행 저장·결과 저장·다시 분석 규칙을 확인한다.
+서비스의 백그라운드 실행·진행 저장·결과 저장·다시 분석 규칙과
+진행 SSE(이탈·재진입 시 실제 진행과 같은 스냅샷)를 확인한다.
 """
 
+import asyncio
+import json
 import uuid
 from collections.abc import Iterator
 from datetime import date
@@ -19,6 +22,7 @@ from app.agents.progress import emit_step
 from app.agents.rca.state import CONTEXT_KEY, RcaState
 from app.agents.tools._tooling import as_context
 from app.api.deps import get_agent_registry
+from app.core.config import get_settings
 from app.db import Database
 from app.main import app
 from app.models import (
@@ -33,7 +37,11 @@ from app.models import (
     RcaReportFieldEdit,
     RcaRootCause,
 )
+from app.repositories.batch_analysis_repository import BatchAnalysisRepository
+from app.repositories.rca_repository import RcaRepository
+from app.schemas.agent import EndUser
 from app.schemas.investigation import EvidenceRef
+from app.schemas.rca import RcaProgressResponse, RcaStartRequest
 from app.schemas.rca_agent import (
     EvidenceRow,
     HypothesisOutcome,
@@ -43,7 +51,10 @@ from app.schemas.rca_agent import (
     WhyEvidence,
     WhyStep,
 )
-from app.services.rca_service import rca_runs
+from app.services import rca_service
+from app.services.agent_service import AgentService
+from app.services.investigation_context_service import InvestigationContextService
+from app.services.rca_service import RcaService, rca_runs
 from tests.db.test_investigation_context import _seed
 
 pytestmark = pytest.mark.anyio
@@ -397,3 +408,167 @@ async def test_rca_not_found(
     assert (await client.get(f"{URL}/progress")).status_code == 404
     assert (await client.get(URL)).status_code == 404
     assert (await client.post(URL, json={"investigator_id": 0})).status_code == 422
+
+
+# ── 진행 SSE ────────────────────────────────────────────────────────────────
+
+
+def _sse_events(body: str) -> list[str]:
+    return [line.removeprefix("data: ") for line in body.splitlines() if line.startswith("data: ")]
+
+
+def _without_elapsed(progress: RcaProgressResponse | dict) -> dict:
+    """같은 시점 비교용. 경과 초는 읽는 순간마다 다르다."""
+    data = progress if isinstance(progress, dict) else progress.model_dump(mode="json")
+    return {**data, "run": {k: v for k, v in data["run"].items() if k != "elapsed_sec"}}
+
+
+async def test_rca_events_after_done(
+    client: AsyncClient, database: Database, rca_registry: AgentRegistry
+) -> None:
+    await _prepare(database)
+    assert (await client.get(f"{URL}/events")).status_code == 404  # 실행 기록 없음
+
+    await _run(client)
+    response = await client.get(f"{URL}/events")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert response.text.startswith("retry: 3000")
+    first, last = _sse_events(response.text)
+    assert last == "[DONE]"
+    event = json.loads(first)
+    assert event["type"] == "progress"
+    # 끝난 실행은 경과 시간까지 고정 → GET /progress와 완전히 같다
+    assert event["content"] == (await client.get(f"{URL}/progress")).json()
+    assert event["content"]["run"]["elapsed_sec"] == event["content"]["run"]["duration_sec"]
+
+
+async def test_rca_events_stale_run_ends_as_failed(
+    client: AsyncClient, database: Database, rca_registry: AgentRegistry
+) -> None:
+    await _prepare(database)
+    async with database.transaction() as session:
+        await session.execute(
+            insert(RcaAgentRun).values(
+                run_id=uuid.uuid4(),
+                incident_id=INCIDENT,
+                run_no=1,
+                status="running",
+                started_at=text("LOCALTIMESTAMP - interval '2 hours'"),
+            )
+        )
+
+    first, last = _sse_events((await client.get(f"{URL}/events")).text)
+
+    assert json.loads(first)["content"]["run"]["status"] == "failed"
+    assert last == "[DONE]"
+
+
+def _paused_rca_graph(gates: list[asyncio.Event]):
+    """5 Why 도중 멈추는 대본 그래프. gates[0]: H2 5 Why, gates[1]: H1 5 Why."""
+
+    async def run(state: RcaState) -> dict:
+        ctx = as_context(state[CONTEXT_KEY], CONTEXT_KEY)
+        cells = [
+            {"category_6m": c, "hypothesis_code": code, "title": t, "detail": None,
+             "status": "대기"}
+            for c, code, t in (("방법", "H2", "셋업 장기화"), ("자재", "H1", "주성분 로트"))
+        ]  # fmt: skip
+        emit_step(1, "자료 모으기, 비교 7배치")
+        emit_step(2, "가설 세우기, 2개 남김", five_why_total=2, cells=cells)
+        for cell, gate in zip(cells, gates, strict=True):
+            emit_step(3, "5 Why", event="start", **cell)
+            await gate.wait()
+            emit_step(3, "5 Why", event="done", stop_reason="끝", **cell)
+        emit_step(4, "수율과의 관계 확인")
+        emit_step(5, "겹치는지 확인, 원인 후보 1개")
+        emit_step(6, "원인 번호 매기기, R1", cells=[
+            {"category_6m": "방법", "hypothesis_code": "H2", "status": "결과",
+             "cause_label": "R1", "review_status": "채택"},
+        ])  # fmt: skip
+        return {"result": _result(ctx, "관찰")}
+
+    builder = StateGraph(RcaState)
+    builder.add_node("run", run)
+    builder.add_edge(START, "run")
+    return builder.compile()
+
+
+async def _wait_until(service: RcaService, check) -> RcaProgressResponse:
+    for _ in range(250):
+        progress = await service.get_progress(INCIDENT)
+        if check(progress):
+            return progress
+        await asyncio.sleep(0.02)
+    raise AssertionError(f"progress did not reach the expected state: {progress}")
+
+
+async def test_rca_events_leave_and_return_match_live_progress(
+    database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """구독을 끊어도 분석은 계속된다.
+
+    다시 구독하면 끊긴 사이의 진행까지 담긴 실제 상태부터 받는다.
+    """
+    await _prepare(database)
+    gates = [asyncio.Event(), asyncio.Event()]
+    registry = AgentRegistry()
+    registry.register(
+        "rca", Agent(description="paused", graph_like=_paused_rca_graph(gates), chat=False)
+    )
+    settings = get_settings().model_copy(update={"RCA_PROGRESS_POLL_SECONDS": 0.02})
+    service = RcaService(
+        database,
+        AgentService(registry, settings),
+        settings,
+        repository_factory=RcaRepository,
+        context_service_factory=lambda s: InvestigationContextService(BatchAnalysisRepository(s)),
+    )
+    monkeypatch.setattr(rca_service, "HEARTBEAT_SECONDS", 0.1)
+
+    await service.start(INCIDENT, RcaStartRequest(), EndUser(id="anonymous", source="anonymous"))
+    try:
+        await _wait_until(service, lambda p: p.stage == 3)
+
+        # 구독 A: 첫 스냅샷 = 지금 실제 진행 (방법 칸 5 Why 중)
+        watch_a = await service.watch_progress(INCIDENT)
+        first_a = await anext(watch_a)
+        assert _without_elapsed(first_a) == _without_elapsed(await service.get_progress(INCIDENT))
+        cells = {c.category_6m: c.status for c in first_a.six_m}
+        assert (cells["방법"], cells["자재"]) == ("5 Why 중", "대기")
+        assert (first_a.five_why_done, first_a.run.status) == (0, "running")
+        # 변화가 없으면 연결 유지 신호
+        assert await anext(watch_a) is None
+        await watch_a.aclose()  # 페이지 이탈
+
+        # 이탈한 동안 분석이 진행된다
+        gates[0].set()
+        live = await _wait_until(service, lambda p: p.five_why_done == 1)
+        await asyncio.sleep(0.05)
+        assert live.run.elapsed_sec is not None
+        assert (await service.get_progress(INCIDENT)).run.elapsed_sec >= live.run.elapsed_sec
+
+        # 구독 B (재진입): 끊긴 사이의 진행이 반영된 실제 상태부터
+        watch_b = await service.watch_progress(INCIDENT)
+        first_b = await anext(watch_b)
+        assert _without_elapsed(first_b) == _without_elapsed(await service.get_progress(INCIDENT))
+        cells = {c.category_6m: c.status for c in first_b.six_m}
+        assert (cells["방법"], cells["자재"]) == ("5 Why 끝", "5 Why 중")
+        assert first_b.five_why_done == 1
+
+        gates[1].set()
+        snapshots = [p async for p in watch_b if p is not None]
+    finally:
+        for gate in gates:
+            gate.set()
+        await rca_runs.wait(INCIDENT)
+
+    # B는 끝까지 받고 스스로 끝난다 (단계는 줄지 않는다)
+    stages = [first_b.stage, *(p.stage for p in snapshots)]
+    assert stages == sorted(stages)
+    final = snapshots[-1]
+    assert (final.run.status, final.stage, final.five_why_done) == ("done", 6, 2)
+    assert final == await service.get_progress(INCIDENT)  # 끝난 뒤에는 경과 시간까지 같다
+    # A가 끊긴 뒤에도 분석은 끝까지 돌아 결과가 저장됐다
+    assert await _count(database, RcaHypothesis) == 3

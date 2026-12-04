@@ -47,6 +47,13 @@ class RcaRun(BaseModel):
     started_at: datetime
     finished_at: datetime | None = None
     duration_sec: float | None = Field(default=None, description="끝난 실행의 걸린 초")
+    elapsed_sec: float | None = Field(
+        default=None,
+        description=(
+            "시작부터 지금(끝났으면 종료)까지 초. DB 시계 기준이라 브라우저 시간대와 무관. "
+            "화면 타이머는 이 값에서부터 센다"
+        ),
+    )
 
 
 class RcaRunAccepted(BaseModel):
@@ -72,6 +79,13 @@ class RcaProgressResponse(BaseModel):
     five_why_total: int = 0
     six_m: list[SixMCell]
     steps: list[AgentStep]
+
+
+class RcaProgressEvent(BaseModel):
+    """진행 SSE(`GET /rca/{id}/events`)의 `data:` 한 줄. content는 매번 전체 스냅샷."""
+
+    type: Literal["progress"] = "progress"
+    content: RcaProgressResponse
 
 
 class FocusSummary(BaseModel):

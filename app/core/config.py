@@ -52,6 +52,8 @@ class Settings(BaseSettings):
     RCA_MAX_TOOL_CALLS_PER_HYPOTHESIS: int = Field(default=10, ge=1, le=30)
     RCA_MAX_CONCURRENCY: int = Field(default=3, ge=1, le=8)
     RCA_RUN_TIMEOUT_SECONDS: int = Field(default=900, ge=60)
+    # 진행 SSE(GET /rca/{id}/events)가 DB의 진행 기록을 확인하는 간격(초).
+    RCA_PROGRESS_POLL_SECONDS: float = Field(default=1.0, gt=0, le=10)
 
     # Database (PostgreSQL). 로컬은 compose.yaml의 postgres:18, 배포는 RDS.
     # 값이 하나라도 비어 있으면 DB 없이 기동한다 (DB 의존 API는 503).
