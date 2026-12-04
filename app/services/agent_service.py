@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 from langchain_core.runnables import RunnableConfig
-from langgraph.types import Command
+from langgraph.types import Command, Durability
 
 from app.agents import AgentGraph, AgentRegistry
 from app.agents.callbacks import AgentRunLogger
@@ -48,10 +48,10 @@ class StateStreamItem:
 
     - custom: 노드의 `emit_step`·`emit_answer` 값 (dict)
     - token: 답변 토큰 (str). `skip_stream` 태그가 붙은 LLM 호출은 빠진다
-    - final: 마지막 state (dict). 스트림 끝에 한 번
+    - values: 단계(superstep)마다의 전체 state (dict). 그래프가 끝나기 전에 출력이 나오는지 볼 때
     """
 
-    kind: Literal["custom", "token", "final"]
+    kind: Literal["custom", "token", "values"]
     data: Any
 
 
@@ -67,6 +67,8 @@ class PreparedRun:
     model: str
     run_logger: AgentRunLogger
     started: float = field(default_factory=time.perf_counter)
+    durability: Durability | None = None
+    """checkpoint 저장 시점. None이면 LangGraph 기본(async, 단계마다)."""
 
 
 class AgentService:
@@ -273,15 +275,17 @@ class AgentService:
         model: AllModelEnum | None = None,
         agent_config: dict[str, Any] | None = None,
         thread_id: str | None = None,
+        durability: Durability | None = None,
     ) -> PreparedRun:
         """입력 state 실행을 검증·구성한다.
 
         `thread_id`를 주면 checkpointer가 있는 에이전트는 그 thread의 state에 이어서 실행한다.
+        `durability="exit"`면 실행이 끝날 때 한 번만 저장한다 (중간 state·실패한 실행은 남지 않음).
 
         스트림을 열기 전에 끝내므로 검증 오류는 일반 JSON 응답(404/400)으로 나간다.
         """
         self.check_runnable(agent_id, model)
-        return self._build_run(
+        run = self._build_run(
             self._registry.get(agent_id),
             agent_id,
             model=model,
@@ -291,6 +295,9 @@ class AgentService:
             agent_config=agent_config or {},
             run_input=input_state,
         )
+        if run.graph.checkpointer:  # checkpointer가 없으면 저장할 것도 없다 (LangGraph 경고)
+            run.durability = durability
+        return run
 
     async def get_state(self, agent_id: str, thread_id: str) -> dict[str, Any]:
         """checkpointer에 저장된 thread의 마지막 state 값. 없거나 메모리가 없는 에이전트면 {}."""
@@ -301,21 +308,24 @@ class AgentService:
         return dict(snapshot.values or {})
 
     async def stream_state(self, run: PreparedRun) -> AsyncIterator[StateStreamItem]:
-        """`prepare_state`로 만든 실행을 돌리며 진행(custom)·답변 토큰·마지막 state를 내보낸다.
+        """`prepare_state`로 만든 실행을 돌리며 진행(custom)·답변 토큰·단계별 state를 내보낸다.
 
         물어보기처럼 입력 state가 필요하고 답을 토큰으로 보여 주는 에이전트용.
+        마지막 `values`가 최종 state다. 출력이 나온 뒤에도 그래프가 더 돌 수 있다(예: 대화 압축).
         예외는 그대로 올린다 — 호출하는 서비스가 자기 이벤트 형식의 오류로 바꾼다.
         로그는 `agent run finished`(mode=state_stream) 1줄.
         """
         status: RunStatus = "error"
         error: BaseException | None = None
-        last: dict[str, Any] = {}
         try:
             async for mode, event in run.graph.astream(
-                run.input, config=run.config, stream_mode=["custom", "messages", "values"]
+                run.input,
+                config=run.config,
+                stream_mode=["custom", "messages", "values"],
+                durability=run.durability,
             ):
                 if mode == "values":
-                    last = event
+                    yield StateStreamItem(kind="values", data=event)
                 elif mode == "custom":
                     yield StateStreamItem(kind="custom", data=event.content[0])
                 else:
@@ -338,7 +348,6 @@ class AgentService:
             raise
         finally:
             self._log_run(run, mode="state_stream", status=status, error=error)
-        yield StateStreamItem(kind="final", data=last)
 
     @staticmethod
     def _log_run(

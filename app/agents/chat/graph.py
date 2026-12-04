@@ -2,12 +2,13 @@
 
 ```
 START → understand → resolve ─┬→ answer_directly ──────────┐
-                              └→ agent ⇄ tools → respond ───┴→ finalize → END
+                              └→ agent ⇄ tools → respond ───┴→ finalize → compact → END
 ```
 - 턴 입력: `question`, `chat_contexts`(서비스가 질문·관심 배치로 만든 제품·공정별 컨텍스트),
   `missing_batch_nos`, `excluded_batches`.
 - 세션: lifespan이 붙이는 checkpointer에 `thread_id` 단위로 `messages`·`summary`·`session`이 남는다.
-- 출력: `result`(ChatResult). 서비스가 SSE `done`으로 보낸다.
+- 출력: `result`(ChatResult). finalize가 쓰고 compact가 비운다 — 서비스는 finalize 직후의
+  state에서 읽어 SSE `done`으로 보내고, 압축은 답을 보낸 뒤에 돈다.
 - 진행: `emit_step`(→ SSE `status`), 답변: respond 노드 토큰과 `emit_answer`(→ SSE `delta`).
 """
 
@@ -49,6 +50,7 @@ def build_chat_graph(model_factory: ModelFactory = get_model):
     )
     builder.add_node("respond", nodes.respond)
     builder.add_node("finalize", nodes.finalize)
+    builder.add_node("compact", nodes.compact)
 
     builder.add_edge(START, "understand")
     builder.add_edge("understand", "resolve")
@@ -57,7 +59,8 @@ def build_chat_graph(model_factory: ModelFactory = get_model):
     builder.add_edge("tools", "agent")
     builder.add_edge("answer_directly", "finalize")
     builder.add_edge("respond", "finalize")
-    builder.add_edge("finalize", END)
+    builder.add_edge("finalize", "compact")
+    builder.add_edge("compact", END)
     return builder.compile(name="chat")
 
 

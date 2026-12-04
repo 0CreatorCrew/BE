@@ -58,6 +58,9 @@ class Settings(BaseSettings):
     # 물어보기(Chat). 질문 하나의 툴 호출 한도, 배치 비교 표에 넣을 같은 제품·공정 최근 배치 수.
     CHAT_MAX_TOOL_CALLS: int = Field(default=8, ge=1, le=20)
     CHAT_MAX_REFERENCE_BATCHES: int = Field(default=200, ge=10, le=1000)
+    # 대화 압축: 대화가 이 토큰 수(근사)를 넘으면 최근 CHAT_MEMORY_KEEP_TURNS턴만 남기고 요약.
+    CHAT_MEMORY_MAX_TOKENS: int = Field(default=3000, ge=500, le=50000)
+    CHAT_MEMORY_KEEP_TURNS: int = Field(default=3, ge=1, le=20)
 
     # Database (PostgreSQL). 로컬은 compose.yaml의 postgres:18, 배포는 RDS.
     # 값이 하나라도 비어 있으면 DB 없이 기동한다 (DB 의존 API는 503).

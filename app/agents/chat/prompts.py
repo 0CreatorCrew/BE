@@ -13,8 +13,13 @@ from app.schemas.chat_agent import ChatTargets
 from app.schemas.investigation import BatchContextSet, InvestigationContext
 
 MESSAGE_CHARS = 600
-RECENT_MESSAGES = 8
+MAX_PROMPT_MESSAGES = 40
+"""프롬프트에 넣는 최근 대화 메시지 수 상한. 평소에는 압축(compact)이 대화를 이보다 짧게 유지하고,
+압축이 계속 실패할 때 프롬프트가 끝없이 길어지지 않게 하는 안전장치다."""
 TOOL_RESULT_CHARS = 6000
+SUMMARY_CHARS = 1500
+SUMMARY_MAX_CHARS = 3000
+"""요약 길이: 프롬프트로 요청하는 길이 / 넘으면 자르는 상한."""
 
 SYSTEM_BASE = (
     "너는 제약 고형제 공정의 운영 데이터와 KGMP 규정을 안내하는 품질 엔지니어 비서다. "
@@ -89,8 +94,8 @@ def session_digest(session: ChatSessionMemory) -> dict[str, Any]:
 
 
 def conversation(summary: str, messages: list[AnyMessage]) -> dict[str, Any]:
-    """이전 대화: 요약 + 최근 메시지 (질문·답만)."""
-    recent = messages[-RECENT_MESSAGES:]
+    """이전 대화: 요약 + 요약 이후 메시지 (질문·답만)."""
+    recent = messages[-MAX_PROMPT_MESSAGES:]
     return {
         "summary": summary or None,
         "recent": [
@@ -218,4 +223,32 @@ def respond_prompt(
         f"대상: {_json(targets.model_dump(exclude={'carried_over'}))}\n"
         f"데이터 상태: {_json([i.model_dump() for i in issues])}\n"
         f"툴 결과: {_json(tool_digest(calls))}"
+    )
+
+
+SUMMARY_SYSTEM = (
+    "너는 제약 공정 품질 상담 대화의 기록을 정리하는 요약기다. "
+    "다음 질문에 답할 때 필요한 사실만 남기고, 새 사실을 만들거나 해석을 덧붙이지 않는다."
+)
+
+
+def summary_prompt(previous: str, messages: list[AnyMessage]) -> str:
+    """기존 요약 + 이번에 접을 대화 → 새 요약 1개."""
+    turns = [
+        {
+            "role": "user" if isinstance(m, HumanMessage) else "assistant",
+            "content": str(m.content),
+        }
+        for m in messages
+    ]
+    return (
+        "기존 요약과 아래 대화를 합쳐 하나의 요약으로 다시 써라.\n"
+        "- 반드시 남길 것: 다룬 배치 번호와 제품·공정, 비교했다면 기준 배치와 대상 배치(방향), "
+        "답에서 확인된 수치(단위 포함), 기록이 없던 값, 원인을 확정하지 못한 질문, "
+        "인용한 규정(문서 이름·위치).\n"
+        "- 사용자가 무엇을 궁금해했는지 질문 단위로 짧게 남긴다. 인사·맺음말은 버린다.\n"
+        "- 대화에 없는 내용은 쓰지 않는다. 수치는 대화에 나온 그대로 쓴다.\n"
+        f"- 한국어 평문, {SUMMARY_CHARS}자 이내.\n\n"
+        f"기존 요약: {previous or '없음'}\n"
+        f"접을 대화: {_json(turns)}"
     )

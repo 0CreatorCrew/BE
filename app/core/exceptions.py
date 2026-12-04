@@ -55,6 +55,14 @@ class RcaConflictError(AppError):
     """지금 상태에서 RCA를 시작할 수 없음 (발생보고서 상태, 실행 중, CAPA로 잠김)."""
 
 
+class ChatThreadBusyError(AppError):
+    """같은 대화에서 앞 질문의 답을 아직 만드는 중 (한 대화에 질문은 하나씩)."""
+
+    def __init__(self, thread_id: str) -> None:
+        super().__init__(f"Chat thread {thread_id} is still answering the previous message")
+        self.thread_id = thread_id
+
+
 class RcaInputError(AppError):
     """RCA 시작 입력이 부족함 (조사자를 정할 수 없음 등)."""
 

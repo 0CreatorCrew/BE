@@ -9,6 +9,7 @@ from langchain_core.messages import AIMessageChunk
 from langgraph.checkpoint.memory import InMemorySaver
 
 from app.agents.chat.graph import build_chat_graph
+from app.agents.chat.nodes import turn_input
 from app.agents.tools import document_tools
 from app.core.batch_variables import FIXED_VARIABLES
 from app.schemas.chat import ChatResult, ChatSessionMemory
@@ -78,17 +79,6 @@ def as_data(ctx: InvestigationContext | BatchContextSet | None) -> BatchContextS
     )
 
 
-def turn_input(question: str, data: BatchContextSet) -> dict[str, Any]:
-    """ChatService.prepare가 넣는 턴 입력과 같은 모양."""
-    return {
-        "question": question,
-        "chat_contexts": data.contexts,
-        "missing_batch_nos": data.missing_batch_nos,
-        "excluded_batches": data.excluded_batches,
-        "tool_calls_used": 0,
-    }
-
-
 async def _stream(graph, state: dict[str, Any], configurable: dict[str, Any]) -> ChatRun:
     run = ChatRun()
     async for mode, event in graph.astream(
@@ -108,8 +98,10 @@ async def _stream(graph, state: dict[str, Any], configurable: dict[str, Any]) ->
             ):
                 run.tokens.append((metadata.get("langgraph_node"), str(chunk.content)))
         else:
+            # ChatService와 같은 기준: finalize 직후 state의 result (compact가 끝에 비운다)
             run.state = event
-    run.result = run.state.get("result")
+            if run.result is None and event.get("result") is not None:
+                run.result = event["result"]
     return run
 
 

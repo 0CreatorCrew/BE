@@ -9,6 +9,11 @@ checkpointer(`thread_id`)에 남는 **세션** 필드와 턴마다 새로 쓰는
 | 세션 | `session` | `ChatSessionMemory`를 dict로 (focus·관심 배치·최근 출처) |
 | 입력 | `question`, `chat_contexts`, `missing_batch_nos`, `excluded_batches` | 서비스가 넣음 |
 | 임시 | `chat_context`, `work`, `plan`, `targets`, `issues`, … | `finalize`가 비운다 |
+| 출력 | `result` | `finalize`가 쓰고 `compact`가 비운다 (ChatResult를 세션에 남기지 않음) |
+
+- 실행은 `durability="exit"`(서비스): 턴이 끝날 때 한 번만 저장된다. 중간 state(컨텍스트·툴 결과)는
+  저장되지 않고, 실패한 턴은 세션을 바꾸지 않는다.
+- `summary`: `compact`가 대화가 길어지면 오래된 턴을 요약으로 접고 그 메시지를 지운다.
 
 - 공용 툴은 `InjectedState(CONTEXT_KEY)`로 이번 턴의 활성 컨텍스트 하나만 읽고,
   `compare_across_products`는 `CONTEXTS_KEY`의 목록을 읽는다.
@@ -34,7 +39,7 @@ type ChatRoute = Literal["direct", "agent"]
 class ChatState(TypedDict, total=False):
     # 세션 (checkpointer에 남는다)
     messages: Annotated[list[AnyMessage], add_messages]
-    summary: str
+    summary: str  # compact가 접은 이전 대화 요약
     session: dict[str, Any]
     # 턴 입력 (서비스가 넣는다)
     question: str

@@ -4,6 +4,7 @@
 - agent: `bind_tools(...)` → `tool_turn(messages)` (툴 결과가 없으면 툴 호출, 있으면 끝)
 - respond: `ainvoke(messages)` → `answer(prompt)`.
   `GenericFakeChatModel`로 실제 토큰 스트리밍을 낸다.
+- compact: `ainvoke([SystemMessage(SUMMARY_SYSTEM), …])` → `summary(prompt)` (예외를 내면 압축 실패)
 """
 
 import json
@@ -12,10 +13,17 @@ from collections.abc import Callable
 from typing import Any
 
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+)
 from langchain_core.runnables import RunnableConfig, RunnableLambda
 from pydantic import BaseModel
 
+from app.agents.chat.prompts import SUMMARY_SYSTEM
 from app.schemas.chat_agent import ChatPlan
 
 type ToolTurn = Callable[[list[BaseMessage]], AIMessage]
@@ -64,10 +72,13 @@ class ScriptedChatModel:
         plan: ChatPlan,
         tool_turn: ToolTurn = no_tools,
         answer: Callable[[str], str] = lambda _prompt: "답변 입니다",
+        summary: Callable[[str], str] = lambda _prompt: "요약: 이전 대화",
     ) -> None:
         self.plan = plan
         self.tool_turn = tool_turn
         self.answer = answer
+        self.summary = summary
+        self.summary_prompts: list[str] = []
         self.understand_prompts: list[str] = []
         self.agent_calls = 0
         self.bound_tools: list[str] = []
@@ -100,6 +111,11 @@ class ScriptedChatModel:
         self, messages: list[BaseMessage], config: RunnableConfig | None = None
     ) -> AIMessage:
         prompt = str(messages[-1].content)
-        self.respond_prompts.append(prompt)
-        streaming = GenericFakeChatModel(messages=iter([AIMessage(content=self.answer(prompt))]))
+        if isinstance(messages[0], SystemMessage) and messages[0].content == SUMMARY_SYSTEM:
+            self.summary_prompts.append(prompt)
+            text = self.summary(prompt)
+        else:
+            self.respond_prompts.append(prompt)
+            text = self.answer(prompt)
+        streaming = GenericFakeChatModel(messages=iter([AIMessage(content=text)]))
         return await streaming.ainvoke(messages, config)
