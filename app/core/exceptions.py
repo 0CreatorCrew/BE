@@ -77,8 +77,30 @@ class VectorStoreUnavailableError(AppError):
 
 
 class StatsInputError(AppError):
-    """통계 분석 입력이 조건에 맞지 않음 (없는 변수, 분석 불가능한 표본 등)."""
+    """통계 분석 입력이 조건에 맞지 않음 (없는 변수, 분석 불가능한 표본 등).
+
+    `code`는 에이전트 툴 오류를 구별하는 짧은 이름 (툴 결과에 `[code]`로 붙는다).
+    """
+
+    def __init__(self, message: str, *, code: str = "invalid_input") -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class ContextLookupError(AppError):
-    """에이전트 조회 툴 입력이 분석 컨텍스트와 맞지 않음 (표에 없는 배치, 빈 조건 등)."""
+    """에이전트 조회 툴 입력이 분석 컨텍스트와 맞지 않음 (표에 없는 배치, 빈 조건 등).
+
+    `code`: `batch_not_found`(DB에 없는 배치), `batch_out_of_scope`(있지만 표 범위 밖),
+    `invalid_input`(그 밖의 인자 오류).
+    """
+
+    def __init__(self, message: str, *, code: str = "invalid_input") -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class BatchDataNotFoundError(NotFoundError):
+    """배치 번호 컨텍스트를 만들 배치가 하나도 없음 (빈 DB 등)."""
+
+    def __init__(self) -> None:
+        super().__init__("No batch data to analyze")

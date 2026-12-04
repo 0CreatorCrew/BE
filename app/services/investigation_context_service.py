@@ -1,4 +1,8 @@
-"""RCA·CAPA 에이전트에 넘길 사건 단위 분석 컨텍스트를 만든다.
+"""에이전트에 넘길 배치 분석 컨텍스트를 만든다.
+
+- `build_context(incident_id)`: RCA·CAPA — 발생보고서의 배치를 focus로.
+- `build_batch_context(batch_nos)`: 물어보기(Chat) — 질문에 나온 배치 번호를 focus로.
+  없는 배치·범위 밖 배치는 컨텍스트에 따로 남겨 툴이 "존재하지 않음"과 "범위 밖"을 구별하게 한다.
 
 repository의 SQL 결과(배치 행, 원료 시험값, IPC 값)를 배치 × 변수 `FeatureTable`로 피벗하고
 변수 카탈로그(`app.core.batch_variables`)로 이름·단위·6M을 붙인다.
@@ -6,12 +10,12 @@ repository의 SQL 결과(배치 행, 원료 시험값, IPC 값)를 배치 × 변
 """
 
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from decimal import Decimal
 from typing import Any
 
 from app.core import batch_variables
-from app.core.exceptions import IncidentNotFoundError
+from app.core.exceptions import BatchDataNotFoundError, IncidentNotFoundError
 from app.repositories.batch_analysis_repository import BatchAnalysisRepository, Row
 from app.schemas.investigation import (
     BatchFacts,
@@ -32,6 +36,55 @@ def _group(rows: list[Row]) -> dict[int, list[str]]:
         if value not in grouped[order_id]:
             grouped[order_id].append(value)
     return grouped
+
+
+def _group_steps(rows: list[Row]) -> dict[str, list[Row]]:
+    """find_batch_steps 행 → 배치 번호별 공정 단계 행."""
+    grouped: dict[str, list[Row]] = defaultdict(list)
+    for row in rows:
+        grouped[row["batch_no"]].append(row)
+    return grouped
+
+
+def _pick_step(steps: list[Row], process_name: str | None) -> Row | None:
+    """범위로 쓸 공정 단계.
+
+    이름을 주면 그 공정, 아니면 수율이 기록된 첫 공정, 없으면 기록이 있는 첫 공정.
+    """
+    recorded = [s for s in steps if s["process_id"] is not None and s["has_step_record"]]
+    if process_name is not None:
+        named = [s for s in recorded if s["process_name"] == process_name]
+        return named[0] if named else None
+    with_yield = [s for s in recorded if s["yield_pct"] is not None]
+    return (with_yield or recorded or [None])[0]
+
+
+def _pick_anchor(
+    batch_nos: list[str], steps_by_batch: dict[str, list[Row]], process_name: str | None
+) -> Row | None:
+    """범위 기준이 될 (배치, 공정) 행. 순서대로 처음 고를 수 있는 배치."""
+    for batch in batch_nos:
+        step = _pick_step(steps_by_batch.get(batch, []), process_name)
+        if step is not None:
+            return step
+    return None
+
+
+def _scope_check(steps: list[Row], anchor: Row, process_name: str | None) -> tuple[str | None, Row]:
+    """대상 배치가 anchor 범위(같은 제품·공정 기록)에 들어가는지. (사유 | None, 그 공정 행).
+
+    사유는 사용자가 지정한 공정 → 제품 → 범위 공정 순으로 본다 (가장 직접적인 이유를 알려 준다).
+    """
+    first = steps[0]
+    recorded = [s for s in steps if s["process_id"] is not None and s["has_step_record"]]
+    if process_name is not None and not any(s["process_name"] == process_name for s in recorded):
+        return f"{process_name} 공정 기록 없음", first
+    if first["product_id"] != anchor["product_id"]:
+        return f"다른 제품 ({first['product_code']} {first['product_name']})", first
+    same = [s for s in recorded if s["process_id"] == anchor["process_id"]]
+    if not same:
+        return f"{anchor['process_name']} 공정 기록 없음", first
+    return None, same[0]
 
 
 def _to_float(value: Any) -> float | None:
@@ -59,9 +112,81 @@ class InvestigationContextService:
         focus_row = await self._repository.get_focus_batch(incident_id)
         if focus_row is None:
             raise IncidentNotFoundError(incident_id)
-        process_id = focus_row["process_id"]
+        return await self._assemble(
+            focus_row,
+            focus_batch_nos=[focus_row["batch_no"]],
+            extra_order_ids=include_order_ids,
+            max_batches=max_batches,
+            keep_empty_columns=False,
+        )
 
-        batch_rows = await self._batch_rows(focus_row, max_batches, include_order_ids)
+    async def build_batch_context(
+        self,
+        batch_nos: Sequence[str],
+        *,
+        process_name: str | None = None,
+        max_batches: int = DEFAULT_MAX_BATCHES,
+    ) -> InvestigationContext:
+        """배치 번호로 만든 컨텍스트 (물어보기).
+
+        - 범위: 요청 순서상 처음 찾은 배치의 제품 × 공정(`process_name`이 있으면 그 공정,
+          없으면 수율이 기록된 공정). 같은 제품·공정의 최근 배치 `max_batches`개 + 대상 배치.
+        - focus 행(`focus_row_ids`): 범위 안의 대상 배치 전부. `focus`(배치 카드)는 그중 첫 배치.
+        - 대상 배치가 없거나 하나도 못 찾으면 가장 최근 배치의 범위로 만들고 focus 행은 비운다.
+        - DB에 없는 번호 → `missing_batch_nos`, 다른 제품·공정 기록 없음 → `excluded_batches`.
+        - 값이 하나도 없는 고정 열도 남긴다 (측정값 누락을 "알 수 없는 변수"와 구별하기 위해).
+        """
+        requested = list(dict.fromkeys(b.strip() for b in batch_nos if b.strip()))
+        steps_by_batch = _group_steps(await self._repository.find_batch_steps(requested))
+        missing = [b for b in requested if b not in steps_by_batch]
+        targets = [b for b in requested if b in steps_by_batch]
+
+        anchor = _pick_anchor(targets, steps_by_batch, process_name)
+        if anchor is None:
+            anchor = await self._latest_anchor(process_name)
+
+        in_scope: list[Row] = []
+        excluded: dict[str, str] = {}
+        for batch in targets:
+            reason, step = _scope_check(steps_by_batch[batch], anchor, process_name)
+            if reason is None:
+                in_scope.append(step)
+            else:
+                excluded[batch] = reason
+
+        focus_row = in_scope[0] if in_scope else anchor
+        ctx = await self._assemble(
+            focus_row,
+            focus_batch_nos=[row["batch_no"] for row in in_scope],
+            extra_order_ids=[row["order_id"] for row in in_scope],
+            max_batches=max_batches,
+            keep_empty_columns=True,
+        )
+        return ctx.model_copy(update={"missing_batch_nos": missing, "excluded_batches": excluded})
+
+    async def _latest_anchor(self, process_name: str | None) -> Row:
+        """대상 배치로 범위를 못 정하면 가장 최근 배치의 범위. 공정 이름은 가능하면 따른다."""
+        latest = await self._repository.get_latest_batch_no()
+        if latest is None:
+            raise BatchDataNotFoundError()
+        steps = _group_steps(await self._repository.find_batch_steps([latest]))
+        anchor = _pick_anchor([latest], steps, process_name) or _pick_anchor([latest], steps, None)
+        if anchor is None:
+            raise BatchDataNotFoundError()
+        return anchor
+
+    async def _assemble(
+        self,
+        focus_row: Row,
+        *,
+        focus_batch_nos: list[str],
+        extra_order_ids: Iterable[int],
+        max_batches: int,
+        keep_empty_columns: bool,
+    ) -> InvestigationContext:
+        """focus 행(배치·제품·공정)을 기준으로 표·변수·기록을 모은다."""
+        process_id = focus_row["process_id"]
+        batch_rows = await self._batch_rows(focus_row, max_batches, extra_order_ids)
         order_ids = [row["order_id"] for row in batch_rows]
         lots = _group(await self._repository.list_active_ingredient_lots(order_ids))
         equipment = _group(
@@ -72,8 +197,16 @@ class InvestigationContextService:
             order_ids=order_ids, process_id=process_id
         )
 
+        # 발생보고서 행은 보고된 설비(equipment_name 키)를 그대로 쓴다.
+        # 배치 번호 행에는 그 키가 없으므로 그 공정에서 쓴 첫 설비를 배치 카드에 보인다.
+        if "equipment_name" not in focus_row:
+            focus_equipment = equipment.get(focus_row["order_id"], [])
+            first_equipment = focus_equipment[0] if focus_equipment else None
+            focus_row = {**focus_row, "equipment_name": first_equipment}
         focus = self._focus_batch(focus_row, lots.get(focus_row["order_id"], []))
-        table, variables = self._pivot(batch_rows, material_rows, ipc_rows, focus.batch_no)
+        table, variables = self._pivot(
+            batch_rows, material_rows, ipc_rows, focus_batch_nos, keep_empty_columns
+        )
         records = {
             row["batch_no"]: BatchFacts(
                 batch_no=row["batch_no"],
@@ -130,7 +263,11 @@ class InvestigationContextService:
 
     @staticmethod
     def _pivot(
-        batch_rows: list[Row], material_rows: list[Row], ipc_rows: list[Row], focus_batch_no: str
+        batch_rows: list[Row],
+        material_rows: list[Row],
+        ipc_rows: list[Row],
+        focus_batch_nos: list[str],
+        keep_empty_columns: bool,
     ) -> tuple[FeatureTable, dict[str, VariableInfo]]:
         row_ids = [row["batch_no"] for row in batch_rows]
         index = {row["order_id"]: i for i, row in enumerate(batch_rows)}
@@ -140,8 +277,12 @@ class InvestigationContextService:
         variables: dict[str, VariableInfo] = {}
         for name, info in batch_variables.FIXED_VARIABLES.items():
             values = [_to_float(row.get(name)) for row in batch_rows]
-            # 값이 하나도 없는 열은 뺀다 (결과 변수는 항상 둔다)
-            if name == batch_variables.OUTCOME or any(v is not None for v in values):
+            # 값이 하나도 없는 열은 뺀다 (결과 변수는 항상 둔다). 물어보기는 남겨서 '기록 없음'으로.
+            if (
+                keep_empty_columns
+                or name == batch_variables.OUTCOME
+                or any(v is not None for v in values)
+            ):
                 features[name] = values
                 variables[name] = info
 
@@ -160,6 +301,6 @@ class InvestigationContextService:
             row_ids=row_ids,
             features=features,
             units={name: info.unit for name, info in variables.items() if info.unit},
-            focus_row_ids=[focus_batch_no] if focus_batch_no in row_ids else [],
+            focus_row_ids=[b for b in focus_batch_nos if b in row_ids],
         )
         return table, variables

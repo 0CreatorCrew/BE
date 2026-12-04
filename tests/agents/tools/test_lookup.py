@@ -8,7 +8,12 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.graph import START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode
 
-from app.agents.tools import build_context_tools, build_investigation_tools, lookup
+from app.agents.tools import (
+    build_context_tools,
+    build_investigation_tools,
+    lookup,
+    parse_tool_error,
+)
 from app.core.exceptions import ContextLookupError, StatsInputError
 from app.schemas.investigation import InvestigationContext
 from tests.agents.tools.conftest import FOCUS, N_ROWS
@@ -103,6 +108,26 @@ async def test_find_batches_and_condition_and_limit(ctx: InvestigationContext) -
     assert result["batches"][-1]["batch_no"] == "848"
 
 
+async def test_unknown_batch_errors_are_distinguished(ctx: InvestigationContext) -> None:
+    ctx = ctx.model_copy(
+        update={"missing_batch_nos": ["999"], "excluded_batches": {"X01": "다른 제품 (17 제품 17)"}}
+    )
+
+    with pytest.raises(ContextLookupError) as not_found:
+        await lookup.get_batch_values(ctx, batch_nos=["999"])
+    with pytest.raises(ContextLookupError) as excluded:
+        await lookup.get_batch_values(ctx, batch_nos=["X01"])
+    with pytest.raises(ContextLookupError) as outside:
+        await lookup.get_batch_values(ctx, batch_nos=["700"])
+
+    assert not_found.value.code == "batch_not_found"
+    assert "존재하지 않는 배치" in str(not_found.value)
+    assert excluded.value.code == "batch_out_of_scope"
+    assert "다른 제품" in str(excluded.value)
+    # 컨텍스트를 만들 때 확인하지 않은 번호는 '없다'고 단정하지 않는다
+    assert outside.value.code == "batch_out_of_scope"
+
+
 async def test_find_batches_needs_a_condition(ctx: InvestigationContext) -> None:
     with pytest.raises(ContextLookupError, match="material_lot"):
         await lookup.find_batches(ctx)
@@ -139,6 +164,21 @@ async def test_context_tool_error_goes_back_to_llm(ctx: InvestigationContext) ->
 
     assert message.status == "error"
     assert "분석 표에 없는 배치" in message.content
+
+
+async def test_tool_error_carries_code(ctx: InvestigationContext) -> None:
+    ctx = ctx.model_copy(update={"missing_batch_nos": ["999"]})
+
+    message = await _run(ctx, "get_batch_records", {"batch_nos": ["999"]})
+
+    assert message.status == "error"
+    code, text = parse_tool_error(message.content)
+    assert code == "batch_not_found"
+    assert text.startswith("존재하지 않는 배치 '999'")
+
+
+def test_parse_tool_error_plain_text() -> None:
+    assert parse_tool_error("그냥 오류") == (None, "그냥 오류")
 
 
 def test_build_investigation_tools_names() -> None:

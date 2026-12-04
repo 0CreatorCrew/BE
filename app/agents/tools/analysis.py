@@ -71,7 +71,8 @@ def _resolve_name(ctx: InvestigationContext, name: str) -> str:
     candidates = difflib.get_close_matches(name, [*ctx.variables, *by_label], n=3, cutoff=0.4)
     hint = f" 비슷한 이름: {candidates}." if candidates else ""
     raise StatsInputError(
-        f"알 수 없는 변수 '{name}'.{hint} list_variables로 사용할 수 있는 변수를 확인하세요."
+        f"알 수 없는 변수 '{name}'.{hint} list_variables로 사용할 수 있는 변수를 확인하세요.",
+        code="unknown_variable",
     )
 
 

@@ -30,6 +30,11 @@ def _normalize_batch(batch_no: str) -> str:
 
 
 def _resolve_batches(ctx: InvestigationContext, batch_nos: Sequence[str]) -> list[str]:
+    """표에 있는 배치만 통과. 없으면 이유를 구별해 `ContextLookupError(code=...)`.
+
+    - `batch_not_found`: DB에 없는 배치 (컨텍스트를 만들 때 확인한 `missing_batch_nos`)
+    - `batch_out_of_scope`: DB에는 있지만 표 범위 밖 (`excluded_batches`의 사유, 또는 최근 범위 밖)
+    """
     if not batch_nos:
         raise ContextLookupError("batch_nos가 비었습니다.")
     resolved = list(dict.fromkeys(_normalize_batch(b) for b in batch_nos))
@@ -37,13 +42,26 @@ def _resolve_batches(ctx: InvestigationContext, batch_nos: Sequence[str]) -> lis
         raise ContextLookupError(f"한 번에 {MAX_BATCHES_PER_CALL}개 배치까지 조회할 수 있습니다.")
     known = set(ctx.table.row_ids)
     for batch in resolved:
-        if batch not in known:
-            close = difflib.get_close_matches(batch, ctx.table.row_ids, n=3, cutoff=0.5)
-            hint = f" 비슷한 번호: {close}." if close else ""
+        if batch in known:
+            continue
+        if batch in ctx.missing_batch_nos:
             raise ContextLookupError(
-                f"분석 표에 없는 배치 '{batch}'.{hint} 표에는 {ctx.scope.product_code} · "
-                f"{ctx.scope.process_name} 배치 {len(ctx.table.row_ids)}개만 있습니다."
+                f"존재하지 않는 배치 '{batch}'. 제조 기록에 이 배치 번호가 없습니다.",
+                code="batch_not_found",
             )
+        if batch in ctx.excluded_batches:
+            raise ContextLookupError(
+                f"배치 '{batch}'는 분석 범위 밖입니다: {ctx.excluded_batches[batch]}. "
+                f"표에는 {ctx.scope.product_code} · {ctx.scope.process_name} 배치만 있습니다.",
+                code="batch_out_of_scope",
+            )
+        close = difflib.get_close_matches(batch, ctx.table.row_ids, n=3, cutoff=0.5)
+        hint = f" 비슷한 번호: {close}." if close else ""
+        raise ContextLookupError(
+            f"분석 표에 없는 배치 '{batch}'.{hint} 표에는 {ctx.scope.product_code} · "
+            f"{ctx.scope.process_name} 배치 {len(ctx.table.row_ids)}개만 있습니다.",
+            code="batch_out_of_scope",
+        )
     return resolved
 
 

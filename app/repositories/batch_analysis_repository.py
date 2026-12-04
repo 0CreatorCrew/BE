@@ -92,6 +92,61 @@ class BatchAnalysisRepository:
         row = (await self._session.execute(stmt)).mappings().first()
         return dict(row) if row is not None else None
 
+    async def find_batch_steps(self, batch_nos: Sequence[str]) -> list[Row]:
+        """배치 번호로 배치·제품과 그 배치의 공정 단계. 배치 × 공정 단계마다 한 행.
+
+        제조지시 공정(mo_step)이 없는 배치는 공정 열이 NULL인 행 하나.
+        `has_step_record`: 그 공정의 기록(br_step)이 있는지 — 없으면 분석 표에 들어갈 수 없다.
+        """
+        if not batch_nos:
+            return []
+        stmt = (
+            select(
+                mo.c.order_id,
+                mo.c.batch_no,
+                mo.c.batch_size,
+                mo.c.batch_size_unit,
+                prod.c.product_id,
+                prod.c.product_code,
+                prod.c.product_name,
+                ms.c.step_no,
+                ms.c.process_id,
+                proc.c.process_name,
+                ms.c.yield_lower_limit,
+                bs.c.yield_pct,
+                bs.c.work_start,
+                bs.c.work_end,
+                bs.c.order_id.is_not(None).label("has_step_record"),
+            )
+            .select_from(mo)
+            .join(pstd, pstd.c.ps_id == mo.c.ps_id)
+            .join(prod, prod.c.product_id == pstd.c.product_id)
+            .outerjoin(ms, ms.c.order_id == mo.c.order_id)
+            .outerjoin(proc, proc.c.process_id == ms.c.process_id)
+            .outerjoin(bs, and_(bs.c.step_no == ms.c.step_no, bs.c.order_id == ms.c.order_id))
+            .where(mo.c.batch_no.in_(batch_nos))
+            .order_by(mo.c.order_id, ms.c.step_no)
+        )
+        return [dict(r) for r in (await self._session.execute(stmt)).mappings()]
+
+    async def get_latest_batch_no(self) -> str | None:
+        """수율이 기록된(끝난) 가장 최근 배치 번호. 물어보기에서 대상 배치가 없을 때 범위 기준."""
+        stmt = (
+            select(mo.c.batch_no)
+            .select_from(bs)
+            .join(mo, mo.c.order_id == bs.c.order_id)
+            .outerjoin(br, br.c.order_id == mo.c.order_id)
+            .where(bs.c.yield_pct.is_not(None))
+            .order_by(
+                func.coalesce(bs.c.work_end, cast(br.c.mfg_date, bs.c.work_end.type))
+                .desc()
+                .nulls_last(),
+                mo.c.order_id.desc(),
+            )
+            .limit(1)
+        )
+        return await self._session.scalar(stmt)
+
     async def list_active_ingredient_lots(self, order_ids: Sequence[int]) -> list[Row]:
         """배치별 주성분 로트 번호 (order_id, material_lot_no)."""
         if not order_ids:

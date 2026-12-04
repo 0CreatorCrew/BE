@@ -7,7 +7,7 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import insert
 
-from app.core.exceptions import IncidentNotFoundError
+from app.core.exceptions import BatchDataNotFoundError, IncidentNotFoundError
 from app.db import Database
 from app.models import (
     BatchRecord,
@@ -344,3 +344,83 @@ async def test_build_context_limits_and_includes_batches(database: Database) -> 
 async def test_build_context_unknown_incident(database: Database) -> None:
     with pytest.raises(IncidentNotFoundError):
         await _build(database, incident_id=999)
+
+
+# ── 배치 번호 컨텍스트 (물어보기) ───────────────────────────────────────────────
+
+
+async def _build_batches(db: Database, batch_nos: list[str], **kwargs) -> InvestigationContext:
+    async with aclosing(db.session()) as sessions:
+        async for session in sessions:
+            service = InvestigationContextService(BatchAnalysisRepository(session))
+            ctx = await service.build_batch_context(batch_nos, **kwargs)
+    return ctx
+
+
+async def test_build_batch_context(database: Database) -> None:
+    await _seed(database)
+
+    ctx = await _build_batches(database, ["B7", "Batch B8".removeprefix("Batch "), "B7"])
+
+    focus = ctx.focus
+    assert focus.incident_id is None and focus.incident_no is None
+    assert (focus.batch_no, focus.product_code, focus.process_name) == ("B7", "13", "타정")
+    assert focus.yield_lower_limit == Decimal("97.684")  # 제조지시 공정 하한
+    assert focus.equipment_name == "타정기 2"
+    assert focus.shortfall_pct == Decimal(0)
+
+    table = ctx.table
+    assert table.row_ids == [f"B{i}" for i in range(1, N_BATCHES + 1)]
+    assert table.focus_row_ids == ["B7", "B8"]  # 요청 순서, 중복 제거
+    assert ctx.scope.n_reference_batches == N_BATCHES - 2
+    assert table.features["yield_pct"][6:] == [99.0, 96.506]
+    assert ctx.missing_batch_nos == []
+    assert ctx.excluded_batches == {}
+
+
+async def test_build_batch_context_keeps_empty_columns(database: Database) -> None:
+    """값이 하나도 없는 열도 남겨 '측정값 누락'을 '알 수 없는 변수'와 구별한다."""
+    await _seed(database)
+
+    ctx = await _build_batches(database, ["B8"])
+
+    assert ctx.table.features["stiffness_max"] == [None] * N_BATCHES
+    assert ctx.variables["stiffness_max"].label == "하부 펀치 강성 최댓값"
+    assert ctx.table.features["setup_duration_min"][4] is None  # B5: 타정 요약 없음
+
+
+async def test_build_batch_context_marks_missing_and_excluded(database: Database) -> None:
+    await _seed(database)
+
+    ctx = await _build_batches(database, ["999", "B8", "X1"])
+
+    assert ctx.missing_batch_nos == ["999"]  # DB에 없음
+    assert ctx.excluded_batches == {"X1": "다른 제품 (17 제품 17)"}  # 있지만 범위 밖
+    assert ctx.table.focus_row_ids == ["B8"]
+    assert "X1" not in ctx.table.row_ids
+
+
+async def test_build_batch_context_without_targets_uses_latest_batch(database: Database) -> None:
+    await _seed(database)
+
+    ctx = await _build_batches(database, ["999"])
+
+    # 대상이 없으면 가장 최근 배치(X1, 제품 17)의 범위, focus 행은 비운다
+    assert ctx.missing_batch_nos == ["999"]
+    assert ctx.scope.product_code == "17"
+    assert ctx.table.focus_row_ids == []
+
+
+async def test_build_batch_context_unknown_process(database: Database) -> None:
+    await _seed(database)
+
+    ctx = await _build_batches(database, ["B8"], process_name="코팅")
+
+    # B8에는 코팅 기록이 없어 범위를 정할 수 없다 → 최근 배치 범위, B8은 범위 밖
+    assert ctx.excluded_batches == {"B8": "코팅 공정 기록 없음"}
+    assert ctx.table.focus_row_ids == []
+
+
+async def test_build_batch_context_empty_database(database: Database) -> None:
+    with pytest.raises(BatchDataNotFoundError):
+        await _build_batches(database, ["B8"])
