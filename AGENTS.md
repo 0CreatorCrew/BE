@@ -555,12 +555,12 @@ START → understand → resolve ─┬→ answer_directly ───────
 ### API
 | Method | Path | 설명 |
 |---|---|---|
-| POST | `/api/v1/chat/threads` | 대화 만들기 → 201 (`chat_thread` 행, 소유자 = `resolve_end_user`) |
-| GET | `/api/v1/chat/threads/{thread_id}?user_id=` | 다시 열기: 요약되지 않은 최근 대화·`session`(focus·관심 배치·summarized)·`answering` |
+| POST | `/api/v1/chat/threads` | 대화 만들기 → 201 (`chat_thread` 행, 소유자 = 세션의 person_id) |
+| GET | `/api/v1/chat/threads/{thread_id}` | 다시 열기: 요약되지 않은 최근 대화·`session`(focus·관심 배치·summarized)·`answering` |
 | POST | `/api/v1/chat/threads/{thread_id}/messages` | 질문 → SSE `status`·`delta` … `done`/`error` |
 
 ```
-POST …/messages {"message": "...", "model": "...", "user_id": "..."}
+POST …/messages {"message": "...", "model": "..."}
   → ChatService.prepare  [function 스코프 세션] 에이전트·모델 검증(404/400) → 소유 확인(404) → 대화 차지(409)
                           → 세션 읽기 → 배치 적재 → chat_thread 최근 질문 일시·제목 → 턴 태스크 시작 → 세션 종료
   → 턴 태스크            [DB 세션 없음] AgentService.stream_state("chat", durability="exit") → 큐에 ChatStreamEvent
@@ -572,7 +572,7 @@ POST …/messages {"message": "...", "model": "...", "user_id": "..."}
   `chat_turns.cancel_all()`.
 - 한 대화에 질문은 하나씩: 답을 만드는 중이면 409(`ChatThreadBusyError`), 답을 보낸 뒤 압축 중이면 최대 30초 기다렸다 이어간다.
   **워커 프로세스 안에서만 막는다** — 워커가 여럿이면 같은 대화의 동시 질문을 막지 못한다 (스티키 세션 또는 DB 잠금이 필요해지면 추가).
-- 소유자가 아니거나 없는 대화는 404 (존재 여부를 드러내지 않는다). 인증 전에는 body/query의 `user_id`(검증 안 됨)로 구분한다.
+- 소유자가 아니거나 없는 대화는 404 (존재 여부를 드러내지 않는다). 세션의 person_id와 chat_thread.owner_person_id로 확인한다. 소유자가 검증되지 않은 기존 대화는 404다.
 - 제목을 주지 않은 대화는 첫 질문 앞 50자가 제목이 된다. 질문마다 `updated_at` 갱신.
 - 이벤트: `status` · `delta` 0개 이상 → 마지막에 **`done`(ChatResult + run_id + thread_id) 또는 `error` 한 건**. `[DONE]` 없음.
   `done.session.summarized`는 이번 턴 **전까지** 요약이 있었는지다 (이번 턴의 압축은 done 뒤에 돈다).
@@ -604,10 +604,10 @@ POST …/messages {"message": "...", "model": "...", "user_id": "..."}
 수율 감지 모듈 ─ POST /api/v1/notifications/yield-events  (또는 NotificationService.notify_yield_event)
    {notification_type: 수율 일탈|수율 이상, order_id, step_no, yield_pct, yield_lower_limit?, detected_at?, recipient_ids}
    → [tx] mo_step·수신자 확인(없으면 422) → 수신자별 INSERT … ON CONFLICT DO NOTHING (notification_dedup_key) → 커밋
-GET  /notifications?recipient_id=          최신순 목록 + unread_count (종 배지)
-GET  /notifications/unread-count?recipient_id=
-POST /notifications/{id}/read?recipient_id=   read_at 최초 1번 (다른 수신자·없는 알림 404)
-GET  /notifications/events?recipient_id=      SSE (DB 폴링, Last-Event-ID → after_id → 연결 후 새 알림)
+GET  /notifications          최신순 목록 + unread_count (종 배지)
+GET  /notifications/unread-count
+POST /notifications/{id}/read   read_at 최초 1번 (다른 수신자·없는 알림 404)
+GET  /notifications/events      SSE (DB 폴링, Last-Event-ID → after_id → 연결 후 새 알림)
 ```
 | 규칙 | 내용 |
 |---|---|
@@ -617,7 +617,7 @@ GET  /notifications/events?recipient_id=      SSE (DB 폴링, Last-Event-ID → 
 | 부족분 | `yield_detail.shortfall` = 적용 하한 − 실제 수율 (Decimal, 단위 `%p`). 수율 일탈만, 이상 추세는 null |
 | 읽음 | 배지 = `read_at IS NULL` 건수. 지금 확인하기·수율 대시보드에서 보기 → `POST …/read`. 나중에 보기·X는 호출 없음. `dismissed_at`은 쓰지 않는다 |
 | 화면 이름 | 저장값 `수율 이상` → `type_label` `이상 추세` (`TYPE_LABELS`). 제목·요약은 생성 시 서버가 만든다 (`build_text`) |
-| 수신자 | 인증 전이라 query `recipient_id`(= people.person_id). JWT 도입 시 토큰 사용자로 바꾼다 |
+| 수신자 | 개인 알림은 로그인 세션의 people.person_id를 사용한다 |
 
 ### 실시간 (SSE)
 - RCA 진행 SSE와 같은 원칙: **DB에 커밋된 알림만** 보낸다. `NOTIFICATION_POLL_SECONDS`마다 짧은 트랜잭션으로
@@ -717,7 +717,7 @@ print("debug", payload)
 | metadata | `user_id`, `user_id_source`, `thread_id`, `request_id`, `agent_id`, `model` | `metadata_key = user_id` 필터 → 사용자별, Threads 뷰 → 대화별 |
 
 - 사용자 결정 우선순위 (`AgentService.resolve_end_user`):
-  1. `app/api/deps.py:get_authenticated_user_id()` — **지금은 항상 `None`. JWT 도입 시 이 함수만 토큰 `sub`를 반환하게 바꾼다** → `source="auth"`, body의 `user_id`는 무시
+  1. `app/api/deps.py:get_authenticated_user_id()` — 로그인 세션의 person_id를 문자열로 반환한다 → `source="auth"`, body의 `user_id`는 무시
   2. 요청 body `user_id` → `source="client"` (검증 안 된 값)
   3. 없음 → `user_id="anonymous"`. 장기 메모리 네임스페이스(`configurable.user_id`)는 실행마다 `anonymous:{uuid}`로 분리
 - `user_id`에는 **내부 식별자만**. 이메일·이름·전화번호 등 개인정보 금지.
@@ -907,6 +907,12 @@ async def valid_owned_post(
 - `async def` 의존성을 우선한다. sync 의존성은 threadpool에서 실행되어 오버헤드가 생긴다.
   (`get_settings`처럼 `lru_cache`로 감싼 가벼운 함수는 예외)
 - 같은 의존성을 공유하려면 경로 변수 이름을 통일한다 (`/profiles/{profile_id}`, `/creators/{profile_id}`).
+
+## Authentication — 세션 로그인
+
+`SessionMiddleware`의 서명 쿠키에는 person_id만 저장한다. 사용자 조회와 Argon2id 비밀번호 검증은
+AuthService를 거친다. 채팅·개인 알림·마이페이지는 인증 필수이며 일반 에이전트·RCA는 선택 인증이다.
+기존 데이터베이스의 계정 준비와 API 계약은 README의 사용자 인증과 마이페이지를 참고한다.
 
 ## Authentication — JWT (도입 예정)
 
