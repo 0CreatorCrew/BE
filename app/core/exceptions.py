@@ -45,6 +45,20 @@ class IncidentNotFoundError(NotFoundError):
         self.incident_id = incident_id
 
 
+class RcaNotFoundError(NotFoundError):
+    def __init__(self, incident_id: int, what: str = "RCA result") -> None:
+        super().__init__(f"{what} for incident {incident_id} not found")
+        self.incident_id = incident_id
+
+
+class RcaConflictError(AppError):
+    """지금 상태에서 RCA를 시작할 수 없음 (발생보고서 상태, 실행 중, CAPA로 잠김)."""
+
+
+class RcaInputError(AppError):
+    """RCA 시작 입력이 부족함 (조사자를 정할 수 없음 등)."""
+
+
 class DatabaseNotConfiguredError(AppError):
     def __init__(self) -> None:
         super().__init__("Database is not configured (POSTGRES_* settings are missing)")

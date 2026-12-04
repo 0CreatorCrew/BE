@@ -14,6 +14,8 @@ from app.core.exceptions import (
     DatabaseNotConfiguredError,
     ModelNotAvailableError,
     NotFoundError,
+    RcaConflictError,
+    RcaInputError,
     ReservedConfigKeyError,
     StatsInputError,
     VectorStoreNotConfiguredError,
@@ -32,6 +34,8 @@ _STATUS_BY_ERROR: dict[type[AppError], int] = {
     ReservedConfigKeyError: status.HTTP_422_UNPROCESSABLE_CONTENT,
     StatsInputError: status.HTTP_422_UNPROCESSABLE_CONTENT,
     ContextLookupError: status.HTTP_422_UNPROCESSABLE_CONTENT,
+    RcaConflictError: status.HTTP_409_CONFLICT,
+    RcaInputError: status.HTTP_422_UNPROCESSABLE_CONTENT,
     VectorStoreNotConfiguredError: status.HTTP_503_SERVICE_UNAVAILABLE,
     VectorStoreUnavailableError: status.HTTP_503_SERVICE_UNAVAILABLE,
 }

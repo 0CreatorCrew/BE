@@ -11,10 +11,12 @@ from app.db import Database, database
 from app.repositories.batch_analysis_repository import BatchAnalysisRepository
 from app.repositories.health_repository import HealthRepository
 from app.repositories.product_repository import ProductRepository
+from app.repositories.rca_repository import RcaRepository
 from app.services.agent_service import AgentService
 from app.services.health_service import HealthService
 from app.services.investigation_context_service import InvestigationContextService
 from app.services.product_service import ProductService
+from app.services.rca_service import RcaService
 
 SettingsDep = Annotated[Settings, Depends(get_settings)]
 
@@ -74,7 +76,7 @@ ProductServiceDep = Annotated[ProductService, Depends(get_product_service)]
 
 
 async def get_investigation_context_service(session: DbSessionDep) -> InvestigationContextService:
-    return InvestigationContextService(BatchAnalysisRepository(session))
+    return _investigation_context_service(session)
 
 
 InvestigationContextServiceDep = Annotated[
@@ -109,3 +111,26 @@ async def get_agent_service(registry: AgentRegistryDep, settings: SettingsDep) -
 
 
 AgentServiceDep = Annotated[AgentService, Depends(get_agent_service)]
+
+
+# --- RCA --------------------------------------------------------------------
+
+
+def _investigation_context_service(session: AsyncSession) -> InvestigationContextService:
+    return InvestigationContextService(BatchAnalysisRepository(session))
+
+
+async def get_rca_service(
+    db: DatabaseDep, agent_service: AgentServiceDep, settings: SettingsDep
+) -> RcaService:
+    """RCA는 요청 단위 세션 대신 단계마다 짧은 트랜잭션을 연다 (백그라운드 실행)."""
+    return RcaService(
+        db,
+        agent_service,
+        settings,
+        repository_factory=RcaRepository,
+        context_service_factory=_investigation_context_service,
+    )
+
+
+RcaServiceDep = Annotated[RcaService, Depends(get_rca_service)]

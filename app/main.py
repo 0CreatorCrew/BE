@@ -17,6 +17,7 @@ from app.core.embeddings import get_embedder
 from app.core.logging_config import configure_logging
 from app.core.tracing import tracing
 from app.db import database, vector_database
+from app.services.rca_service import rca_runs
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +54,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             agent_registry.attach_memory(checkpointer, store)
             yield
     finally:
+        # 남은 RCA 실행을 cancelled로 기록한 뒤 DB 연결을 닫는다.
+        await rca_runs.cancel_all()
         tracing.shutdown()
         await database.disconnect()
         await vector_database.disconnect()

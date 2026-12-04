@@ -239,6 +239,7 @@ def make_five_why(factory: ModelFactory, five_why_graph):
             event="done",
             n_whys=len(chain.whys),
             n_confirmed=chain.n_confirmed,
+            stop_reason=chain.stop_reason,
             **_cell(hypothesis, "5 Why 끝"),
         )
         return {"five_whys": [chain], "steps": [step]}

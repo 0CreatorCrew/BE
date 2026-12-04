@@ -1,4 +1,5 @@
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 from sqlalchemy import URL
 from sqlalchemy.ext.asyncio import (
@@ -42,6 +43,12 @@ class Database:
 
     async def session(self) -> AsyncIterator[AsyncSession]:
         """요청 단위 트랜잭션. 정상 종료 시 commit, 예외 시 rollback."""
+        async with self.transaction() as session:
+            yield session
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[AsyncSession]:
+        """짧은 트랜잭션 하나. 요청 밖(백그라운드 실행)에서 단계마다 커밋해야 할 때 쓴다."""
         if self._sessionmaker is None:
             raise DatabaseNotConfiguredError()
         async with self._sessionmaker.begin() as session:

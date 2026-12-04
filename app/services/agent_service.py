@@ -189,6 +189,7 @@ class AgentService:
         run_id: UUID | None = None,
         on_custom: Callable[[Any], Awaitable[None]] | None = None,
         max_concurrency: int | None = None,
+        agent_config: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """서비스가 만든 입력 state로 그래프를 끝까지 돌리고 마지막 state를 돌려준다.
 
@@ -205,7 +206,7 @@ class AgentService:
             thread_id=thread_id,
             run_id=run_id,
             end_user=end_user,
-            agent_config={},
+            agent_config=agent_config or {},
             run_input=input_state,
         )
         if max_concurrency is not None:

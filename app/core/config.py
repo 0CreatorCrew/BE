@@ -47,6 +47,12 @@ class Settings(BaseSettings):
     # 에이전트 대화 메모리(checkpointer/store) 저장소. postgres는 DB 연동 시 구현.
     AGENT_MEMORY_BACKEND: Literal["memory", "postgres"] = "memory"
 
+    # RCA Agent. 가설 하나의 5 Why에서 부를 수 있는 툴 호출 수, 동시에 도는 5 Why 수,
+    # running으로 남은 실행을 실패로 볼 시간(워커가 죽은 경우).
+    RCA_MAX_TOOL_CALLS_PER_HYPOTHESIS: int = Field(default=10, ge=1, le=30)
+    RCA_MAX_CONCURRENCY: int = Field(default=3, ge=1, le=8)
+    RCA_RUN_TIMEOUT_SECONDS: int = Field(default=900, ge=60)
+
     # Database (PostgreSQL). 로컬은 compose.yaml의 postgres:18, 배포는 RDS.
     # 값이 하나라도 비어 있으면 DB 없이 기동한다 (DB 의존 API는 503).
     POSTGRES_HOST: str | None = None
