@@ -1,0 +1,53 @@
+"""물어보기(Chat) 그래프.
+
+```
+START → understand → resolve ─┬→ answer_directly ──────────┐
+                              └→ agent ⇄ tools → respond ───┴→ finalize → END
+```
+- 입력: `chat_context`(서비스가 배치 번호로 만든 InvestigationContext),
+  `question`, `history`, `prior`.
+- 출력: `result`(ChatResult). 서비스가 SSE `done`으로 보낸다.
+- 진행: `emit_step`(→ SSE `status`), 답변: respond 노드 토큰과 `emit_answer`(→ SSE `delta`).
+- 대화 메모리(checkpointer)를 쓰지 않는다. 맥락은 요청의 `prior`로 받는다.
+"""
+
+from langgraph.graph import END, START, StateGraph
+from langgraph.prebuilt import ToolNode
+
+from app.agents.chat.nodes import ChatNodes, ModelFactory, tool_error_message
+from app.agents.chat.state import CONTEXT_KEY, ChatState
+from app.agents.tools import build_investigation_tools, search_regulation
+from app.core.llm import get_model
+
+
+def build_chat_tools():
+    """조회·계산 6 + 통계 6 + 규정 검색 1."""
+    return [*build_investigation_tools(CONTEXT_KEY), search_regulation]
+
+
+def build_chat_graph(model_factory: ModelFactory = get_model):
+    tools = build_chat_tools()
+    nodes = ChatNodes(model_factory, tools)
+
+    builder = StateGraph(ChatState)
+    builder.add_node("understand", nodes.understand)
+    builder.add_node("resolve", nodes.resolve)
+    builder.add_node("answer_directly", nodes.answer_directly)
+    builder.add_node("agent", nodes.agent)
+    # 예상 못한 툴 예외도 [tool_failed] 결과로 바꿔 루프를 이어간다 (도구 실패를 답에 알리기 위해)
+    builder.add_node("tools", ToolNode(tools, handle_tool_errors=tool_error_message))
+    builder.add_node("respond", nodes.respond)
+    builder.add_node("finalize", nodes.finalize)
+
+    builder.add_edge(START, "understand")
+    builder.add_edge("understand", "resolve")
+    builder.add_conditional_edges("resolve", nodes.route, ["answer_directly", "agent"])
+    builder.add_conditional_edges("agent", nodes.route_tools, ["tools", "respond"])
+    builder.add_edge("tools", "agent")
+    builder.add_edge("answer_directly", "finalize")
+    builder.add_edge("respond", "finalize")
+    builder.add_edge("finalize", END)
+    return builder.compile(name="chat")
+
+
+chat_graph = build_chat_graph()

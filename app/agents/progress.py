@@ -18,6 +18,7 @@ from langgraph.config import get_stream_writer
 from app.schemas.investigation import AgentStep
 
 CUSTOM_TYPE = "agent_step"
+ANSWER_DELTA_TYPE = "answer_delta"
 
 
 def emit_step(stage: int, text: str, **data: Any) -> AgentStep:
@@ -29,3 +30,12 @@ def emit_step(stage: int, text: str, **data: Any) -> AgentStep:
         ChatMessage(role="custom", content=[{"type": CUSTOM_TYPE, **step.model_dump(mode="json")}])
     )
     return step
+
+
+def emit_answer(text: str) -> None:
+    """LLM 토큰이 아닌 답(확인 질문, 결정적 안내 문장)을 답변 조각으로 내보낸다.
+
+    물어보기 서비스가 SSE `delta`로 전달한다. 그래프 노드 실행 중에만 호출한다.
+    """
+    writer = get_stream_writer()
+    writer(ChatMessage(role="custom", content=[{"type": ANSWER_DELTA_TYPE, "text": text}]))

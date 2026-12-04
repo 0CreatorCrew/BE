@@ -15,7 +15,12 @@ DB 조회는 서비스가 미리 해서 넘긴다.
 
 from langchain_core.tools import BaseTool
 
-from app.agents.tools._tooling import DEFAULT_CONTEXT_KEY, format_tool_error, parse_tool_error
+from app.agents.tools._tooling import (
+    DEFAULT_CONTEXT_KEY,
+    as_context,
+    format_tool_error,
+    parse_tool_error,
+)
 from app.agents.tools.context_tools import build_context_tools
 from app.agents.tools.document_tools import search_regulation
 from app.agents.tools.stats_tools import build_stats_tools
@@ -28,6 +33,7 @@ def build_investigation_tools(context_key: str = DEFAULT_CONTEXT_KEY) -> list[Ba
 
 __all__ = [
     "DEFAULT_CONTEXT_KEY",
+    "as_context",
     "build_context_tools",
     "build_investigation_tools",
     "build_stats_tools",

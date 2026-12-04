@@ -83,6 +83,7 @@ agent_registry = AgentRegistry()
 
 
 def _register_agents() -> None:
+    from app.agents.chat.graph import chat_graph  # noqa: PLC0415 — 순환 import 방지
     from app.agents.rca.graph import rca_graph  # noqa: PLC0415 — 순환 import 방지
 
     agent_registry.register(
@@ -90,6 +91,17 @@ def _register_agents() -> None:
         Agent(
             description="수율 일탈·이상 근본원인 분석 (6M 가설, 가설별 5 Why, 우선순위)",
             graph_like=rca_graph,
+            chat=False,
+        ),
+    )
+    # 이름과 달리 chat=False: 입력 state(배치 컨텍스트·대화 맥락)가 필요해 /agents/*로는 열지 않고
+    # 전용 엔드포인트(POST /chat/messages)로만 실행한다.
+    # 대화 기록은 저장하지 않는다(checkpointer 없음).
+    agent_registry.register(
+        "chat",
+        Agent(
+            description="물어보기: 운영 정보 조회·배치 비교·규정 검색 (SSE 답변)",
+            graph_like=chat_graph,
             chat=False,
         ),
     )

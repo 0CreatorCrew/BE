@@ -1,0 +1,159 @@
+"""resolve_targets — 질문 이해 + 이전 맥락 → 확정 대상·경로 (결정적)."""
+
+from app.agents.chat.targets import NEEDS_COMPARE_PROMPT, resolve_targets
+from app.schemas.chat import ChatContext
+from app.schemas.chat_agent import ChatPlan
+from tests.agents.chat.conftest import make_chat_context
+
+COMPARED = ChatContext(
+    batch_nos=["850", "851"],
+    base_batch_no="850",
+    process_name="타정",
+    metrics=["yield_pct"],
+    intent="compare",
+)
+
+
+def test_compare_question_sets_base_and_targets() -> None:
+    plan = ChatPlan(
+        intent="compare", batch_nos=["850", "Batch 851"], base_batch_no="850", metrics=["공정 수율"]
+    )
+
+    resolution = resolve_targets(plan, None, make_chat_context())
+
+    t = resolution.targets
+    assert (t.intent, t.batch_nos, t.base_batch_no) == ("compare", ["850", "851"], "850")
+    assert t.metrics == ["yield_pct"]  # 화면 이름도 변수 이름으로
+    assert t.process_name == "타정"
+    assert resolution.route == "agent" and resolution.issues == []
+
+
+def test_follow_up_keeps_batches_and_direction() -> None:
+    """'850번과 851번의 타정 수율 비교' → '그럼 평균 타정 압력은?'"""
+    plan = ChatPlan(intent="lookup", metrics=["main_comp_force_mean"])
+
+    resolution = resolve_targets(plan, COMPARED, make_chat_context())
+
+    t = resolution.targets
+    assert t.batch_nos == ["850", "851"]
+    assert t.base_batch_no == "850"  # 비교 방향 유지
+    assert t.intent == "compare"  # 대상 없이 지표만 바꾼 후속 질문은 비교를 이어간다
+    assert t.metrics == ["main_comp_force_mean"]
+    assert t.carried_over is True
+
+
+def test_follow_up_without_metric_keeps_previous_metric() -> None:
+    plan = ChatPlan(intent="compare", batch_nos=["849", "851"], base_batch_no="849")
+
+    t = resolve_targets(plan, COMPARED, make_chat_context(("849", "851"))).targets
+
+    assert t.metrics == ["yield_pct"]
+
+
+def test_explicit_target_wins_over_context() -> None:
+    plan = ChatPlan(intent="lookup", batch_nos=["849번"])
+
+    t = resolve_targets(plan, COMPARED, make_chat_context(("849",))).targets
+
+    assert t.batch_nos == ["849"]
+    assert t.base_batch_no is None  # 이전 기준(850)은 새 대상에 없다
+    assert t.intent == "lookup"
+    assert t.carried_over is False
+
+
+def test_explicit_base_order() -> None:
+    plan = ChatPlan(intent="compare", batch_nos=["851", "850"], base_batch_no="850")
+
+    t = resolve_targets(plan, None, make_chat_context()).targets
+
+    assert (t.batch_nos, t.base_batch_no) == (["851", "850"], "850")
+
+
+def test_missing_and_out_of_scope_batches_are_distinguished() -> None:
+    ctx = make_chat_context(("850",), missing=["999"], excluded={"X01": "다른 제품 (17 제품 17)"})
+    plan = ChatPlan(intent="lookup", batch_nos=["850", "999", "X01", "700"])
+
+    resolution = resolve_targets(plan, None, ctx)
+
+    assert resolution.targets.batch_nos == ["850"]
+    kinds = [(i.kind, i.batches) for i in resolution.issues]
+    assert kinds == [
+        ("batch_not_found", ["999"]),
+        ("batch_out_of_scope", ["X01"]),
+        ("batch_out_of_scope", ["700"]),
+    ]
+    assert "다른 제품" in resolution.issues[1].message
+    assert resolution.route == "agent"  # 남은 배치(850)로 답한다
+
+
+def test_only_missing_batches_answer_directly() -> None:
+    ctx = make_chat_context((), missing=["999"])
+
+    resolution = resolve_targets(ChatPlan(intent="lookup", batch_nos=["999"]), None, ctx)
+
+    assert resolution.route == "direct"
+    assert resolution.needs_clarification is False
+    assert resolution.direct_answer.startswith("999번 배치는 제조 기록에 없습니다.")
+
+
+def test_compare_needs_two_batches() -> None:
+    one = resolve_targets(ChatPlan(intent="compare", batch_nos=["851"]), None, make_chat_context())
+    none = resolve_targets(ChatPlan(intent="compare"), None, make_chat_context(()))
+
+    assert (one.route, one.needs_clarification) == ("direct", True)
+    assert one.direct_answer == "851번 배치를 어느 배치와 비교할까요?"
+    assert none.direct_answer == NEEDS_COMPARE_PROMPT
+
+
+def test_compare_with_a_missing_batch_says_why() -> None:
+    ctx = make_chat_context(("851",), missing=["999"])
+
+    resolution = resolve_targets(ChatPlan(intent="compare", batch_nos=["999", "851"]), None, ctx)
+
+    assert resolution.needs_clarification is False
+    assert "999번 배치는 제조 기록에 없습니다" in resolution.direct_answer
+
+
+def test_cause_with_unknown_factor_cannot_be_confirmed() -> None:
+    """'851번 수율이 습도 때문에 낮았어?' — 습도 기록이 분석 데이터에 없다."""
+    plan = ChatPlan(intent="cause", batch_nos=["851"], factors=["습도"])
+
+    resolution = resolve_targets(plan, None, make_chat_context(("851",)))
+
+    assert resolution.route == "direct"
+    assert "확정할 수 없습니다" in resolution.direct_answer
+    assert "습도" in resolution.direct_answer
+    [issue] = resolution.issues
+    assert (issue.kind, issue.variables, issue.batches) == (
+        "insufficient_evidence",
+        ["습도"],
+        ["851"],
+    )
+
+
+def test_cause_with_known_factor_goes_to_tools() -> None:
+    plan = ChatPlan(intent="cause", batch_nos=["851"], factors=["셋업 시간", "습도"])
+
+    resolution = resolve_targets(plan, None, make_chat_context(("851",)))
+
+    assert resolution.route == "agent"
+    assert resolution.targets.factors == ["setup_duration_min"]
+    assert resolution.targets.unknown_factors == ["습도"]
+
+
+def test_unknown_metric_is_reported() -> None:
+    plan = ChatPlan(intent="lookup", batch_nos=["851"], metrics=["온도"])
+
+    resolution = resolve_targets(plan, None, make_chat_context(("851",)))
+
+    assert [(i.kind, i.variables) for i in resolution.issues] == [("unknown_metric", ["온도"])]
+    assert resolution.targets.metrics == []
+
+
+def test_llm_clarification_is_returned() -> None:
+    plan = ChatPlan(intent="other", clarification="어느 공정을 말씀하시나요?")
+
+    resolution = resolve_targets(plan, None, make_chat_context(()))
+
+    assert (resolution.route, resolution.needs_clarification) == ("direct", True)
+    assert resolution.direct_answer == "어느 공정을 말씀하시나요?"

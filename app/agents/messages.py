@@ -1,8 +1,9 @@
-"""LangChain 메시지 ↔ API ChatMessage 변환."""
+"""LangChain 메시지 ↔ API ChatMessage 변환, 툴 호출 루프 메시지 도우미 (RCA·Chat 공용)."""
 
+from collections.abc import Sequence
 from typing import Any, cast
 
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, AnyMessage, BaseMessage, HumanMessage, ToolMessage
 from langchain_core.messages import ChatMessage as LangchainChatMessage
 
 from app.schemas.agent import ChatMessage, ToolCall
@@ -56,3 +57,33 @@ def langchain_to_chat_message(message: BaseMessage) -> ChatMessage:
             )
         case _:
             raise ValueError(f"Unsupported message type: {message.__class__.__name__}")
+
+
+def answered_messages(messages: Sequence[AnyMessage]) -> list[AnyMessage]:
+    """응답(ToolMessage)이 없는 tool_calls를 가진 AIMessage를 뺀다 (툴 호출 한도로 멈춘 경우)."""
+    answered = {m.tool_call_id for m in messages if isinstance(m, ToolMessage)}
+    result = []
+    for m in messages:
+        if isinstance(m, AIMessage) and m.tool_calls:
+            if any(c["id"] not in answered for c in m.tool_calls):
+                continue
+        result.append(m)
+    return result
+
+
+def tool_call_log(messages: Sequence[AnyMessage]) -> dict[str, dict[str, Any]]:
+    """tool_call_id → {id, name, args, error, content}. 응답이 있는 호출만, 호출 순서대로."""
+    calls: dict[str, dict[str, Any]] = {}
+    for m in messages:
+        if isinstance(m, AIMessage):
+            for c in m.tool_calls:
+                calls[c["id"]] = {"id": c["id"], "name": c["name"], "args": c["args"]}
+    log: dict[str, dict[str, Any]] = {}
+    for m in messages:
+        if isinstance(m, ToolMessage) and m.tool_call_id in calls:
+            log[m.tool_call_id] = {
+                **calls[m.tool_call_id],
+                "error": m.status == "error",
+                "content": m.content,
+            }
+    return log

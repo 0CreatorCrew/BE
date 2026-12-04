@@ -36,11 +36,12 @@ _STATS: dict[str, Callable[[list[float]], float]] = {
     "max": max,
 }
 _BATCH_PREFIX = re.compile(r"^\s*batch\s*", re.IGNORECASE)
+_BATCH_SUFFIX = re.compile(r"\s*(번|번째)?\s*(배치)?\s*$")
 
 
-def _normalize_batch(batch_no: str) -> str:
-    """'Batch 851', ' 851 ' → '851'."""
-    return _BATCH_PREFIX.sub("", batch_no).strip()
+def normalize_batch_no(batch_no: str) -> str:
+    """'Batch 851', ' 851 ', '851번', '851번 배치' → '851'."""
+    return _BATCH_SUFFIX.sub("", _BATCH_PREFIX.sub("", batch_no)).strip()
 
 
 def _resolve_batches(ctx: InvestigationContext, batch_nos: Sequence[str]) -> list[str]:
@@ -51,7 +52,7 @@ def _resolve_batches(ctx: InvestigationContext, batch_nos: Sequence[str]) -> lis
     """
     if not batch_nos:
         raise ContextLookupError("batch_nos가 비었습니다.")
-    resolved = list(dict.fromkeys(_normalize_batch(b) for b in batch_nos))
+    resolved = list(dict.fromkeys(normalize_batch_no(b) for b in batch_nos))
     if len(resolved) > MAX_BATCHES_PER_CALL:
         raise ContextLookupError(f"한 번에 {MAX_BATCHES_PER_CALL}개 배치까지 조회할 수 있습니다.")
     known = set(ctx.table.row_ids)
