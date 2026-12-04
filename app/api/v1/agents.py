@@ -1,19 +1,15 @@
 from collections.abc import AsyncIterator
 
-from fastapi import APIRouter, status
+from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
 
+from app.api import sse
 from app.api.deps import AgentServiceDep, AuthenticatedUserIdDep
 from app.schemas.agent import AgentsInfoResponse, ChatMessage, StreamEvent, StreamInput, UserInput
 
 router = APIRouter(prefix="/agents", tags=["agents"])
 
-_SSE_RESPONSE = {
-    status.HTTP_200_OK: {
-        "description": "SSE. 각 줄은 `data: <StreamEvent JSON>`, 마지막은 `data: [DONE]`",
-        "content": {"text/event-stream": {"schema": {"type": "string"}}},
-    }
-}
+_SSE_RESPONSE = sse.response_doc("SSE. 각 줄은 `data: <StreamEvent JSON>`, 마지막은 `data: [DONE]`")
 
 
 @router.get("", summary="사용 가능한 에이전트/모델 목록")
@@ -46,10 +42,10 @@ async def stream(
 ) -> StreamingResponse:
     end_user = service.resolve_end_user(authenticated_user_id, user_input)
     events = await service.stream(agent_id, user_input, end_user)
-    return StreamingResponse(_to_sse(events), media_type="text/event-stream")
+    return sse.sse_response(_to_sse(events))
 
 
 async def _to_sse(events: AsyncIterator[StreamEvent]) -> AsyncIterator[str]:
     async for event in events:
-        yield f"data: {event.model_dump_json()}\n\n"
-    yield "data: [DONE]\n\n"
+        yield sse.data(event)
+    yield sse.DONE

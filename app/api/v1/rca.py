@@ -4,6 +4,7 @@ from typing import Annotated
 from fastapi import APIRouter, Body, Query, status
 from fastapi.responses import StreamingResponse
 
+from app.api import sse
 from app.api.deps import AuthenticatedUserIdDep, RcaServiceDep
 from app.schemas.investigation import Category6M
 from app.schemas.rca import (
@@ -17,19 +18,12 @@ from app.schemas.rca import (
 
 router = APIRouter(prefix="/rca", tags=["rca"])
 
-SSE_RETRY_MS = 3000
-_SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
-_SSE_RESPONSE = {
-    status.HTTP_200_OK: {
-        "description": (
-            "SSE. 연결 직후 `data: <RcaProgressEvent JSON>`(전체 스냅샷) 1줄, 이후 진행이 바뀔 "
-            "때마다 전체 스냅샷. 실행이 끝나면 마지막 스냅샷 뒤에 `data: [DONE]`. "
-            "변화가 없으면 15초마다 `: ping`. 10분이 지나면 [DONE] 없이 닫히며 재연결하면 "
-            "스냅샷부터 다시 받는다."
-        ),
-        "content": {"text/event-stream": {"schema": {"type": "string"}}},
-    }
-}
+_SSE_RESPONSE = sse.response_doc(
+    "SSE. 연결 직후 `data: <RcaProgressEvent JSON>`(전체 스냅샷) 1줄, 이후 진행이 바뀔 "
+    "때마다 전체 스냅샷. 실행이 끝나면 마지막 스냅샷 뒤에 `data: [DONE]`. "
+    "변화가 없으면 15초마다 `: ping`. 10분이 지나면 [DONE] 없이 닫히며 재연결하면 "
+    "스냅샷부터 다시 받는다."
+)
 
 
 @router.post(
@@ -72,20 +66,18 @@ async def get_rca_progress(incident_id: int, service: RcaServiceDep) -> RcaProgr
 )
 async def stream_rca_progress(incident_id: int, service: RcaServiceDep) -> StreamingResponse:
     events = await service.watch_progress(incident_id)
-    return StreamingResponse(
-        _progress_sse(events), media_type="text/event-stream", headers=_SSE_HEADERS
-    )
+    return sse.sse_response(_progress_sse(events))
 
 
 async def _progress_sse(events: AsyncIterator[RcaProgressResponse | None]) -> AsyncIterator[str]:
-    yield f"retry: {SSE_RETRY_MS}\n\n"
+    yield sse.retry()
     async for progress in events:
         if progress is None:
-            yield ": ping\n\n"
+            yield sse.PING
             continue
-        yield f"data: {RcaProgressEvent(content=progress).model_dump_json()}\n\n"
+        yield sse.data(RcaProgressEvent(content=progress))
         if progress.run.status != "running":
-            yield "data: [DONE]\n\n"
+            yield sse.DONE
 
 
 @router.get("/{incident_id}", summary="RCA 결과 (원인 후보, 영향을 준 인자, 6M, 5 Why)")
