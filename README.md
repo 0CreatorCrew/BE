@@ -63,9 +63,27 @@ LANGSMITH_API_KEY=lsv2_...
 | 로컬 재생성 | `docker compose down -v && docker compose up -d` (**데이터 삭제**) |
 | RDS | `psql "host=<endpoint> dbname=<db> user=<user> sslmode=require" -v ON_ERROR_STOP=1 -f data/schema.sql` (빈 DB에 1회) |
 
+시연용 배치 데이터를 적재하려면 스키마를 적용한 빈 DB에 저장소 루트에서 `psql -X -h localhost -U p8_3 -d p8_3 -f data/dump.sql`을 한 번 실행합니다. 제품 17의 716·717·718번 배치와 제품 13의 850·851·852번 배치를 [data/csv](data/csv)에서 읽습니다.
+
 배포 환경 `.env`/환경변수: `POSTGRES_HOST`(RDS 엔드포인트), `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_SSLMODE=require`
 
 스키마 변경 절차: ERDCloud → `data/schema.sql` → `app/models/` → `uv run pytest tests/db` (SQL과 ORM 일치 검사). 데이터가 있는 RDS에는 별도 `ALTER` 스크립트로 반영합니다.
+
+### 타정 시나리오 실행
+
+시나리오 계정 인증을 위해 저장소 루트에서 `uv sync`를 실행합니다. Bash에서는 아래 함수를 사용하면 실행할 때마다 시나리오 계정 비밀번호를 숨겨 입력할 수 있습니다.
+
+```bash
+powder_psql() (
+    printf '계정 비밀번호: ' >&2
+    IFS= read -rs POWDER_TRACE_PASSWORD || return 1
+    printf '\n' >&2
+    export POWDER_TRACE_PASSWORD
+    psql -X -h localhost -U p8_3 -d p8_3 "$@"
+)
+```
+
+계정 등록과 조회 예시는 [선행 정상 배치](data/powder_trace/01_normal_716_850.sql)와 [후속 정상 배치](data/powder_trace/03_normal_718_852.sql) 파일 첫머리에 있습니다.
 
 ## Product API (샘플 도메인)
 

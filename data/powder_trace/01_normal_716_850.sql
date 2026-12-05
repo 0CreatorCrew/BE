@@ -1,16 +1,7 @@
 -- 선행 정상 배치 716·850의 타정 기록 4,586행과 발생보고서 0건을 확인한다.
 -- 원본 CSV에서 716은 기준 배치(baseline), 850은 경고 배치(warning)다. 두 배치는 일탈의 비교 대상으로 쓰인다.
 -- 새 DB에는 data/schema.sql, 기존 DB에는 data/alter/2026-12-04_user_session.sql을 먼저 적용한다.
--- 빈 시연 DB는 저장소 루트에서 uv sync 후 아래 명령으로 배치와 담당자를 1회 적재한다.
--- psql -X -h localhost -U p8_3 -d p8_3 -v action=import -f data/powder_trace/02_incident_717_851.sql
--- 같은 디렉터리에서 bash/zsh용 함수를 정의하면 비밀번호를 숨김 입력한다.
--- powder_psql() (
---     printf '계정 비밀번호: ' >&2
---     IFS= read -rs POWDER_TRACE_PASSWORD || return 1
---     printf '\n' >&2
---     export POWDER_TRACE_PASSWORD
---     psql -X -h localhost -U p8_3 -d p8_3 "$@"
--- )
+-- 초기 데이터 적재와 powder_psql 함수 설정은 README.md의 Database 절을 따른다.
 -- 시연 데이터의 확인자 계정을 등록한 뒤 같은 비밀번호로 로그인하거나 배치 업무를 실행한다.
 -- powder_psql -v action=setup -v person_id=-71602 -v login_id=reviewer -f data/powder_trace/01_normal_716_850.sql
 -- powder_psql -v action=login -v login_id=reviewer -f data/powder_trace/01_normal_716_850.sql
@@ -147,7 +138,7 @@ COMMIT;
 
 \if :account_check_baseline
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
--- 기준값은 tests/csv/{13,17}_powder_trace.csv의 tableting 행에서 계산했다.
+-- 기준값은 data/csv/{13,17}_powder_trace.csv의 tableting 행에서 계산했다.
 -- 각 배치의 관측 순번은 1부터 CSV 행 수까지 연속이다. 추가 행에는 중복 순번과 범위 밖 순번이 포함된다.
 DECLARE normal_checks SCROLL CURSOR FOR
 WITH expected (batch_no, product_code, campaign_no, csv_rows, csv_sha256) AS (
