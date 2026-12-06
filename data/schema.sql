@@ -7,6 +7,7 @@
 -- RDS : psql "host=... dbname=... user=... sslmode=require" -v ON_ERROR_STOP=1 -f data/schema.sql
 
 BEGIN;
+SET LOCAL search_path = public;
 
 -- 제품 정보
 CREATE TABLE product (
