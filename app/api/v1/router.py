@@ -1,6 +1,16 @@
 from fastapi import APIRouter
 
-from app.api.v1 import agents, auth, capa, chat, incidents, notifications, products, rca
+from app.api.v1 import (
+    agents,
+    auth,
+    capa,
+    chat,
+    completion,
+    incidents,
+    notifications,
+    products,
+    rca,
+)
 
 api_router = APIRouter()
 
@@ -9,6 +19,7 @@ api_router.include_router(auth.router)
 api_router.include_router(agents.router)
 api_router.include_router(capa.router)
 api_router.include_router(chat.router)
+api_router.include_router(completion.router)
 api_router.include_router(incidents.router)
 api_router.include_router(notifications.router)
 api_router.include_router(products.router)
