@@ -60,6 +60,8 @@ class Settings(BaseSettings):
     # 동시에 쓰는 조치 수.
     CAPA_MAX_TOOL_CALLS_PER_ACTION: int = Field(default=6, ge=1, le=20)
     CAPA_MAX_CONCURRENCY: int = Field(default=3, ge=1, le=8)
+    # running으로 남은 실행을 실패로 볼 시간(워커가 죽은 경우).
+    CAPA_RUN_TIMEOUT_SECONDS: int = Field(default=600, ge=60)
 
     # 물어보기(Chat). 질문 하나의 툴 호출 한도, 배치 비교 표에 넣을 같은 제품·공정 최근 배치 수.
     CHAT_MAX_TOOL_CALLS: int = Field(default=8, ge=1, le=20)
