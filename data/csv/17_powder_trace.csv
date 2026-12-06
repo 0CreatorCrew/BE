@@ -7432,8 +7432,8 @@
 NULL;144;716;17;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;synthetic;N/A;production;baseline;closed;22;45;25;3;3;3.1;N/A;N/A;N/A;NO_TRIAL;NULL;NULL;NULL;NULL;N/A;N/A;N/A;N/A;N/A;N/A
 26082020 11:14;144;717;17;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;synthetic;N/A;production;incident;open;22;58;25;25;3;3.6;N/A;N/A;N/A;NO_TRIAL;NULL;717-B;26082020 11:35;26082020 11:14;4;16;N/A;N/A;N/A;N/A
 NULL;144;718;17;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;synthetic;N/A;production;follow_up;closed;22;58;25;3;3;3.1;N/A;N/A;N/A;NO_TRIAL;NULL;NULL;NULL;NULL;N/A;N/A;N/A;N/A;N/A;N/A
-NULL;144;NULL;17;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;synthetic;N/A;trial;paired_trial;open;22;58;25;25;3;3.6;228.0;50.0;1000.0;P17-OPEN-CLOSED-01;NULL;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A
-NULL;144;NULL;17;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;synthetic;N/A;trial;paired_trial;closed;22;58;25;0;3;3.1;153.0;6.0;1000.0;P17-OPEN-CLOSED-01;NULL;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A
+NULL;144;719;17;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;synthetic;N/A;trial;paired_trial;open;22;58;25;25;3;3.6;228.0;50.0;1000.0;P17-OPEN-CLOSED-01;NULL;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A
+NULL;144;719;17;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;synthetic;N/A;trial;paired_trial;closed;22;58;25;0;3;3.1;153.0;6.0;1000.0;P17-OPEN-CLOSED-01;NULL;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A
 26082020 10:07;144;717;17;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;synthetic_container_sample;N/A;container_feed;incident;closed;22;58;24;2;3;3.10;N/A;N/A;N/A;NO_TRIAL;NULL;717-A;26082020 11:14;26082020 10:07;4;16;N/A;N/A;N/A;N/A
 26082020 11:14;144;717;17;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;synthetic_container_sample;N/A;container_feed;incident;open;22;58;25;25;3;3.60;N/A;N/A;N/A;NO_TRIAL;NULL;717-B;26082020 11:35;26082020 11:14;4;16;N/A;N/A;N/A;N/A
 26082020 11:35;144;717;17;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;N/A;synthetic_container_sample;N/A;container_feed;incident;open;22;58;68;64;3;4.06;N/A;N/A;N/A;NO_TRIAL;NULL;717-C;26082020 12:31;26082020 11:35;4;16;N/A;N/A;N/A;N/A
