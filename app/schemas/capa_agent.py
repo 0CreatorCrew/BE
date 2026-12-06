@@ -133,7 +133,17 @@ class CapaItemResult(BaseModel):
     plan: PlanContent | None = None
 
 
+class CapaFailure(BaseModel):
+    """끝내지 못한 안. 내용은 담지 않는다 (사유는 정해진 문구)."""
+
+    cause_no: int
+    action_type: ActionType
+    stage: Stage
+    reason: str
+
+
 class CapaResult(BaseModel):
-    """그래프의 최종 결과. 서비스가 이것만 보고 저장한다."""
+    """그래프의 최종 결과. 서비스가 이것만 보고 저장한다. 실패한 안이 있어도 나머지는 남는다."""
 
     items: list[CapaItemResult]
+    failures: list[CapaFailure] = Field(default_factory=list)

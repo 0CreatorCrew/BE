@@ -92,6 +92,7 @@ agent_registry = AgentRegistry()
 
 
 def _register_agents() -> None:
+    from app.agents.capa.graph import capa_graph  # noqa: PLC0415 — 순환 import 방지
     from app.agents.chat.graph import chat_graph  # noqa: PLC0415 — 순환 import 방지
     from app.agents.rca.graph import rca_graph  # noqa: PLC0415 — 순환 import 방지
 
@@ -101,6 +102,14 @@ def _register_agents() -> None:
             description="수율 일탈·이상 근본원인 분석 (6M 가설, 가설별 5 Why, 우선순위)",
             graph_like=rca_graph,
             chat=False,
+        ),
+    )
+    agent_registry.register(
+        "capa",
+        Agent(
+            description="CAPA 시정·예방조치 초안과 유효성 평가 계획 (문서 근거 검증, 수치 가드)",
+            graph_like=capa_graph,
+            chat=False,  # 입력 state(근본원인·배치 컨텍스트)를 서비스가 만든다
         ),
     )
     # 이름과 달리 chat=False: 입력 state(배치 컨텍스트)가 필요해 /agents/*로는 열지 않고
