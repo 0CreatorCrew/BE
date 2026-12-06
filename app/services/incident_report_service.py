@@ -34,7 +34,6 @@ from app.schemas.incident import (
     IncidentReportUpdate,
     IncidentYieldBasisSection,
     PersonRef,
-    ReportDocument,
     YieldJudgment,
 )
 from app.schemas.notification import TYPE_LABELS
@@ -250,22 +249,9 @@ async def _response(
         raise ReportNotFoundError(incident.incident_id, "Incident batch record")
     losses = await repo.list_losses(incident.incident_id)
     assignees = {"engineer_id": incident.engineer_id, "qa_id": incident.qa_id}
-    documents = [
-        ReportDocument(
-            kind=d.kind,
-            title=d.title,
-            document_no=d.document_no,
-            status_label=d.status_label,
-            available=d.available,
-        )
-        for d in wf.document_states(
-            incident.status,
-            incident_no=incident.incident_no,
-            rca_no=extras["rca_no"],
-            capa_no=extras["capa_no"],
-            completion_no=extras["completion_no"],
-        )
-    ]
+    row = await repo.get_row(incident.incident_id)
+    assert row is not None
+    documents = wf.report_documents(row)
     recorded = extras["recorded_yield_pct"]
     actual = actual_yield(incident, recorded)
     can_edit = wf.can_do(profile, _EDIT, incident.status, **assignees)

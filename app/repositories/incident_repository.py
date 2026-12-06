@@ -238,9 +238,6 @@ class IncidentRepository:
                 reporter.c.person_name.label("reporter_name"),
                 action_person.c.person_name.label("initial_action_person_name"),
                 approver.c.person_name.label("approver_name"),
-                rr.c.rca_no,
-                cp.c.capa_no,
-                cr.c.completion_no,
             )
             .select_from(ir)
             .join(mo, mo.c.order_id == ir.c.order_id)
@@ -253,9 +250,6 @@ class IncidentRepository:
             .outerjoin(reporter, reporter.c.person_id == ir.c.reporter_id)
             .outerjoin(action_person, action_person.c.person_id == ir.c.initial_action_person_id)
             .outerjoin(approver, approver.c.person_id == ir.c.approver_id)
-            .outerjoin(rr, rr.c.incident_id == ir.c.incident_id)
-            .outerjoin(cp, cp.c.rca_id == rr.c.rca_id)
-            .outerjoin(cr, cr.c.incident_id == ir.c.incident_id)
             .where(ir.c.incident_id == incident_id)
         )
         row = (await self._session.execute(stmt)).mappings().first()
@@ -301,6 +295,11 @@ class IncidentRepository:
             .execution_options(synchronize_session=False)
         )
         return (await self._session.execute(stmt)).scalar_one()
+
+    async def person_name(self, person_id: int) -> str | None:
+        return await self._session.scalar(
+            select(People.person_name).where(People.person_id == person_id)
+        )
 
     async def existing_people(self, person_ids: Sequence[int]) -> set[int]:
         if not person_ids:

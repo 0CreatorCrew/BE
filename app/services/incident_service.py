@@ -16,7 +16,6 @@ from app.schemas.incident import (
     IncidentSortKey,
     IncidentSummaryResponse,
     LifecycleStage,
-    ReportDocument,
     SummaryCard,
 )
 from app.schemas.notification import TYPE_LABELS
@@ -114,7 +113,7 @@ class IncidentService:
                 LifecycleStage(name=name, state=state)
                 for name, state in wf.lifecycle_stages(row["status"])
             ],
-            documents=_documents(row),
+            documents=wf.report_documents(row),
             capa_actions=[
                 CapaActionSummary(
                     action_id=wf.action_code(a["action_type"], a["cause_no"]),
@@ -135,30 +134,6 @@ def _check_values(name: str, values: Sequence[str], allowed: Sequence[str]) -> N
     unknown = [v for v in values if v not in allowed]
     if unknown:
         raise ReportInputError(f"Unknown {name}: {unknown} (allowed: {list(allowed)})")
-
-
-def _actions_done(row: dict[str, Any]) -> bool:
-    return row["n_actions"] > 0 and row["n_actions_done"] == row["n_actions"]
-
-
-def _documents(row: dict[str, Any]) -> list[ReportDocument]:
-    return [
-        ReportDocument(
-            kind=d.kind,
-            title=d.title,
-            document_no=d.document_no,
-            status_label=d.status_label,
-            available=d.available,
-        )
-        for d in wf.document_states(
-            row["status"],
-            incident_no=row["incident_no"],
-            rca_no=row["rca_no"],
-            capa_no=row["capa_no"],
-            completion_no=row["completion_no"],
-            actions_done=_actions_done(row),
-        )
-    ]
 
 
 def _list_item(row: dict[str, Any], profile: UserProfile) -> IncidentListItem:
@@ -187,5 +162,5 @@ def _list_item(row: dict[str, Any], profile: UserProfile) -> IncidentListItem:
         assignee=assignee,
         updated_at=row["updated_at"],
         pending=pending,
-        documents=_documents(row),
+        documents=wf.report_documents(row),
     )

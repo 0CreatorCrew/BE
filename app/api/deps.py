@@ -27,6 +27,7 @@ from app.services.incident_service import IncidentService
 from app.services.investigation_context_service import InvestigationContextService
 from app.services.notification_service import NotificationService
 from app.services.product_service import ProductService
+from app.services.rca_report_service import RcaReportService
 from app.services.rca_service import RcaService
 
 SettingsDep = Annotated[Settings, Depends(get_settings)]
@@ -234,3 +235,10 @@ async def get_incident_report_service(
 
 
 IncidentReportServiceDep = Annotated[IncidentReportService, Depends(get_incident_report_service)]
+
+
+async def get_rca_report_service(db: DatabaseDep) -> RcaReportService:
+    return RcaReportService(db)
+
+
+RcaReportServiceDep = Annotated[RcaReportService, Depends(get_rca_report_service)]

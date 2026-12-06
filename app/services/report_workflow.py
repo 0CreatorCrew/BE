@@ -14,13 +14,14 @@
       → [품질 담당자 작성 완료] 완료 (사건 종결)
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from app.core.exceptions import PermissionDeniedError, ReportConflictError
 from app.schemas.auth import UserProfile
-from app.schemas.incident import ReportKind, StageState
+from app.schemas.incident import ReportDocument, ReportKind, StageState
 
 ROLE_ENGINEER = "공정 엔지니어"
 ROLE_QA = "품질 담당자"
@@ -273,6 +274,27 @@ def document_states(
         DocumentState(
             "completion", "완료 보고서", completion_no, completion, completion_no is not None
         ),
+    ]
+
+
+def report_documents(row: Mapping[str, Any]) -> list[ReportDocument]:
+    """사건 목록 행(`IncidentRepository.get_row`)으로 보고서 5종의 상태 문구."""
+    return [
+        ReportDocument(
+            kind=d.kind,
+            title=d.title,
+            document_no=d.document_no,
+            status_label=d.status_label,
+            available=d.available,
+        )
+        for d in document_states(
+            row["status"],
+            incident_no=row["incident_no"],
+            rca_no=row["rca_no"],
+            capa_no=row["capa_no"],
+            completion_no=row["completion_no"],
+            actions_done=row["n_actions"] > 0 and row["n_actions_done"] == row["n_actions"],
+        )
     ]
 
 

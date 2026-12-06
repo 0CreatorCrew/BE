@@ -10,19 +10,27 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-type NotificationType = Literal["수율 일탈", "수율 이상"]
-"""저장값 (incident_report.incident_type과 같은 값)."""
+type YieldNotificationType = Literal["수율 일탈", "수율 이상"]
+"""수율 감지 알림 저장값 (incident_report.incident_type과 같은 값)."""
 
-TYPE_LABELS: dict[str, str] = {"수율 일탈": "수율 일탈", "수율 이상": "이상 추세"}
+type NotificationType = Literal["수율 일탈", "수율 이상", "RCA 보고서"]
+"""알림 저장값. 수율 감지 2종 + 보고서 발송(`RCA 보고서`: 공정 엔지니어 → 품질 담당자)."""
+
+TYPE_LABELS: dict[str, str] = {
+    "수율 일탈": "수율 일탈",
+    "수율 이상": "이상 추세",
+    "RCA 보고서": "RCA 보고서 검토 요청",
+}
 """화면 이름. 저장값 `수율 이상`은 화면에서 `이상 추세`로 보인다."""
 
 DEVIATION: NotificationType = "수율 일탈"
+RCA_REPORT: NotificationType = "RCA 보고서"
 
 
 class YieldEventRequest(BaseModel):
     """수율 감지 결과 한 건. 수신자마다 알림 1건을 만든다."""
 
-    notification_type: NotificationType = Field(description="수율 일탈 | 수율 이상(이상 추세)")
+    notification_type: YieldNotificationType = Field(description="수율 일탈 | 수율 이상(이상 추세)")
     order_id: int = Field(description="제조 ID (배치)")
     step_no: int = Field(description="감지된 공정 순서 (mo_step)")
     yield_pct: Decimal = Field(ge=0, le=999, decimal_places=3, description="감지 당시 실제 수율(%)")
@@ -71,7 +79,7 @@ class NotificationItem(BaseModel):
     notification_id: int
     recipient_id: int
     notification_type: NotificationType
-    type_label: str = Field(description="화면 이름 (수율 일탈 | 이상 추세)")
+    type_label: str = Field(description="화면 이름 (수율 일탈 | 이상 추세 | RCA 보고서 검토 요청)")
     title: str
     summary: str = Field(description="한 줄 요약")
     created_at: datetime = Field(description="발생 시각")

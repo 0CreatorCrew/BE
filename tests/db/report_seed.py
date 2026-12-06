@@ -8,7 +8,15 @@ from datetime import date, datetime
 from sqlalchemy import insert, update
 
 from app.db import Database
-from app.models import CapaAction, CapaPlan, IncidentReport, RcaReport, RcaRootCause
+from app.models import (
+    CapaAction,
+    CapaPlan,
+    IncidentReport,
+    RcaFiveWhy,
+    RcaHypothesis,
+    RcaReport,
+    RcaRootCause,
+)
 from app.services.report_workflow import INCIDENT_REVIEW, ROLE_ENGINEER, ROLE_QA
 from tests.db.accounts import add_accounts
 from tests.db.test_investigation_context import N_BATCHES, TABLETING, _seed
@@ -85,7 +93,8 @@ async def add_incident(
 async def add_rca(
     db: Database, *, incident_id: int = INCIDENT, rca_id: int = RCA, rca_no: str = RCA_NO
 ) -> None:
-    """RCA 보고서 + 근본원인 R1 (설비)."""
+    """RCA 보고서 + 가설 2개(H1 설비 채택, H2 환경 미확인) + H1의 5 Why 1행 + 근본원인 R1."""
+    h1, h2 = rca_id * 10 + 1, rca_id * 10 + 2
     async with db.transaction() as session:
         session.add(
             RcaReport(
@@ -94,17 +103,55 @@ async def add_rca(
                 started_at=datetime(2021, 1, 23, 9),
                 incident_id=incident_id,
                 investigator_id=ENGINEER,
+                five_why="R1 셋업 장기화",
             )
         )
         await session.flush()
-        session.add(
-            RcaRootCause(
-                cause_no=1,
-                rca_id=rca_id,
-                category_6m="설비",
-                cause_desc="타정기 셋업이 길어져 시동 폐기가 늘었다",
-                adoption_evidence="셋업 212분 (평소 48분)",
-            )
+        session.add_all(
+            [
+                RcaHypothesis(
+                    hypothesis_id=h1,
+                    rca_id=rca_id,
+                    hypothesis_code="H1",
+                    hypothesis_text="셋업이 길어져 시동 폐기가 늘었다",
+                    review_status="채택",
+                    category_6m="설비",
+                    title="셋업 장기화",
+                    priority=1,
+                ),
+                RcaHypothesis(
+                    hypothesis_id=h2,
+                    rca_id=rca_id,
+                    hypothesis_code="H2",
+                    hypothesis_text="온습도 기록 없음",
+                    review_status="미확인",
+                    category_6m="환경",
+                    title="작업실 온습도",
+                    priority=2,
+                ),
+            ]
+        )
+        await session.flush()
+        session.add_all(
+            [
+                RcaFiveWhy(
+                    hypothesis_id=h1,
+                    rca_id=rca_id,
+                    why_seq=1,
+                    question="왜 수율이 낮았나",
+                    answer="시동 폐기가 평소의 4배였다",
+                    confirmation="확인",
+                    evidence=[{"kind": "stat", "summary": "z=4.1"}],
+                ),
+                RcaRootCause(
+                    cause_no=1,
+                    rca_id=rca_id,
+                    category_6m="설비",
+                    cause_desc="타정기 셋업이 길어져 시동 폐기가 늘었다",
+                    adoption_evidence="셋업 212분 (평소 48분)",
+                    hypothesis_id=h1,
+                ),
+            ]
         )
 
 
