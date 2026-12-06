@@ -56,6 +56,9 @@ FIVE_WHY_CONFIRMATIONS = ("확인", "추정")
 RCA_AGENT_RUN_STATUSES = ("running", "done", "failed", "cancelled")
 """rca_agent_run.status 값."""
 
+CAPA_ACTION_DONE = "완료"
+"""capa_action.status 완료 값 (미착수 / 진행 중 / 완료 / 보류). 조치 수행 결과는 DB에 기록된다."""
+
 OVERALL_JUDGMENTS = ("효과적", "미흡", "추가 관찰")
 """capa_effectiveness_review.overall_judgment 값 (유효성 평가 종합 판정)."""
 

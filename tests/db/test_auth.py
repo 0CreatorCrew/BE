@@ -91,6 +91,9 @@ async def test_protected_routes_require_login(client: AsyncClient) -> None:
         ("GET", "/api/v1/notifications/events", None),
         ("GET", "/api/v1/notifications/unread-count", None),
         ("POST", "/api/v1/notifications/1/read", None),
+        ("GET", "/api/v1/incidents", None),
+        ("GET", "/api/v1/incidents/summary", None),
+        ("GET", "/api/v1/incidents/1/lifecycle", None),
     ]:
         response = await client.request(method, path, json=body)
         assert response.status_code == 401

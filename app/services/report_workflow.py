@@ -20,6 +20,7 @@ from typing import Literal
 
 from app.core.exceptions import PermissionDeniedError, ReportConflictError
 from app.schemas.auth import UserProfile
+from app.schemas.incident import ReportKind, StageState
 
 ROLE_ENGINEER = "공정 엔지니어"
 ROLE_QA = "품질 담당자"
@@ -47,8 +48,6 @@ LIFECYCLE = (
     CLOSED,
 )
 """진행 순서. 화면의 단계 표시·보고서별 상태 문구는 이 순서로 판단한다."""
-
-type ReportKind = Literal["incident", "rca", "capa", "effectiveness", "completion"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,6 +125,14 @@ def stage_of(status: str) -> int:
 def stage_owner_role(status: str) -> Role:
     """지금 단계를 맡은 역할 (목록의 담당자 칸). RCA 보고서 작성까지는 공정 엔지니어."""
     return ROLE_ENGINEER if stage_of(status) <= stage_of(RCA_WRITING) else ROLE_QA
+
+
+_ACTION_PREFIX = {"시정조치": "CA", "예방조치": "PA"}
+
+
+def action_code(action_type: str, cause_no: int) -> str:
+    """조치 ID (CA-R1-01). 원인 1개당 유형별 조치는 1건이다."""
+    return f"{_ACTION_PREFIX.get(action_type, 'XA')}-R{cause_no}-01"
 
 
 # ── 권한·상태·버전 검사 ──────────────────────────────────────────────────────
@@ -267,9 +274,6 @@ def document_states(
             "completion", "완료 보고서", completion_no, completion, completion_no is not None
         ),
     ]
-
-
-type StageState = Literal["done", "current", "waiting"]
 
 
 def lifecycle_stages(status: str) -> list[tuple[str, StageState]]:

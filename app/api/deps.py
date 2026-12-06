@@ -12,6 +12,7 @@ from app.db import Database, database
 from app.repositories.batch_analysis_repository import BatchAnalysisRepository
 from app.repositories.chat_thread_repository import ChatThreadRepository
 from app.repositories.health_repository import HealthRepository
+from app.repositories.incident_repository import IncidentRepository
 from app.repositories.notification_repository import NotificationRepository
 from app.repositories.people_repository import PeopleRepository
 from app.repositories.product_repository import ProductRepository
@@ -21,6 +22,7 @@ from app.services.agent_service import AgentService
 from app.services.auth_service import AuthService
 from app.services.chat_service import ChatService
 from app.services.health_service import HealthService
+from app.services.incident_service import IncidentService
 from app.services.investigation_context_service import InvestigationContextService
 from app.services.notification_service import NotificationService
 from app.services.product_service import ProductService
@@ -211,3 +213,13 @@ async def get_notification_service(db: DatabaseDep, settings: SettingsDep) -> No
 
 
 NotificationServiceDep = Annotated[NotificationService, Depends(get_notification_service)]
+
+
+# --- Reports (보고서 관리) ------------------------------------------------------
+
+
+async def get_incident_service(session: DbSessionDep) -> IncidentService:
+    return IncidentService(IncidentRepository(session))
+
+
+IncidentServiceDep = Annotated[IncidentService, Depends(get_incident_service)]
