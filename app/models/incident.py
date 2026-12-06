@@ -56,6 +56,9 @@ FIVE_WHY_CONFIRMATIONS = ("확인", "추정")
 RCA_AGENT_RUN_STATUSES = ("running", "done", "failed", "cancelled")
 """rca_agent_run.status 값."""
 
+OVERALL_JUDGMENTS = ("효과적", "미흡", "추가 관찰")
+"""capa_effectiveness_review.overall_judgment 값 (유효성 평가 종합 판정)."""
+
 
 def _in(column: str, values: tuple[str, ...]) -> str:
     return f"{column} IN (" + ", ".join(f"'{v}'" for v in values) + ")"
@@ -86,6 +89,10 @@ class IncidentReport(Base):
         ForeignKeyConstraint(
             ["approver_id"], ["people.person_id"], name="incident_report_approver_id_fkey"
         ),
+        ForeignKeyConstraint(
+            ["engineer_id"], ["people.person_id"], name="incident_report_engineer_id_fkey"
+        ),
+        ForeignKeyConstraint(["qa_id"], ["people.person_id"], name="incident_report_qa_id_fkey"),
         UniqueConstraint("incident_no", name="incident_report_incident_no_key"),
         CheckConstraint(
             _in("incident_type", INCIDENT_TYPES),
@@ -174,6 +181,10 @@ class IncidentReport(Base):
         comment="최근 갱신 일시",
     )
     approver_id: Mapped[int | None] = mapped_column(Integer, nullable=True, comment="승인자 ID")
+    engineer_id: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, comment="담당 공정 엔지니어 ID"
+    )
+    qa_id: Mapped[int | None] = mapped_column(Integer, nullable=True, comment="담당 품질 담당자 ID")
 
 
 class IncidentLoss(Base):
@@ -558,3 +569,43 @@ class CapaEvalBatch(Base):
     rca_id: Mapped[int] = mapped_column(Integer, comment="RCA ID")
     step_no: Mapped[int] = mapped_column(Integer, comment="공정 순서")
     order_id: Mapped[int] = mapped_column(Integer, comment="제조 ID")
+
+
+class CapaEffectivenessReview(Base):
+    """CAPA 유효성 평가 (CAPA 1건당 1건, 보고서 단위 종합 평가)"""
+
+    __tablename__ = "capa_effectiveness_review"
+    __table_args__ = (
+        PrimaryKeyConstraint("capa_id", name="capa_effectiveness_review_pkey"),
+        ForeignKeyConstraint(
+            ["capa_id"], ["capa_plan.capa_id"], name="capa_effectiveness_review_capa_id_fkey"
+        ),
+        ForeignKeyConstraint(
+            ["reviewer_id"],
+            ["people.person_id"],
+            name="capa_effectiveness_review_reviewer_id_fkey",
+        ),
+        CheckConstraint(
+            _in("overall_judgment", OVERALL_JUDGMENTS),
+            name="overall_judgment",  # 규칙 적용 후 …_overall_judgment_check
+        ),
+    )
+
+    capa_id: Mapped[int] = mapped_column(Integer, comment="CAPA ID")
+    evidence_summary: Mapped[str | None] = mapped_column(
+        Text, nullable=True, comment="평가 근거 요약"
+    )
+    review_opinion: Mapped[str | None] = mapped_column(Text, nullable=True, comment="평가 의견")
+    overall_judgment: Mapped[str | None] = mapped_column(
+        String(10), nullable=True, comment="종합 판정"
+    )
+    reviewer_id: Mapped[int | None] = mapped_column(Integer, nullable=True, comment="평가자 ID")
+    approved_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True, comment="유효성 평가 완료 일시"
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        server_default=text("CURRENT_TIMESTAMP"),
+        onupdate=func.now(),
+        comment="최근 갱신 일시",
+    )
