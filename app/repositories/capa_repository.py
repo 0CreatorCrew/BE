@@ -58,6 +58,42 @@ class CapaRepository:
         )
         return await self._session.scalar(stmt)
 
+    async def list_running_runs(self, rca_id: int) -> list[CapaAgentRun]:
+        stmt = (
+            select(CapaAgentRun)
+            .where(CapaAgentRun.rca_id == rca_id, CapaAgentRun.status == "running")
+            .order_by(CapaAgentRun.run_no)
+        )
+        return list(await self._session.scalars(stmt))
+
+    async def progress_marker(self, rca_id: int) -> dict[str, Any] | None:
+        """모든 실행의 가벼운 표식 (진행 SSE가 바뀌었는지 볼 때). 시간은 DB 시계 기준 초.
+
+        statuses = 실행 순서대로의 상태 목록, n_steps = 모든 실행의 진행 기록 수의 합.
+        """
+        result = await self._session.execute(
+            text(
+                "SELECT count(*)::int AS n_runs, "
+                "string_agg(status, ',' ORDER BY run_no) AS statuses, "
+                "coalesce(sum(jsonb_array_length(steps)), 0)::int AS n_steps, "
+                "coalesce(max(EXTRACT(EPOCH FROM LOCALTIMESTAMP - started_at)) "
+                "FILTER (WHERE status = 'running'), 0) AS running_sec, "
+                "(SELECT EXTRACT(EPOCH FROM coalesce(finished_at, LOCALTIMESTAMP) - started_at) "
+                " FROM capa_agent_run WHERE rca_id = :rca_id "
+                " ORDER BY run_no DESC LIMIT 1) AS latest_elapsed_sec "
+                "FROM capa_agent_run WHERE rca_id = :rca_id"
+            ),
+            {"rca_id": rca_id},
+        )
+        row = result.mappings().one()
+        if row["n_runs"] == 0:
+            return None
+        return {
+            **row,
+            "running_sec": max(0.0, float(row["running_sec"])),
+            "latest_elapsed_sec": max(0.0, float(row["latest_elapsed_sec"])),
+        }
+
     async def get_latest_run(self, rca_id: int) -> CapaAgentRun | None:
         stmt = (
             select(CapaAgentRun)

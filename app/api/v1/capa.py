@@ -1,12 +1,17 @@
+from collections.abc import AsyncIterator
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Body, Depends, Path, status
+from fastapi.responses import StreamingResponse
 
+from app.api import sse
 from app.api.deps import CapaServiceDep, PersonIdDep, get_person_id
 from app.schemas.capa import (
     ActionReview,
     ApproveRequest,
     CapaPlanResponse,
+    CapaProgressEvent,
+    CapaProgressResponse,
     CapaReviewResponse,
     CapaRunAccepted,
     CapaStartRequest,
@@ -56,6 +61,46 @@ async def start_capa(
     request: Annotated[CapaStartRequest | None, Body()] = None,
 ) -> CapaRunAccepted:
     return await service.start(incident_id, request or CapaStartRequest(), person_id)
+
+
+_SSE_RESPONSE = sse.response_doc(
+    "SSE. 연결 직후 `data: <CapaProgressEvent JSON>`(전체 스냅샷) 1줄, 이후 작성 진행이 바뀔 "
+    "때마다 전체 스냅샷. 실행 중인 작성이 없어지면 마지막 스냅샷 뒤에 `data: [DONE]`. "
+    "변화가 없으면 15초마다 `: ping`. 10분이 지나면 [DONE] 없이 닫히며 재연결하면 "
+    "스냅샷부터 다시 받는다."
+)
+
+
+@router.get("/{incident_id}/progress", summary="CAPA 작성 진행 (안별 작성 중·완료·실패)")
+async def get_capa_progress(incident_id: int, service: CapaServiceDep) -> CapaProgressResponse:
+    return await service.get_progress(incident_id)
+
+
+@router.get(
+    "/{incident_id}/events",
+    summary="CAPA 작성 진행 구독 (SSE)",
+    description=(
+        "DB에 저장된 진행 기록만 보낸다. 연결이 끊겨도 작성은 계속되고, 다시 연결하면 그 시점의 "
+        "스냅샷부터 받는다. 승인·반려 뒤 이어 쓰는 실행도 같은 구독에서 보인다. "
+        "작성 기록이 없으면 404. 작성이 끝나면 `GET /capa/{incident_id}`로 검토 현황을 다시 읽는다."
+    ),
+    response_class=StreamingResponse,
+    responses=_SSE_RESPONSE,
+)
+async def stream_capa_progress(incident_id: int, service: CapaServiceDep) -> StreamingResponse:
+    events = await service.watch_progress(incident_id)
+    return sse.sse_response(_progress_sse(events))
+
+
+async def _progress_sse(events: AsyncIterator[CapaProgressResponse | None]) -> AsyncIterator[str]:
+    yield sse.retry()
+    async for progress in events:
+        if progress is None:
+            yield sse.PING
+            continue
+        yield sse.data(CapaProgressEvent(content=progress))
+        if not progress.writing:
+            yield sse.DONE
 
 
 @router.get(

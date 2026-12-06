@@ -21,7 +21,7 @@ POST finalize → 모든 원인의 CA·PA가 두 단계 모두 승인된 뒤, �
 
 import asyncio
 import logging
-from collections.abc import Callable, Coroutine, Iterable, Sequence
+from collections.abc import AsyncIterator, Callable, Coroutine, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date
 from typing import Any
@@ -51,10 +51,12 @@ from app.schemas.capa import (
     ActionReview,
     ApproveRequest,
     CapaPlanResponse,
+    CapaProgressResponse,
     CapaReviewResponse,
     CapaRun,
     CapaRunAccepted,
     CapaStartRequest,
+    CapaTaskProgress,
     FinalizeRequest,
     RejectRequest,
     RevisionEvent,
@@ -101,9 +103,16 @@ CONTENT_FIELDS = (
 APPROVED_ACTION_FIELDS = ("risk_desc", "action_desc", "scope")
 """평가 계획을 쓸 때 LLM에 넘기는 승인된 조치 내용."""
 
+HEARTBEAT_SECONDS = 15.0
+"""진행 SSE에서 변화가 없을 때 연결 유지 신호를 보내는 간격."""
+MAX_STREAM_SECONDS = 600.0
+"""진행 SSE 한 연결의 최대 길이. 지나면 닫고 EventSource 재연결 → 스냅샷부터 다시."""
+
 type RepositoryFactory = Callable[[AsyncSession], CapaRepository]
 type RcaRepositoryFactory = Callable[[AsyncSession], RcaRepository]
 type ContextServiceFactory = Callable[[AsyncSession], InvestigationContextService]
+type ProgressKey = tuple[str, int]
+"""(실행 상태 목록, 진행 기록 수의 합). 진행 스냅샷이 바뀌었는지 판단한다."""
 type StageKey = tuple[int, str, str]
 """(원인 번호, 조치 유형, 단계)"""
 
@@ -644,6 +653,85 @@ class CapaService:
         )
         return response
 
+    # ── 진행 ─────────────────────────────────────────────────────────────────
+
+    async def get_progress(self, incident_id: int) -> CapaProgressResponse:
+        _, _, progress = await self._read_progress(incident_id)
+        return progress
+
+    async def watch_progress(self, incident_id: int) -> AsyncIterator[CapaProgressResponse | None]:
+        """진행 구독. 첫 스냅샷을 먼저 읽어 404를 스트림 시작 전에 낸다.
+
+        DB에 저장된 진행 기록(`capa_agent_run`)만 본다. 첫 스냅샷, 이후 기록이 바뀔 때마다 전체
+        스냅샷을 내고, 실행 중인 작성이 없어지면 마지막 스냅샷 뒤에 끝난다. `None`은 연결 유지 신호.
+        구독이 끊겨도 작성(`capa_runs`)에는 영향이 없다.
+        """
+        rca_id, key, first = await self._read_progress(incident_id)
+        return self._watch(rca_id, key, first)
+
+    async def _read_progress(
+        self, incident_id: int
+    ) -> tuple[int, ProgressKey, CapaProgressResponse]:
+        async with self._database.transaction() as session:
+            _, report, _ = await self._load(session, incident_id, lock=False)
+            repo = self._repository(session)
+            await repo.expire_stale_runs(report.rca_id, self._settings.CAPA_RUN_TIMEOUT_SECONDS)
+            return await self._snapshot(repo, incident_id, report.rca_id)
+
+    async def _snapshot(
+        self, repo: CapaRepository, incident_id: int, rca_id: int
+    ) -> tuple[int, ProgressKey, CapaProgressResponse]:
+        marker = await repo.progress_marker(rca_id)
+        if marker is None:
+            raise CapaNotFoundError(incident_id, "CAPA run")
+        latest = await repo.get_latest_run(rca_id)
+        running = await repo.list_running_runs(rca_id)
+        key = (marker["statuses"], marker["n_steps"])
+        progress = fold_progress(
+            incident_id, rca_id, latest, running, latest_elapsed_sec=marker["latest_elapsed_sec"]
+        )
+        return rca_id, key, progress
+
+    async def _watch(
+        self, rca_id: int, key: ProgressKey, first: CapaProgressResponse
+    ) -> AsyncIterator[CapaProgressResponse | None]:
+        yield first
+        if not first.writing:
+            return
+        loop = asyncio.get_running_loop()
+        opened = last_sent = loop.time()
+        while loop.time() - opened < MAX_STREAM_SECONDS:
+            await asyncio.sleep(self._settings.CAPA_PROGRESS_POLL_SECONDS)
+            changed = await self._poll_progress(first.incident_id, rca_id, key)
+            if changed is None:
+                if loop.time() - last_sent >= HEARTBEAT_SECONDS:
+                    last_sent = loop.time()
+                    yield None
+                continue
+            key, progress = changed
+            last_sent = loop.time()
+            yield progress
+            if not progress.writing:
+                return
+
+    async def _poll_progress(
+        self, incident_id: int, rca_id: int, key: ProgressKey
+    ) -> tuple[ProgressKey, CapaProgressResponse] | None:
+        """표식이 바뀌었을 때만 실행을 읽어 접는다. 오래 걸린 실행은 먼저 failed로 정리한다."""
+        async with self._database.transaction() as session:
+            repo = self._repository(session)
+            marker = await repo.progress_marker(rca_id)
+            if marker is None:
+                return None
+            timeout = self._settings.CAPA_RUN_TIMEOUT_SECONDS
+            if marker["running_sec"] > timeout:
+                await repo.expire_stale_runs(rca_id, timeout)
+                marker = await repo.progress_marker(rca_id)
+            if (marker["statuses"], marker["n_steps"]) == key:
+                return None
+            _, new_key, progress = await self._snapshot(repo, incident_id, rca_id)
+            return new_key, progress
+
     # ── 조회 ─────────────────────────────────────────────────────────────────
 
     async def get_review(self, incident_id: int) -> CapaReviewResponse:
@@ -761,6 +849,58 @@ def _run(run: CapaAgentRun, elapsed_sec: float | None = None) -> CapaRun:
         finished_at=run.finished_at,
         duration_sec=duration,
         elapsed_sec=elapsed_sec,
+    )
+
+
+def fold_progress(
+    incident_id: int,
+    rca_id: int,
+    latest: CapaAgentRun | None,
+    running: Sequence[CapaAgentRun],
+    *,
+    latest_elapsed_sec: float,
+) -> CapaProgressResponse:
+    """실행 기록의 진행 단계(steps)를 안별 상태로 접는다. 결정적이고 DB·LLM을 모른다.
+
+    대상은 실행 중인 실행들과 가장 최근 실행이다. 같은 안은 실행 순서대로 나중 기록이 이긴다.
+    """
+    if latest is None:
+        raise CapaNotFoundError(incident_id, "CAPA run")
+    runs = {r.run_id: r for r in (*running, latest)}
+    states: dict[StageKey, str] = {}
+    for run in sorted(runs.values(), key=lambda r: r.run_no):
+        for step in run.steps or []:
+            data = step.get("data") or {}
+            event, cause_no = data.get("event"), data.get("cause_no")
+            if cause_no is None or event not in ("start", "done", "failed"):
+                continue
+            key = (cause_no, data["action_type"], data["task_stage"])
+            if event == "start":
+                states[key] = "writing"
+            elif event == "failed" or data.get("ok") is False:
+                states[key] = "failed"
+            else:
+                states[key] = "done"
+    tasks = [
+        CapaTaskProgress(
+            cause_no=cause_no,
+            cause_label=f"R{cause_no}",
+            action_type=action_type,
+            code=ACTION_CODES[action_type],
+            stage=stage,
+            state=state,
+        )
+        for (cause_no, action_type, stage), state in sorted(
+            states.items(), key=lambda kv: (kv[0][0], ACTION_TYPES.index(kv[0][1]), kv[0][2])
+        )
+    ]
+    return CapaProgressResponse(
+        incident_id=incident_id,
+        rca_id=rca_id,
+        writing=bool(running),
+        running_runs=len(running),
+        run=_run(latest, latest_elapsed_sec),
+        tasks=tasks,
     )
 
 

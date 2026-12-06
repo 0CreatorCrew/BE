@@ -42,6 +42,40 @@ class CapaRunAccepted(BaseModel):
     run: CapaRun
 
 
+type TaskState = Literal["writing", "done", "failed"]
+
+
+class CapaTaskProgress(BaseModel):
+    """안(원인 × 조치 유형 × 단계) 하나를 쓰는 일의 진행."""
+
+    cause_no: int
+    cause_label: str = Field(description="R1·R2 …")
+    action_type: ActionType
+    code: Literal["CA", "PA"]
+    stage: Stage
+    state: TaskState = Field(description="writing 작성 중 · done 검토 대기로 저장 · failed 실패")
+
+
+class CapaProgressResponse(BaseModel):
+    """초안·평가 계획 작성 진행. 승인·반려 뒤 이어 쓰는 실행이 겹칠 수 있어 실행 묶음으로 본다."""
+
+    incident_id: int
+    rca_id: int
+    writing: bool = Field(description="실행 중인 작성이 하나라도 있는가")
+    running_runs: int = Field(description="실행 중인 작성 수")
+    run: CapaRun = Field(description="가장 최근 실행")
+    tasks: list[CapaTaskProgress] = Field(
+        description="실행 중인 작성과 가장 최근 실행의 안들 (원인·조치 유형 순)"
+    )
+
+
+class CapaProgressEvent(BaseModel):
+    """진행 SSE(`GET /capa/{id}/events`)의 `data:` 한 줄. content는 매번 전체 스냅샷."""
+
+    type: Literal["progress"] = "progress"
+    content: CapaProgressResponse
+
+
 class RevisionFields(BaseModel):
     """검토 대기 버전의 내용. 단계에 해당하지 않는 칸은 null."""
 
