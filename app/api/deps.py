@@ -22,6 +22,7 @@ from app.services.agent_service import AgentService
 from app.services.auth_service import AuthService
 from app.services.chat_service import ChatService
 from app.services.health_service import HealthService
+from app.services.incident_report_service import IncidentReportService
 from app.services.incident_service import IncidentService
 from app.services.investigation_context_service import InvestigationContextService
 from app.services.notification_service import NotificationService
@@ -223,3 +224,13 @@ async def get_incident_service(session: DbSessionDep) -> IncidentService:
 
 
 IncidentServiceDep = Annotated[IncidentService, Depends(get_incident_service)]
+
+
+async def get_incident_report_service(
+    db: DatabaseDep, rca_service: RcaServiceDep
+) -> IncidentReportService:
+    """승인이 커밋된 뒤 RCA를 시작하므로 요청 단위 세션 대신 짧은 트랜잭션을 연다."""
+    return IncidentReportService(db, rca_service)
+
+
+IncidentReportServiceDep = Annotated[IncidentReportService, Depends(get_incident_report_service)]

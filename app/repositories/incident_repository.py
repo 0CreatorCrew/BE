@@ -5,16 +5,20 @@
 """
 
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any, Literal
 
-from sqlalchemy import ColumnElement, Select, and_, case, func, or_, select
+from sqlalchemy import ColumnElement, Select, and_, case, delete, func, insert, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app.models import (
+    BrStep,
     CapaAction,
     CapaPlan,
     CompletionReport,
+    Equipment,
+    IncidentLoss,
     IncidentReport,
     ManufacturingOrder,
     MoStep,
@@ -39,6 +43,8 @@ rr = RcaReport.__table__
 cp = CapaPlan.__table__
 ca = CapaAction.__table__
 cr = CompletionReport.__table__
+bs = BrStep.__table__
+eq = Equipment.__table__
 eng = aliased(People.__table__, name="engineer")
 qa = aliased(People.__table__, name="qa")
 
@@ -201,6 +207,106 @@ class IncidentRepository:
             .order_by(ca.c.cause_no, case((ca.c.action_type == "시정조치", 0), else_=1))
         )
         return [dict(r) for r in (await self._session.execute(stmt)).mappings()]
+
+    # ── 발생보고서 (상세·편집·승인) ────────────────────────────────────────────
+
+    async def lock(self, incident_id: int) -> IncidentReport | None:
+        """저장·승인 판단 동안 같은 사건의 동시 변경을 막는다 (SELECT … FOR UPDATE)."""
+        stmt = (
+            select(IncidentReport)
+            .where(IncidentReport.incident_id == incident_id)
+            .with_for_update()
+        )
+        return await self._session.scalar(stmt)
+
+    async def get(self, incident_id: int) -> IncidentReport | None:
+        return await self._session.get(IncidentReport, incident_id)
+
+    async def get_report_extras(self, incident_id: int) -> Row | None:
+        """발생보고서 화면에 필요한 조인 값: 배치·제품·공정·설비·기록 수율·사람 이름."""
+        reporter = aliased(People.__table__, name="reporter")
+        action_person = aliased(People.__table__, name="action_person")
+        approver = aliased(People.__table__, name="approver")
+        stmt = (
+            select(
+                mo.c.batch_no,
+                prod.c.product_code,
+                prod.c.product_name,
+                proc.c.process_name,
+                eq.c.equipment_name,
+                bs.c.yield_pct.label("recorded_yield_pct"),
+                reporter.c.person_name.label("reporter_name"),
+                action_person.c.person_name.label("initial_action_person_name"),
+                approver.c.person_name.label("approver_name"),
+                rr.c.rca_no,
+                cp.c.capa_no,
+                cr.c.completion_no,
+            )
+            .select_from(ir)
+            .join(mo, mo.c.order_id == ir.c.order_id)
+            .join(pstd, pstd.c.ps_id == mo.c.ps_id)
+            .join(prod, prod.c.product_id == pstd.c.product_id)
+            .join(ms, and_(ms.c.step_no == ir.c.step_no, ms.c.order_id == ir.c.order_id))
+            .join(proc, proc.c.process_id == ms.c.process_id)
+            .join(bs, and_(bs.c.step_no == ir.c.step_no, bs.c.order_id == ir.c.order_id))
+            .outerjoin(eq, eq.c.equipment_id == ir.c.equipment_id)
+            .outerjoin(reporter, reporter.c.person_id == ir.c.reporter_id)
+            .outerjoin(action_person, action_person.c.person_id == ir.c.initial_action_person_id)
+            .outerjoin(approver, approver.c.person_id == ir.c.approver_id)
+            .outerjoin(rr, rr.c.incident_id == ir.c.incident_id)
+            .outerjoin(cp, cp.c.rca_id == rr.c.rca_id)
+            .outerjoin(cr, cr.c.incident_id == ir.c.incident_id)
+            .where(ir.c.incident_id == incident_id)
+        )
+        row = (await self._session.execute(stmt)).mappings().first()
+        return dict(row) if row is not None else None
+
+    async def list_losses(self, incident_id: int) -> list[IncidentLoss]:
+        stmt = (
+            select(IncidentLoss)
+            .where(IncidentLoss.incident_id == incident_id)
+            .order_by(IncidentLoss.loss_seq)
+        )
+        return list(await self._session.scalars(stmt))
+
+    async def replace_losses(self, incident_id: int, losses: Sequence[tuple[str, Any]]) -> None:
+        """손실 내역을 통째로 바꾼다. 순번은 1부터 다시 매긴다."""
+        await self._session.execute(
+            delete(IncidentLoss).where(IncidentLoss.incident_id == incident_id)
+        )
+        if losses:
+            await self._session.execute(
+                insert(IncidentLoss),
+                [
+                    {
+                        "loss_seq": seq,
+                        "incident_id": incident_id,
+                        "loss_type": loss_type,
+                        "loss_mass_kg": mass,
+                    }
+                    for seq, (loss_type, mass) in enumerate(losses, start=1)
+                ],
+            )
+
+    async def update_incident(self, incident_id: int, values: dict[str, Any]) -> datetime:
+        """칸을 바꾸고 version(updated_at)을 올린다. 새 version을 돌려준다.
+
+        `clock_timestamp()`: 같은 트랜잭션 안에서도 호출마다 다른 값이라 version이 겹치지 않는다.
+        """
+        stmt = (
+            update(IncidentReport)
+            .where(IncidentReport.incident_id == incident_id)
+            .values(**values, updated_at=func.clock_timestamp())
+            .returning(IncidentReport.updated_at)
+            .execution_options(synchronize_session=False)
+        )
+        return (await self._session.execute(stmt)).scalar_one()
+
+    async def existing_people(self, person_ids: Sequence[int]) -> set[int]:
+        if not person_ids:
+            return set()
+        stmt = select(People.person_id).where(People.person_id.in_(person_ids))
+        return set(await self._session.scalars(stmt))
 
 
 def _escape_like(value: str) -> str:

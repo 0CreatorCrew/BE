@@ -7,6 +7,7 @@ from fastapi import status
 from app.schemas.incident import ErrorResponse
 
 _DESCRIPTIONS = {
+    status.HTTP_400_BAD_REQUEST: "허용되지 않은 모델",
     status.HTTP_401_UNAUTHORIZED: "로그인 필요",
     status.HTTP_403_FORBIDDEN: "이 배치를 맡은 그 역할(공정 엔지니어·품질 담당자)이 아님",
     status.HTTP_404_NOT_FOUND: "사건 또는 보고서 없음",
