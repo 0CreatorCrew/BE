@@ -252,7 +252,9 @@ async def test_start_writes_a_draft_for_every_cause_and_action_type(database: Da
     # 진행 기록: 안마다 시작·끝, 내용은 담기지 않는다
     async with database.transaction() as session:
         run = await session.get(CapaAgentRun, accepted.run.run_id)
-        assert len(run.steps) == 8
+        events = [s["data"]["event"] for s in run.steps]
+        # 실시간 start·done 4쌍 + 결과 저장 때 다시 남기는 done 4개
+        assert events.count("start") == 4 and events.count("done") == 8
         assert {s["data"]["event"] for s in run.steps} == {"start", "done"}
         assert "조치 내용" not in str(run.steps)
         incident = await session.get(IncidentReport, INCIDENT)
@@ -686,3 +688,77 @@ async def test_repository_numbers_events_and_the_schema_rejects_bad_rows(
         session.add(CapaActionRevision(**key, seq=1, revision=3, status="검토 대기", evidence=[]))
         with pytest.raises(IntegrityError):
             await session.flush()
+
+
+# ── 실행 기록과 저장 보호 ─────────────────────────────────────────────────────
+
+
+async def test_progress_record_failure_does_not_discard_written_actions(
+    database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rca_id = await prepare(database)
+
+    async def broken(self, run_id, step) -> None:
+        raise RuntimeError("db hiccup")
+
+    monkeypatch.setattr(CapaRepository, "append_step", broken)
+    service, runs, _ = make_service(database)
+    await start_and_wait(service, runs, rca_id)
+    saved = await count(database, CapaActionRevision)
+    assert saved > 0
+    async with database.transaction() as session:
+        run = (await session.scalars(select(CapaAgentRun))).one()
+        assert run.status == "done"
+        # 실시간 단계가 유실돼도 결과가 저장된 안마다 닫는 단계가 남는다
+        done = [s for s in run.steps if s["data"].get("event") == "done"]
+        assert len(done) == saved
+
+
+async def test_result_is_discarded_when_the_incident_left_the_capa_stage(
+    database: Database,
+) -> None:
+    rca_id = await prepare(database)
+    service, runs, _ = make_service(database, delay=0.3)
+    await service.start(INCIDENT, CapaStartRequest(), REVIEWER)
+    await asyncio.sleep(0.1)
+    async with database.transaction() as session:
+        await session.execute(
+            update(IncidentReport)
+            .where(IncidentReport.incident_id == INCIDENT)
+            .values(status="RCA 보고서 검토 중")
+        )
+    await runs.wait(rca_id)
+    assert await count(database, CapaActionRevision) == 0
+    async with database.transaction() as session:
+        run = (await session.scalars(select(CapaAgentRun))).one()
+        assert run.status == "cancelled"
+
+
+async def test_run_closed_as_stale_is_not_reopened_by_a_late_result(database: Database) -> None:
+    rca_id = await prepare(database)
+    service, runs, _ = make_service(database, delay=0.3)
+    await service.start(INCIDENT, CapaStartRequest(), REVIEWER)
+    await asyncio.sleep(0.1)
+    async with database.transaction() as session:
+        await session.execute(
+            text("UPDATE capa_agent_run SET started_at = LOCALTIMESTAMP - interval '2 hours'")
+        )
+        assert await CapaRepository(session).expire_stale_runs(rca_id, 60) == 1
+    await runs.wait(rca_id)
+    assert await count(database, CapaActionRevision) == 0
+    async with database.transaction() as session:
+        run = (await session.scalars(select(CapaAgentRun))).one()
+        assert run.status == "failed"
+
+
+async def test_step_times_use_the_database_clock(database: Database) -> None:
+    rca_id = await prepare(database)
+    service, runs, _ = make_service(database)
+    await start_and_wait(service, runs, rca_id)
+    async with database.transaction() as session:
+        run = (await session.scalars(select(CapaAgentRun))).one()
+        assert run.steps
+        for step in run.steps:
+            at = datetime.fromisoformat(step["at"])
+            assert at.tzinfo is None  # started_at·finished_at과 같은 기준
+            assert run.started_at <= at <= run.finished_at

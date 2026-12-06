@@ -68,6 +68,7 @@ from app.schemas.capa_agent import (
     ActionContent,
     ActionType,
     CapaCause,
+    CapaFailure,
     CapaItemResult,
     CapaResult,
     CapaTask,
@@ -288,11 +289,18 @@ class CapaService:
         return incident, report, await rca.list_root_causes(report.rca_id)
 
     @staticmethod
-    def _require_open(incident: IncidentReport) -> None:
+    async def _require_editable(
+        repo: CapaRepository, incident: IncidentReport, report: RcaReport
+    ) -> None:
+        """CAPA를 열 수 있는 상태이고 아직 확정되지 않았을 때만 시작·결정·확정할 수 있다."""
         if incident.status not in START_STATUSES:
             raise CapaConflictError(
                 f"Incident {incident.incident_id} is '{incident.status}'; "
                 f"CAPA works only in {list(START_STATUSES)}"
+            )
+        if await repo.get_plan(report.rca_id) is not None:
+            raise CapaConflictError(
+                f"CAPA for incident {incident.incident_id} is already finalized"
             )
 
     # ── 시작 ─────────────────────────────────────────────────────────────────
@@ -306,9 +314,7 @@ class CapaService:
             async with self._database.transaction() as session:
                 repo = self._repository(session)
                 incident, report, causes = await self._load(session, incident_id, lock=True)
-                self._require_open(incident)
-                if await repo.get_plan(report.rca_id) is not None:
-                    raise CapaConflictError(f"CAPA for incident {incident_id} is already finalized")
+                await self._require_editable(repo, incident, report)
                 if not causes:
                     raise CapaInputError(
                         f"RCA for incident {incident_id} has no adopted root cause"
@@ -384,9 +390,14 @@ class CapaService:
 
             async def on_custom(event: Any) -> None:
                 step = _step_from_event(event)
-                if step is not None:
+                if step is None:
+                    return
+                # 진행 기록 실패가 이미 끝난 안의 LLM 결과까지 버리게 하지 않는다.
+                try:
                     async with self._database.transaction() as session:
                         await self._repository(session).append_step(run_id, step)
+                except Exception:
+                    logger.warning("capa step not saved", extra={"error_type": "step_write"})
 
             state = await self._agent_service.run_state(
                 AGENT_ID,
@@ -401,8 +412,14 @@ class CapaService:
             )
             result: CapaResult = state["result"]
             async with self._database.transaction() as session:
-                status, steps = await self._save(session, incident_id, rca_id, run_id, result)
-                await self._repository(session).finish_run(run_id, status, steps)
+                # 잠금 순서: 발생보고서 → 실행 (start·_decide와 같다)
+                incident = await self._rca_repository(session).lock_incident(incident_id)
+                repo = self._repository(session)
+                if not await repo.lock_running_run(run_id):
+                    logger.warning("capa result discarded", extra={"reason": "run already ended"})
+                    return
+                status, steps = await self._save(repo, incident, rca_id, run_id, result)
+                await repo.finish_run(run_id, status, steps)
         except asyncio.CancelledError:
             await self._finish_safely(run_id, "cancelled", "작성이 취소됨")
             raise
@@ -412,15 +429,28 @@ class CapaService:
 
     async def _save(
         self,
-        session: AsyncSession,
-        incident_id: int,
+        repo: CapaRepository,
+        incident: IncidentReport | None,
         rca_id: int,
         run_id: UUID,
         result: CapaResult,
     ) -> tuple[str, list[dict[str, Any]]]:
-        """그래프 결과를 검토 대기 버전으로 저장한다. 그새 더 쓸 필요가 없어진 안은 버린다."""
-        await self._rca_repository(session).lock_incident(incident_id)
-        repo = self._repository(session)
+        """그래프 결과를 검토 대기 버전으로 저장한다 (발생보고서는 잠긴 상태).
+        그새 더 쓸 필요가 없어진 안은 버린다."""
+        if (
+            incident is None
+            or incident.status not in START_STATUSES
+            or await repo.get_plan(rca_id) is not None
+        ):
+            # 쓰는 동안 발생보고서가 CAPA를 열 수 없는 상태가 됐거나 확정됐다.
+            logger.warning("capa result discarded", extra={"reason": "incident closed"})
+            return "cancelled", [
+                {
+                    "stage": 0,
+                    "text": "CAPA 상태가 바뀌어 결과를 저장하지 않음",
+                    "data": {"event": "cancelled"},
+                }
+            ]
         states = group_states(await repo.list_revisions(rca_id))
         saved = 0
         for item in result.items:
@@ -440,19 +470,9 @@ class CapaService:
                 run_id=run_id,
             )
             saved += 1
-        steps = [
-            {
-                "stage": 1,
-                "text": f"R{f.cause_no} {f.action_type} {f.stage}: {f.reason}",
-                "data": {
-                    "event": "failed",
-                    "cause_no": f.cause_no,
-                    "action_type": f.action_type,
-                    "task_stage": f.stage,
-                },
-            }
-            for f in result.failures
-        ]
+        # 실시간 진행 단계가 유실돼도 저장된 안이 실패로 보이지 않게 결과로 닫는 단계를 남긴다.
+        steps = [_result_step(i) for i in result.items]
+        steps += [_result_step(f, f.reason) for f in result.failures]
         status = "failed" if result.failures and not result.items else "done"
         logger.info(
             "capa result saved",
@@ -519,9 +539,7 @@ class CapaService:
             async with self._database.transaction() as session:
                 repo = self._repository(session)
                 incident, report, causes = await self._load(session, incident_id, lock=True)
-                self._require_open(incident)
-                if await repo.get_plan(report.rca_id) is not None:
-                    raise CapaConflictError(f"CAPA for incident {incident_id} is already finalized")
+                await self._require_editable(repo, incident, report)
                 if cause_no not in {c.cause_no for c in causes}:
                     raise CapaNotFoundError(incident_id, f"cause {cause_no}")
                 states = group_states(await repo.list_revisions(report.rca_id))
@@ -577,10 +595,8 @@ class CapaService:
             async with self._database.transaction() as session:
                 repo = self._repository(session)
                 incident, report, causes = await self._load(session, incident_id, lock=True)
-                self._require_open(incident)
+                await self._require_editable(repo, incident, report)
                 rca_id = report.rca_id
-                if await repo.get_plan(rca_id) is not None:
-                    raise CapaConflictError(f"CAPA for incident {incident_id} is already finalized")
 
                 wanted = {(c.cause_no, t) for c in causes for t in ACTION_TYPES}
                 given = {(a.cause_no, a.action_type) for a in request.actions}
@@ -676,11 +692,12 @@ class CapaService:
             _, report, _ = await self._load(session, incident_id, lock=False)
             repo = self._repository(session)
             await repo.expire_stale_runs(report.rca_id, self._settings.CAPA_RUN_TIMEOUT_SECONDS)
-            return await self._snapshot(repo, incident_id, report.rca_id)
+            key, progress = await self._snapshot(repo, incident_id, report.rca_id)
+            return report.rca_id, key, progress
 
     async def _snapshot(
         self, repo: CapaRepository, incident_id: int, rca_id: int
-    ) -> tuple[int, ProgressKey, CapaProgressResponse]:
+    ) -> tuple[ProgressKey, CapaProgressResponse]:
         marker = await repo.progress_marker(rca_id)
         if marker is None:
             raise CapaNotFoundError(incident_id, "CAPA run")
@@ -690,7 +707,7 @@ class CapaService:
         progress = fold_progress(
             incident_id, rca_id, latest, running, latest_elapsed_sec=marker["latest_elapsed_sec"]
         )
-        return rca_id, key, progress
+        return key, progress
 
     async def _watch(
         self, rca_id: int, key: ProgressKey, first: CapaProgressResponse
@@ -729,8 +746,7 @@ class CapaService:
                 marker = await repo.progress_marker(rca_id)
             if (marker["statuses"], marker["n_steps"]) == key:
                 return None
-            _, new_key, progress = await self._snapshot(repo, incident_id, rca_id)
-            return new_key, progress
+            return await self._snapshot(repo, incident_id, rca_id)
 
     # ── 조회 ─────────────────────────────────────────────────────────────────
 
@@ -797,12 +813,25 @@ def _needs_content(
     return True
 
 
+def _result_step(item: CapaItemResult | CapaFailure, reason: str | None = None) -> dict:
+    """결과를 저장할 때 남기는 진행 단계 — 실시간 단계가 유실돼도 안의 상태가 맞게 한다."""
+    label = f"R{item.cause_no} {item.action_type} {item.stage}"
+    data: dict[str, Any] = {
+        "event": "failed" if reason else "done",
+        "cause_no": item.cause_no,
+        "action_type": item.action_type,
+        "task_stage": item.stage,
+    }
+    if not reason:
+        data["ok"] = True
+    return {"stage": 1, "text": f"{label}: {reason}" if reason else label, "data": data}
+
+
 def _item_fields(item: CapaItemResult) -> tuple[dict[str, str | None], list[dict[str, Any]]]:
     content: ActionContent | PlanContent | None = item.action if item.stage == DRAFT else item.plan
     if content is None:  # 그래프가 stage에 맞는 칸을 채우지 않음
         raise ValueError(f"item for {item.stage} has no content")
-    fields = {k: v for k, v in content.model_dump(exclude={"evidence"}).items()}
-    return fields, [e.model_dump() for e in content.evidence]
+    return content.model_dump(exclude={"evidence"}), [e.model_dump() for e in content.evidence]
 
 
 def _revision_fields(row: CapaActionRevision) -> RevisionFields:
@@ -869,6 +898,7 @@ def fold_progress(
     runs = {r.run_id: r for r in (*running, latest)}
     states: dict[StageKey, str] = {}
     for run in sorted(runs.values(), key=lambda r: r.run_no):
+        started: set[StageKey] = set()
         for step in run.steps or []:
             data = step.get("data") or {}
             event, cause_no = data.get("event"), data.get("cause_no")
@@ -877,10 +907,16 @@ def fold_progress(
             key = (cause_no, data["action_type"], data["task_stage"])
             if event == "start":
                 states[key] = "writing"
+                started.add(key)
             elif event == "failed" or data.get("ok") is False:
                 states[key] = "failed"
             else:
                 states[key] = "done"
+        if run.status != "running":
+            # 끝난 실행에서 done 없이 남은 안은 취소·실패·만료로 멈춘 것이다.
+            for key in started:
+                if states.get(key) == "writing":
+                    states[key] = "failed"
     tasks = [
         CapaTaskProgress(
             cause_no=cause_no,

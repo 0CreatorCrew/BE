@@ -108,6 +108,23 @@ def test_fold_lets_later_runs_win_and_ignores_older_finished_runs() -> None:
     assert finished.run_no == 1
 
 
+@pytest.mark.parametrize("status", ["cancelled", "failed"])
+def test_fold_does_not_leave_tasks_writing_after_the_run_ended(status: str) -> None:
+    ended = run_row(
+        1,
+        status,
+        [
+            step("start", 1, "시정조치", "초안"),
+            step("start", 1, "예방조치", "초안"),
+            step("done", 1, "예방조치", "초안", ok=True),
+            {"stage": 0, "text": "작성이 취소됨", "at": "x", "data": {"event": status}},
+        ],
+    )
+    progress = fold_progress(1, 1, ended, [], latest_elapsed_sec=1.0)
+    assert not progress.writing
+    assert states(progress) == {(1, "CA", "초안"): "failed", (1, "PA", "초안"): "done"}
+
+
 def test_fold_without_a_run_is_not_found() -> None:
     with pytest.raises(CapaNotFoundError):
         fold_progress(1, 1, None, [], latest_elapsed_sec=0.0)

@@ -28,6 +28,7 @@ from app.agents.capa.state import CONTEXT_KEY, WriteState
 from app.agents.capa.verify import (
     DraftRejected,
     collect_sources,
+    tool_data_texts,
     verify_action,
     verify_plan,
 )
@@ -96,21 +97,23 @@ def build_write_graph(model_factory: ModelFactory):
 
     def check(state: WriteState) -> dict[str, Any]:
         task, cause, draft = state["task"], state["cause"], state["draft"]
-        sources = collect_sources(answered_messages(state["messages"]))
+        messages = answered_messages(state["messages"])
+        sources = collect_sources(messages)
+        context = [*state["notes"], *tool_data_texts(messages)]
         try:
             if task.stage == "초안":
                 item = CapaItemResult(
                     cause_no=task.cause_no,
                     action_type=task.action_type,
                     stage=task.stage,
-                    action=verify_action(draft, task, cause, sources, state["notes"]),
+                    action=verify_action(draft, task, cause, sources, context),
                 )
             else:
                 item = CapaItemResult(
                     cause_no=task.cause_no,
                     action_type=task.action_type,
                     stage=task.stage,
-                    plan=verify_plan(draft, task, cause, sources, state["notes"]),
+                    plan=verify_plan(draft, task, cause, sources, context),
                 )
         except DraftRejected as rejected:
             logger.info(

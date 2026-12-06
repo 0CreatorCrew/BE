@@ -11,6 +11,7 @@ from app.agents.capa.verify import (
     Sources,
     collect_sources,
     flag_unsupported_numbers,
+    tool_data_texts,
     unsupported_numbers,
     verify_action,
     verify_plan,
@@ -97,7 +98,7 @@ def _plan(**kw) -> PlanDraft:
 def test_collect_sources_keeps_chunks_from_successful_searches() -> None:
     sources = _sources(_hit("k-1"), _hit("k-2"))
     assert set(sources.cited) == {"k-1", "k-2"}
-    assert sources.searched and not sources.search_failed
+    assert not sources.search_failed
 
 
 def test_collect_sources_excludes_warning_chunks_with_reason() -> None:
@@ -119,13 +120,12 @@ def test_failed_search_is_not_a_source_but_is_remembered() -> None:
         ),
     ]
     sources = collect_sources(messages)
-    assert sources.cited == {} and sources.search_failed and not sources.searched
+    assert sources.cited == {} and sources.search_failed
 
 
-def test_no_results_counts_as_searched_without_sources() -> None:
-    messages = _search("c1", status="no_results")
-    sources = collect_sources(messages)
-    assert sources.cited == {} and sources.searched
+def test_no_results_is_not_a_failure_and_has_no_sources() -> None:
+    sources = collect_sources(_search("c1", status="no_results"))
+    assert sources.cited == {} and not sources.search_failed
 
 
 def test_other_tools_and_unparsable_content_are_ignored() -> None:
@@ -352,3 +352,49 @@ def test_chunk_that_later_comes_back_with_a_warning_is_not_citable() -> None:
     messages = [*_search("c1", _hit("k-1")), *_search("c2", _hit("k-1", warning="개정 전 조문"))]
     sources = collect_sources(messages)
     assert "k-1" not in sources.cited and "개정 전 조문" in sources.excluded["k-1"]
+
+
+def test_numbers_from_investigation_tools_are_inputs() -> None:
+    messages = [
+        AIMessage(content="", tool_calls=[{"id": "c1", "name": "compare_to_usual", "args": {}}]),
+        ToolMessage(content='{"value": 92.3, "usual": 95.1}', tool_call_id="c1", name="x"),
+    ]
+    context = tool_data_texts(messages)
+    content = verify_action(
+        _action(action_desc="수율 92.3%를 95.1%까지 회복"), _task(), CAUSE, Sources(), context
+    )
+    assert "Agent 제안 수치" not in content.action_desc
+
+
+def test_search_and_failed_tool_results_are_not_investigation_data() -> None:
+    messages = [
+        AIMessage(
+            content="",
+            tool_calls=[
+                {"id": "c1", "name": "search_regulation", "args": {}},
+                {"id": "c2", "name": "compare_to_usual", "args": {}},
+            ],
+        ),
+        ToolMessage(
+            content='{"status": "ok", "results": [{"excerpt": "77분"}]}', tool_call_id="c1"
+        ),
+        ToolMessage(content="[invalid_input] 88분", tool_call_id="c2", status="error"),
+    ]
+    assert tool_data_texts(messages) == []
+
+
+def test_sample_counts_and_ids_in_tool_results_are_not_inputs() -> None:
+    body = {"n_used": 30, "n_rows": 40, "batches": ["B-77"], "batch_no": 55, "median": 92.3}
+    messages = [
+        AIMessage(content="", tool_calls=[{"id": "c1", "name": "aggregate_values", "args": {}}]),
+        ToolMessage(content=json.dumps(body), tool_call_id="c1"),
+    ]
+    content = verify_action(
+        _action(action_desc="30분 이내 조치, 중앙값 92.3%"),
+        _task(),
+        CAUSE,
+        Sources(),
+        tool_data_texts(messages),
+    )
+    assert "Agent 제안 수치: 30분" in content.action_desc
+    assert "92.3%" not in content.action_desc.split("(※")[-1]

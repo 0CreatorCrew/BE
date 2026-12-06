@@ -8,10 +8,10 @@ capa_plan, capa_action).
 import json
 import uuid
 from collections.abc import Iterable, Sequence
-from datetime import UTC, date, datetime
+from datetime import date
 from typing import Any
 
-from sqlalchemy import func, select, text, update
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
@@ -23,6 +23,17 @@ from app.models import (
 )
 
 STALE_TEXT = "작성이 시간 안에 끝나지 않아 멈춤"
+
+# 진행 단계 배열(:steps)의 원소마다 DB 시계(started_at·finished_at과 같은 기준)의 `at`을 단다.
+_STEPS_ARRAY = (
+    "coalesce((SELECT jsonb_agg(jsonb_set(t.e, '{at}', "
+    "to_jsonb(to_char(LOCALTIMESTAMP, 'YYYY-MM-DD\"T\"HH24:MI:SS.US')))) "
+    "FROM jsonb_array_elements(CAST(:steps AS jsonb)) AS t(e)), CAST('[]' AS jsonb))"
+)
+
+
+def _steps_json(steps: Iterable[dict[str, Any]]) -> str:
+    return json.dumps([{"data": {}, **s} for s in steps], ensure_ascii=False, default=str)
 
 
 class CapaRepository:
@@ -38,12 +49,12 @@ class CapaRepository:
             text(
                 "UPDATE capa_agent_run "
                 "SET status = 'failed', finished_at = LOCALTIMESTAMP, "
-                "steps = steps || CAST(:step AS jsonb) "
+                f"steps = steps || {_STEPS_ARRAY} "
                 "WHERE rca_id = :rca_id AND status = 'running' "
                 "AND started_at < LOCALTIMESTAMP - make_interval(secs => :timeout)"
             ),
             {
-                "step": json.dumps([_with_time(step)], ensure_ascii=False),
+                "steps": _steps_json([step]),
                 "rca_id": rca_id,
                 "timeout": timeout_seconds,
             },
@@ -117,22 +128,34 @@ class CapaRepository:
     async def append_step(self, run_id: uuid.UUID, step: dict[str, Any]) -> None:
         await self._session.execute(
             text(
-                "UPDATE capa_agent_run SET steps = steps || CAST(:step AS jsonb) "
-                "WHERE run_id = :run_id"
+                f"UPDATE capa_agent_run SET steps = steps || {_STEPS_ARRAY} WHERE run_id = :run_id"
             ),
-            {"step": json.dumps([step], ensure_ascii=False, default=str), "run_id": run_id},
+            {"steps": _steps_json([step]), "run_id": run_id},
         )
+
+    async def lock_running_run(self, run_id: uuid.UUID) -> bool:
+        """아직 running인 실행을 잠근다. 만료·취소로 이미 끝난 실행이면 False."""
+        stmt = (
+            select(CapaAgentRun.run_id)
+            .where(CapaAgentRun.run_id == run_id, CapaAgentRun.status == "running")
+            .with_for_update()
+        )
+        return await self._session.scalar(stmt) is not None
 
     async def finish_run(
         self, run_id: uuid.UUID, status: str, steps: Iterable[dict[str, Any]] = ()
-    ) -> None:
-        for step in steps:
-            await self.append_step(run_id, _with_time(step))
-        await self._session.execute(
-            update(CapaAgentRun)
-            .where(CapaAgentRun.run_id == run_id)
-            .values(status=status, finished_at=func.localtimestamp())
+    ) -> bool:
+        """running인 실행만 끝낸다. 이미 끝난 실행(만료 등)의 상태는 바꾸지 않고 False."""
+        # 상태와 단계를 한 문장으로 쓴다 — 단계 기록이 따로 실패해 결과 저장을 되돌리지 않게.
+        result = await self._session.execute(
+            text(
+                "UPDATE capa_agent_run SET status = :status, finished_at = LOCALTIMESTAMP, "
+                f"steps = steps || {_STEPS_ARRAY} "
+                "WHERE run_id = :run_id AND status = 'running'"
+            ),
+            {"status": status, "steps": _steps_json(steps), "run_id": run_id},
         )
+        return result.rowcount > 0
 
     # ── 검토 이력 ────────────────────────────────────────────────────────────
 
@@ -237,8 +260,3 @@ class CapaRepository:
             return set()
         stmt = select(People.person_id).where(People.person_id.in_(ids))
         return set(await self._session.scalars(stmt))
-
-
-def _with_time(step: dict[str, Any]) -> dict[str, Any]:
-    """`AgentStep`과 같은 모양(stage, text, at, data)으로 맞춘다."""
-    return {"data": {}, **step, "at": step.get("at") or datetime.now(UTC).isoformat()}

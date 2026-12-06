@@ -54,8 +54,6 @@ class Sources:
     """인용할 수 있는 구절 (chunk_id → 검색 결과 항목)."""
     excluded: dict[str, str] = field(default_factory=dict)
     """검색은 됐지만 인용에서 뺀 구절 (chunk_id → 사유). `warning`이 달린 구절."""
-    searched: bool = False
-    """성공한 검색이 한 번이라도 있었는가."""
     search_failed: bool = False
     """검색 호출이 실패한 적이 있는가 (저장소 미설정·장애). 문서 근거 칸을 '확인 필요'로 남긴다."""
 
@@ -64,7 +62,7 @@ def collect_sources(messages: Sequence[AnyMessage]) -> Sources:
     """툴 루프 메시지에서 성공한 `search_regulation` 결과를 모은다."""
     cited: dict[str, dict[str, Any]] = {}
     excluded: dict[str, str] = {}
-    searched = failed = False
+    failed = False
     for call in tool_call_log(messages).values():
         if call["name"] != SEARCH_TOOL:
             continue
@@ -74,7 +72,6 @@ def collect_sources(messages: Sequence[AnyMessage]) -> Sources:
         results = _search_results(call["content"])
         if results is None:
             continue
-        searched = True
         for item in results:
             chunk_id = item.get("chunk_id")
             if not isinstance(chunk_id, str) or not chunk_id:
@@ -85,7 +82,7 @@ def collect_sources(messages: Sequence[AnyMessage]) -> Sources:
                 cited.pop(chunk_id, None)
             elif chunk_id not in excluded:
                 cited[chunk_id] = item
-    return Sources(cited=cited, excluded=excluded, searched=searched, search_failed=failed)
+    return Sources(cited=cited, excluded=excluded, search_failed=failed)
 
 
 def _search_results(content: Any) -> list[dict[str, Any]] | None:
@@ -158,6 +155,43 @@ def _check_citations(
 
 
 # ── 수치 ─────────────────────────────────────────────────────────────────────
+
+
+_COUNT_KEYS = re.compile(
+    r"^(n|n_.*|.*_n|rank|alpha|top_k|limit|batch|batches|.*_batch|.*_batches|batch_no|.*_id|.*_ids)$"
+)
+
+
+def tool_data_texts(messages: Sequence[AnyMessage]) -> list[str]:
+    """성공한 조회·통계 툴(검색 제외)이 돌려준 **측정·기록 값**의 텍스트.
+
+    조사 데이터의 수치를 입력으로 인정하는 데 쓴다. 표본 수(`n_*`)·순위·배치 번호·ID처럼
+    측정값이 아닌 필드는 뺀다 — 그 숫자가 근거 없는 수치를 가려 주면 안 된다.
+    검색 결과는 인용한 구절만 입력으로 치므로(`_allowed_values`) 여기서도 뺀다.
+    """
+    texts: list[str] = []
+    for call in tool_call_log(messages).values():
+        if call["name"] == SEARCH_TOOL or call["error"] or not isinstance(call["content"], str):
+            continue
+        try:
+            data = json.loads(call["content"])
+        except ValueError:
+            continue
+        _collect_values(data, texts)
+    return texts
+
+
+def _collect_values(node: Any, out: list[str], key: str = "") -> None:
+    if isinstance(node, dict):
+        for k, v in node.items():
+            _collect_values(v, out, str(k))
+    elif isinstance(node, list):
+        for v in node:
+            _collect_values(v, out, key)
+    elif isinstance(node, bool) or node is None or _COUNT_KEYS.match(key):
+        return
+    elif isinstance(node, int | float | str):
+        out.append(str(node))
 
 
 def _values(texts: Iterable[str]) -> set[float]:
