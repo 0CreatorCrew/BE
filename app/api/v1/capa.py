@@ -1,4 +1,4 @@
-"""CAPA 보고서·조치 이행 기록 (화면: CAPA 보고서, 조치 이행 기록 모달).
+"""CAPA 보고서·조치 이행 기록·유효성 평가 (화면: CAPA 보고서, 조치 이행 기록 모달, 유효성 평가).
 
 경로의 ID는 사건(발생보고서) ID다. CAPA 초안이 아직 없으면 404.
 """
@@ -6,13 +6,14 @@
 from fastapi import APIRouter
 
 from app.api import report_docs
-from app.api.deps import CapaServiceDep, CurrentProfileDep
+from app.api.deps import CapaServiceDep, CurrentProfileDep, EffectivenessServiceDep
 from app.schemas.capa import (
     CapaActionListResponse,
     CapaActionRecord,
     CapaReportResponse,
     CapaReportUpdate,
 )
+from app.schemas.effectiveness import EffectivenessResponse, EffectivenessUpdate
 from app.schemas.incident import ReportApproveRequest
 
 router = APIRouter(prefix="/capa", tags=["capa"])
@@ -93,3 +94,60 @@ async def get_capa_action(
     incident_id: int, action_id: str, profile: CurrentProfileDep, service: CapaServiceDep
 ) -> CapaActionRecord:
     return await service.get_action(incident_id, action_id)
+
+
+# ── 유효성 평가 ────────────────────────────────────────────────────────────────
+
+
+@router.get(
+    "/{incident_id}/effectiveness",
+    summary="유효성 평가 보고서",
+    description=(
+        "조치 전후 수율 차트(일탈 전 배치 · 일탈 배치 · 조치 후 평가 배치), 적용한 시정조치, "
+        "채택된 근본원인의 핵심 변수 카드(일탈 배치 값 → 조치 후 값, 합격 여부는 자동 판정 "
+        "안 함), 근거 자료, 평가 칸. `actions_done`이 false면 `pending_actions`의 조치가 "
+        "끝나야 평가를 완료할 수 있다. CAPA 초안이 없으면 404."
+    ),
+    responses=report_docs.responses(report_docs.READ),
+)
+async def get_effectiveness(
+    incident_id: int, profile: CurrentProfileDep, service: EffectivenessServiceDep
+) -> EffectivenessResponse:
+    return await service.get(incident_id, profile)
+
+
+@router.patch(
+    "/{incident_id}/effectiveness",
+    summary="유효성 평가 임시 저장",
+    description=(
+        "평가 근거 요약·평가 의견·종합 판정(효과적 | 미흡 | 추가 관찰) 중 바뀐 칸만 저장한다. "
+        "이 배치의 품질 담당자만, 'CAPA 진행 중'에서만 저장할 수 있다."
+    ),
+    responses=report_docs.responses(report_docs.WRITE),
+)
+async def update_effectiveness(
+    incident_id: int,
+    request: EffectivenessUpdate,
+    profile: CurrentProfileDep,
+    service: EffectivenessServiceDep,
+) -> EffectivenessResponse:
+    return await service.update(incident_id, request, profile)
+
+
+@router.post(
+    "/{incident_id}/effectiveness/approve",
+    summary="유효성 평가 완료 → 완료보고서 작성",
+    description=(
+        "모든 CAPA 조치가 완료되지 않았으면 409. 평가 의견·종합 판정이 비어 있으면 422와 "
+        "`missing_fields`. 완료하면 '완료보고서 작성 중'이 되고 완료보고서 초안"
+        "(CR-…)이 만들어진다. 이미 완료했으면 409."
+    ),
+    responses=report_docs.responses(report_docs.WRITE),
+)
+async def approve_effectiveness(
+    incident_id: int,
+    request: ReportApproveRequest,
+    profile: CurrentProfileDep,
+    service: EffectivenessServiceDep,
+) -> EffectivenessResponse:
+    return await service.approve(incident_id, request, profile)

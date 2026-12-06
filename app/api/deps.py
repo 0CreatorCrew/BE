@@ -22,6 +22,7 @@ from app.services.agent_service import AgentService
 from app.services.auth_service import AuthService
 from app.services.capa_service import CapaService
 from app.services.chat_service import ChatService
+from app.services.effectiveness_service import EffectivenessService
 from app.services.health_service import HealthService
 from app.services.incident_report_service import IncidentReportService
 from app.services.incident_service import IncidentService
@@ -250,3 +251,10 @@ async def get_capa_service(db: DatabaseDep) -> CapaService:
 
 
 CapaServiceDep = Annotated[CapaService, Depends(get_capa_service)]
+
+
+async def get_effectiveness_service(db: DatabaseDep) -> EffectivenessService:
+    return EffectivenessService(db, context_service_factory=_investigation_context_service)
+
+
+EffectivenessServiceDep = Annotated[EffectivenessService, Depends(get_effectiveness_service)]

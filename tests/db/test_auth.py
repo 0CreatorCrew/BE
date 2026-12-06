@@ -106,6 +106,9 @@ async def test_protected_routes_require_login(client: AsyncClient) -> None:
         ("POST", "/api/v1/capa/1/approve", {"version": "2021-01-01T00:00:00"}),
         ("GET", "/api/v1/capa/1/actions", None),
         ("GET", "/api/v1/capa/1/actions/CA-R1-01", None),
+        ("GET", "/api/v1/capa/1/effectiveness", None),
+        ("PATCH", "/api/v1/capa/1/effectiveness", {"version": "2021-01-01T00:00:00"}),
+        ("POST", "/api/v1/capa/1/effectiveness/approve", {"version": "2021-01-01T00:00:00"}),
     ]:
         response = await client.request(method, path, json=body)
         assert response.status_code == 401

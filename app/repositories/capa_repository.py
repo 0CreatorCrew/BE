@@ -19,6 +19,7 @@ from app.models import (
     ManufacturingOrder,
     MoStep,
     People,
+    ProductStandard,
     RcaReport,
 )
 
@@ -104,6 +105,69 @@ class CapaRepository:
         )
         return [dict(r) for r in (await self._session.execute(stmt)).mappings()]
 
+    # ── 유효성 평가 차트 ─────────────────────────────────────────────────────
+
+    async def batch_points(self, order_ids: list[int], step_no: int) -> list[Row]:
+        """배치들의 같은 공정 수율·하한·작업 시각 (조치 전후 차트)."""
+        if not order_ids:
+            return []
+        mo = ManufacturingOrder.__table__
+        ms = MoStep.__table__
+        bs = BrStep.__table__
+        stmt = (
+            select(
+                mo.c.order_id,
+                mo.c.batch_no,
+                bs.c.yield_pct,
+                bs.c.work_start,
+                bs.c.work_end,
+                bs.c.startup_waste_count,
+                bs.c.reject_count,
+                ms.c.yield_lower_limit,
+            )
+            .select_from(mo)
+            .join(ms, and_(ms.c.order_id == mo.c.order_id, ms.c.step_no == step_no))
+            .join(bs, and_(bs.c.order_id == mo.c.order_id, bs.c.step_no == step_no))
+            .where(mo.c.order_id.in_(order_ids))
+            .order_by(bs.c.work_start.asc().nulls_last(), mo.c.batch_no)
+        )
+        return [dict(r) for r in (await self._session.execute(stmt)).mappings()]
+
+    async def previous_order_ids(self, order_id: int, step_no: int, *, limit: int) -> list[int]:
+        """같은 제품·공정에서 이 배치보다 먼저 시작한 배치 (가까운 순)."""
+        mo = ManufacturingOrder.__table__
+        ms = MoStep.__table__
+        bs = BrStep.__table__
+        pstd = ProductStandard.__table__
+        focus = (
+            select(bs.c.work_start, pstd.c.product_id, ms.c.process_id)
+            .select_from(bs)
+            .join(ms, and_(ms.c.order_id == bs.c.order_id, ms.c.step_no == bs.c.step_no))
+            .join(mo, mo.c.order_id == bs.c.order_id)
+            .join(pstd, pstd.c.ps_id == mo.c.ps_id)
+            .where(bs.c.order_id == order_id, bs.c.step_no == step_no)
+            .subquery("focus")
+        )
+        stmt = (
+            select(bs.c.order_id)
+            .select_from(bs)
+            .join(ms, and_(ms.c.order_id == bs.c.order_id, ms.c.step_no == bs.c.step_no))
+            .join(mo, mo.c.order_id == bs.c.order_id)
+            .join(pstd, pstd.c.ps_id == mo.c.ps_id)
+            .join(
+                focus,
+                and_(
+                    focus.c.product_id == pstd.c.product_id,
+                    focus.c.process_id == ms.c.process_id,
+                    bs.c.work_start < focus.c.work_start,
+                ),
+            )
+            .where(bs.c.order_id != order_id, bs.c.yield_pct.is_not(None))
+            .order_by(bs.c.work_start.desc())
+            .limit(limit)
+        )
+        return list(await self._session.scalars(stmt))
+
     # ── 유효성 평가 ──────────────────────────────────────────────────────────
 
     async def get_review(self, capa_id: int) -> Row | None:
@@ -113,6 +177,8 @@ class CapaRepository:
             select(r, reviewer.person_name.label("reviewer_name"))
             .outerjoin(reviewer, reviewer.person_id == r.reviewer_id)
             .where(r.capa_id == capa_id)
+            # upsert(Core)는 세션에 올라온 객체를 갱신하지 않는다 → 항상 DB 값으로 다시 채운다
+            .execution_options(populate_existing=True)
         )
         row = (await self._session.execute(stmt)).first()
         return {"review": row[0], "reviewer_name": row[1]} if row is not None else None

@@ -17,6 +17,7 @@ from app.models import (
     IncidentReport,
     ManufacturingOrder,
     MoStep,
+    RcaDataSource,
     RcaFiveWhy,
     RcaHypothesis,
     RcaReport,
@@ -260,4 +261,32 @@ async def add_eval_batch(
                 step_no=STEP,
                 order_id=order_id,
             )
+        )
+
+
+async def add_data_source(db: Database, *, rca_id: int = RCA) -> None:
+    """R1과 관련된 조사 데이터 (셋업 폐기) + 관련 없는 행 (보류)."""
+    async with db.transaction() as session:
+        await session.execute(
+            insert(RcaDataSource),
+            [
+                {
+                    "rca_id": rca_id,
+                    "source_system": "MES",
+                    "data_item": "셋업 폐기",
+                    "category_6m": "방법",
+                    "current_value": "24254정",
+                    "usual_value": "5700정",
+                    "factor_order": 1,
+                    "related_causes": "R1",
+                    "variable_name": "startup_waste_count",
+                },
+                {
+                    "rca_id": rca_id,
+                    "source_system": "LIMS",
+                    "data_item": "주성분 로트",
+                    "category_6m": "자재",
+                    "related_causes": "보류",
+                },
+            ],
         )
