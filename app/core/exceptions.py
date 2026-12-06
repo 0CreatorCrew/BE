@@ -55,6 +55,26 @@ class RcaConflictError(AppError):
     """지금 상태에서 RCA를 시작할 수 없음 (발생보고서 상태, 실행 중, CAPA로 잠김)."""
 
 
+class CapaNotFoundError(NotFoundError):
+    """없는 CAPA 조치·검토 이력 (발생보고서에 RCA나 채택 근본원인이 없는 경우 포함)."""
+
+    def __init__(self, incident_id: int, what: str = "CAPA review") -> None:
+        super().__init__(f"{what} for incident {incident_id} not found")
+        self.incident_id = incident_id
+
+
+class CapaConflictError(AppError):
+    """지금 상태에서 CAPA 요청을 처리할 수 없음.
+
+    발생보고서 상태가 CAPA 단계가 아님, 초안 작성 중, 이미 처리된 버전(`expected_revision` 불일치),
+    앞 단계 미승인, 이미 확정된 CAPA 계획.
+    """
+
+
+class CapaInputError(AppError):
+    """CAPA 요청 입력이 부족하거나 맞지 않음 (없는 담당자, 없는 원인·조치 등)."""
+
+
 class ChatThreadNotFoundError(NotFoundError):
     """없는 대화이거나 다른 사용자의 대화 (존재 여부를 드러내지 않는다)."""
 
