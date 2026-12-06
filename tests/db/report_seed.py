@@ -3,15 +3,20 @@
 배치 B1~B8 데이터는 `test_investigation_context._seed`를 그대로 쓴다.
 """
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from sqlalchemy import insert, update
 
 from app.db import Database
 from app.models import (
+    BatchRecord,
+    BrStep,
     CapaAction,
+    CapaEvalBatch,
     CapaPlan,
     IncidentReport,
+    ManufacturingOrder,
+    MoStep,
     RcaFiveWhy,
     RcaHypothesis,
     RcaReport,
@@ -198,5 +203,61 @@ async def add_capa(
                 ("펀치 셋업 절차 개정", "셋업 시간 모니터링"),
                 action_statuses,
                 strict=True,
+            )
+        )
+
+
+FOLLOWUP_ORDER = 9
+"""조치 후 평가 배치 B9 (같은 제품·타정 공정, B8 다음 날)."""
+
+
+async def add_followup_batch(
+    db: Database, order_id: int = FOLLOWUP_ORDER, *, yield_pct: float = 98.9
+) -> None:
+    """후속 배치 1개 (제조지시·공정 기준·기록서·타정 기록)."""
+    async with db.transaction() as session:
+        await session.execute(
+            insert(ManufacturingOrder).values(
+                order_id=order_id,
+                ps_id=1,
+                batch_no=f"B{order_id}",
+                batch_size=1,
+                batch_size_unit="정",
+                campaign_id=1,
+            )
+        )
+        await session.execute(
+            insert(MoStep).values(
+                step_no=STEP, order_id=order_id, yield_lower_limit=97.684, process_id=STEP
+            )
+        )
+        await session.execute(insert(BatchRecord).values(record_id=order_id, order_id=order_id))
+        await session.execute(
+            insert(BrStep).values(
+                step_no=STEP,
+                order_id=order_id,
+                yield_pct=yield_pct,
+                startup_waste_count=6000,
+                work_start=datetime(2021, 1, 1, 12) + timedelta(days=order_id),
+                work_end=datetime(2021, 1, 2, 4) + timedelta(days=order_id),
+            )
+        )
+
+
+async def add_eval_batch(
+    db: Database,
+    order_id: int = FOLLOWUP_ORDER,
+    *,
+    action_type: str = "시정조치",
+    rca_id: int = RCA,
+) -> None:
+    async with db.transaction() as session:
+        await session.execute(
+            insert(CapaEvalBatch).values(
+                action_type=action_type,
+                cause_no=1,
+                rca_id=rca_id,
+                step_no=STEP,
+                order_id=order_id,
             )
         )

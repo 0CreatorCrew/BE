@@ -154,3 +154,19 @@ def test_lifecycle_stages(status: str, expected: list[str]) -> None:
     stages = wf.lifecycle_stages(status)
     assert [name for name, _ in stages] == ["일탈 발생", "RCA", "CAPA", "일탈 완료"]
     assert [state for _, state in stages] == expected
+
+
+def test_action_codes_round_trip() -> None:
+    assert wf.action_code("시정조치", 1) == "CA-R1-01"
+    assert wf.action_code("예방조치", 12) == "PA-R12-01"
+    assert wf.parse_action_code("PA-R12-01") == ("예방조치", 12)
+    for bad in ("CA-R1-02", "XA-R1-01", "CA-1-01", "CA-Rx-01", ""):
+        assert wf.parse_action_code(bad) is None
+
+
+def test_evidence_lines() -> None:
+    assert wf.evidence_lines("설비 정비기록 EQ-1\n\n 시험 타정 기록 \n") == [
+        "설비 정비기록 EQ-1",
+        "시험 타정 기록",
+    ]
+    assert wf.evidence_lines(None) == []

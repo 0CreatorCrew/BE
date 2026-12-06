@@ -40,6 +40,7 @@ from app.schemas.notification import TYPE_LABELS
 from app.schemas.rca import RcaRunAccepted, RcaStartRequest
 from app.services import report_workflow as wf
 from app.services.rca_service import RcaService
+from app.services.report_access import lock_for
 
 logger = logging.getLogger(__name__)
 
@@ -102,8 +103,14 @@ class IncidentReportService:
             raise ReportInputError(f"These fields cannot be empty: {nulls}")
         async with self._database.transaction() as session:
             repo = self._repository(session)
-            incident = await self._lock_for(repo, incident_id, profile, _EDIT, "edit")
-            wf.require_version(request.version, incident.updated_at)
+            incident = await lock_for(
+                repo,
+                incident_id,
+                profile,
+                _EDIT,
+                "edit the incident report",
+                version=request.version,
+            )
 
             changes = {
                 f: getattr(request, f)
@@ -141,8 +148,14 @@ class IncidentReportService:
         self._rca.validate_model(request.model)
         async with self._database.transaction() as session:
             repo = self._repository(session)
-            incident = await self._lock_for(repo, incident_id, profile, _APPROVE, "approve")
-            wf.require_version(request.version, incident.updated_at)
+            incident = await lock_for(
+                repo,
+                incident_id,
+                profile,
+                _APPROVE,
+                "approve the incident report",
+                version=request.version,
+            )
             missing = wf.missing({f: getattr(incident, f) for f in REQUIRED_FIELDS})
             if missing:
                 raise ReportIncompleteError(missing)
@@ -186,24 +199,6 @@ class IncidentReportService:
             rca=rca,
             rca_error=rca_error,
         )
-
-    @staticmethod
-    async def _lock_for(
-        repo: IncidentRepository,
-        incident_id: int,
-        profile: UserProfile,
-        step: wf.Step,
-        what: str,
-    ) -> IncidentReport:
-        """잠금 → 404 → 권한 403 → 상태 409 순서로 확인한다."""
-        incident = await repo.lock(incident_id)
-        if incident is None:
-            raise ReportNotFoundError(incident_id, "Incident report")
-        wf.require_assignee(
-            profile, step.role, engineer_id=incident.engineer_id, qa_id=incident.qa_id
-        )
-        wf.require_status(incident.status, step, f"{what} the incident report")
-        return incident
 
 
 async def _check_people(repo: IncidentRepository, person_ids: list[int]) -> None:

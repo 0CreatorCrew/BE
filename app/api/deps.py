@@ -20,6 +20,7 @@ from app.repositories.rca_repository import RcaRepository
 from app.schemas.auth import UserProfile
 from app.services.agent_service import AgentService
 from app.services.auth_service import AuthService
+from app.services.capa_service import CapaService
 from app.services.chat_service import ChatService
 from app.services.health_service import HealthService
 from app.services.incident_report_service import IncidentReportService
@@ -242,3 +243,10 @@ async def get_rca_report_service(db: DatabaseDep) -> RcaReportService:
 
 
 RcaReportServiceDep = Annotated[RcaReportService, Depends(get_rca_report_service)]
+
+
+async def get_capa_service(db: DatabaseDep) -> CapaService:
+    return CapaService(db)
+
+
+CapaServiceDep = Annotated[CapaService, Depends(get_capa_service)]

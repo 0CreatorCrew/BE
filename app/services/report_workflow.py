@@ -131,9 +131,26 @@ def stage_owner_role(status: str) -> Role:
 _ACTION_PREFIX = {"시정조치": "CA", "예방조치": "PA"}
 
 
+_ACTION_TYPES = {prefix: action_type for action_type, prefix in _ACTION_PREFIX.items()}
+
+
 def action_code(action_type: str, cause_no: int) -> str:
     """조치 ID (CA-R1-01). 원인 1개당 유형별 조치는 1건이다."""
     return f"{_ACTION_PREFIX.get(action_type, 'XA')}-R{cause_no}-01"
+
+
+def parse_action_code(code: str) -> tuple[str, int] | None:
+    """조치 ID → (조치 유형, 원인 번호). 형식이 아니면 None."""
+    prefix, _, rest = code.partition("-R")
+    cause, _, seq = rest.partition("-")
+    if prefix not in _ACTION_TYPES or not cause.isdigit() or seq != "01":
+        return None
+    return _ACTION_TYPES[prefix], int(cause)
+
+
+def evidence_lines(text: str | None) -> list[str]:
+    """실행 증빙 참조(한 칸)를 줄 단위 항목으로 (화면: 실행 증빙 목록)."""
+    return [line.strip() for line in (text or "").splitlines() if line.strip()]
 
 
 # ── 권한·상태·버전 검사 ──────────────────────────────────────────────────────

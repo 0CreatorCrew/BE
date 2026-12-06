@@ -1,0 +1,160 @@
+"""CAPA 보고서·조치 이행 기록 DTO (화면: CAPA 보고서, 조치 이행 기록 모달).
+
+조치 ID는 저장하지 않고 유형 + 원인 번호로 만든다 (시정조치 R1 → CA-R1-01, 예방조치 → PA-R1-01).
+"""
+
+from datetime import date, datetime
+from decimal import Decimal
+
+from pydantic import BaseModel, Field
+
+from app.schemas.incident import PersonRef, ReportDocument, ReportUpdate
+
+
+class LinkedCause(BaseModel):
+    cause_no: int
+    label: str = Field(description="R1, R2 …")
+    category_6m: str
+    cause_desc: str
+
+
+class CapaActionPlan(BaseModel):
+    """1절 조치 계획 한 행."""
+
+    action_id: str = Field(description="CA-R1-01 | PA-R1-01")
+    action_type: str = Field(description="시정조치 | 예방조치")
+    cause_label: str
+    risk_desc: str = Field(description="연계 원인 / 위험")
+    action_desc: str
+    scope: str
+    department: str
+    due_date: date
+    eval_metric: str
+    eval_scope: str
+    eval_period: str
+    acceptance_criteria: str
+    assignee: PersonRef
+
+
+class CapaPlanSection(BaseModel):
+    """1 CAPA 조치 계획."""
+
+    filled: bool
+    capa_no: str
+    plan_version: str
+    written_date: date
+    owner: PersonRef
+    approver: PersonRef | None
+    approved_date: date | None
+    product_code: str
+    product_name: str
+    batch_no: str
+    incident_no: str
+    rca_no: str
+    root_causes: list[LinkedCause]
+    actions: list[CapaActionPlan]
+
+
+class CapaActionTracking(BaseModel):
+    action_id: str
+    status: str = Field(description="미착수 | 진행 중 | 완료 | 보류")
+    status_updated_date: date | None
+    actual_done_date: date | None
+    execution_evidence: list[str] = Field(description="실행 증빙 참조 (줄 단위)")
+    remark: str | None
+
+
+class CapaTrackingSection(BaseModel):
+    """2 실행 추적 및 이행 확인 (조치 수행 결과는 DB에 기록된다, 읽기 전용)."""
+
+    done_count: int
+    total: int
+    actions: list[CapaActionTracking]
+
+
+class EffectivenessSummary(BaseModel):
+    """3 유효성 평가 및 종결 (요약, 읽기 전용). 평가는 유효성 평가 보고서에서 한다."""
+
+    status_label: str
+    overall_judgment: str | None
+    review_opinion: str | None
+    reviewer: PersonRef | None
+    approved_at: datetime | None
+
+
+class CapaReportSections(BaseModel):
+    plan: CapaPlanSection
+    tracking: CapaTrackingSection
+    effectiveness: EffectivenessSummary
+
+
+class CapaReportResponse(BaseModel):
+    incident_id: int
+    capa_id: int
+    capa_no: str
+    status: str
+    status_label: str = Field(description="CAPA 보고서 상태 문구 (품질 담당자 작성 중 …)")
+    version: datetime
+    can_edit: bool
+    can_approve: bool = Field(description="작성 완료(승인) — 담당 품질 담당자")
+    missing_fields: list[str] = Field(description="작성 완료 전에 채워야 하는 칸 중 빈 칸")
+    documents: list[ReportDocument]
+    sections: CapaReportSections
+
+
+class CapaActionUpdate(BaseModel):
+    """조치 한 건의 바꿀 칸. NOT NULL 칸이라 null·빈 값은 422."""
+
+    action_id: str = Field(description="CA-R1-01 | PA-R1-01")
+    risk_desc: str | None = None
+    action_desc: str | None = None
+    scope: str | None = None
+    department: str | None = Field(default=None, max_length=50)
+    due_date: date | None = None
+    eval_metric: str | None = None
+    eval_scope: str | None = None
+    eval_period: str | None = None
+    acceptance_criteria: str | None = None
+    assignee_id: int | None = Field(default=None, ge=1)
+
+
+class CapaReportUpdate(ReportUpdate):
+    plan_version: str | None = Field(default=None, max_length=10)
+    actions: list[CapaActionUpdate] = Field(default_factory=list, max_length=40)
+
+
+class EvalBatch(BaseModel):
+    """조치 후 평가 배치 (후속 배치)."""
+
+    order_id: int
+    batch_no: str
+    step_no: int
+    yield_pct: Decimal | None
+    yield_lower_limit: Decimal
+    work_end: datetime | None
+
+
+class CapaActionRecord(BaseModel):
+    """조치 이행 기록 모달: 조치 정보 / 이행 내역 / 실행 증빙."""
+
+    action_id: str
+    action_type: str
+    cause_label: str
+    action_desc: str
+    status: str
+    actual_done_date: date | None
+    assignee: PersonRef
+    department: str
+    due_date: date
+    status_updated_date: date | None
+    remark: str | None
+    eval_batches: list[EvalBatch]
+    execution_evidence: list[str]
+
+
+class CapaActionListResponse(BaseModel):
+    incident_id: int
+    capa_no: str
+    done_count: int
+    total: int
+    items: list[CapaActionRecord]

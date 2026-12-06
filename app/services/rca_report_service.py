@@ -45,6 +45,7 @@ from app.schemas.rca_report import (
 )
 from app.services import report_workflow as wf
 from app.services.notification_service import build_report_text
+from app.services.report_access import lock_for
 
 logger = logging.getLogger(__name__)
 
@@ -101,8 +102,14 @@ class RcaReportService:
         async with self._database.transaction() as session:
             incidents = self._incidents(session)
             rca = self._rca(session)
-            incident = await _lock_for(incidents, incident_id, profile, _EDIT, "edit")
-            wf.require_version(request.version, incident.updated_at)
+            incident = await lock_for(
+                incidents,
+                incident_id,
+                profile,
+                _EDIT,
+                "edit the RCA report",
+                version=request.version,
+            )
             report = await self._report(session, incident_id)
             causes = {c.cause_no: c for c in await rca.list_root_causes(report.rca_id)}
 
@@ -154,8 +161,14 @@ class RcaReportService:
         """품질 담당자에게 보내기: 'RCA 보고서 검토 중' + 그 배치의 품질 담당자에게 알림."""
         async with self._database.transaction() as session:
             incidents = self._incidents(session)
-            incident = await _lock_for(incidents, incident_id, profile, _SUBMIT, "submit")
-            wf.require_version(request.version, incident.updated_at)
+            incident = await lock_for(
+                incidents,
+                incident_id,
+                profile,
+                _SUBMIT,
+                "submit the RCA report",
+                version=request.version,
+            )
             report = await self._report(session, incident_id)
             missing = wf.missing({f: getattr(report, f) for f in REQUIRED_FIELDS})
             if incident.qa_id is None:
@@ -201,8 +214,14 @@ class RcaReportService:
         """품질 담당자 승인 → 'CAPA 보고서 작성 중'."""
         async with self._database.transaction() as session:
             incidents = self._incidents(session)
-            incident = await _lock_for(incidents, incident_id, profile, _APPROVE, "approve")
-            wf.require_version(request.version, incident.updated_at)
+            incident = await lock_for(
+                incidents,
+                incident_id,
+                profile,
+                _APPROVE,
+                "approve the RCA report",
+                version=request.version,
+            )
             report = await self._report(session, incident_id)
             assert _APPROVE.next_status is not None
             await incidents.update_incident(incident_id, {"status": _APPROVE.next_status})
@@ -361,18 +380,6 @@ class RcaReportService:
                 ),
             ),
         )
-
-
-async def _lock_for(
-    repo: IncidentRepository, incident_id: int, profile: UserProfile, step: wf.Step, what: str
-) -> IncidentReport:
-    """잠금 → 404 → 권한 403 → 상태 409."""
-    incident = await repo.lock(incident_id)
-    if incident is None:
-        raise ReportNotFoundError(incident_id, "Incident")
-    wf.require_assignee(profile, step.role, engineer_id=incident.engineer_id, qa_id=incident.qa_id)
-    wf.require_status(incident.status, step, f"{what} the RCA report")
-    return incident
 
 
 def _check_length(key: str, value: str | None) -> None:
