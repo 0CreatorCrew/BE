@@ -56,6 +56,18 @@ FIVE_WHY_CONFIRMATIONS = ("확인", "추정")
 RCA_AGENT_RUN_STATUSES = ("running", "done", "failed", "cancelled")
 """rca_agent_run.status 값."""
 
+CAPA_AGENT_RUN_STATUSES = ("running", "done", "failed", "cancelled")
+"""capa_agent_run.status 값."""
+
+CAPA_ACTION_TYPES = ("시정조치", "예방조치")
+"""capa_action.action_type 저장값. 화면의 CA·PA는 API에서 바꾼다."""
+
+CAPA_REVISION_STAGES = ("초안", "평가 계획")
+"""capa_action_revision.stage 값. 단계마다 승인을 따로 받는다."""
+
+CAPA_REVISION_STATUSES = ("검토 대기", "승인", "반려")
+"""capa_action_revision.status 값."""
+
 
 def _in(column: str, values: tuple[str, ...]) -> str:
     return f"{column} IN (" + ", ".join(f"'{v}'" for v in values) + ")"
@@ -558,3 +570,91 @@ class CapaEvalBatch(Base):
     rca_id: Mapped[int] = mapped_column(Integer, comment="RCA ID")
     step_no: Mapped[int] = mapped_column(Integer, comment="공정 순서")
     order_id: Mapped[int] = mapped_column(Integer, comment="제조 ID")
+
+
+class CapaAgentRun(Base):
+    """CAPA Agent 실행 기록"""
+
+    __tablename__ = "capa_agent_run"
+    __table_args__ = (
+        PrimaryKeyConstraint("run_id", name="capa_agent_run_pkey"),
+        ForeignKeyConstraint(["rca_id"], ["rca_report.rca_id"], name="capa_agent_run_rca_id_fkey"),
+        UniqueConstraint("rca_id", "run_no", name="capa_agent_run_rca_id_key"),
+        CheckConstraint(_in("status", CAPA_AGENT_RUN_STATUSES), name="status"),
+    )
+
+    run_id: Mapped[uuid.UUID] = mapped_column(Uuid, comment="실행 ID")
+    rca_id: Mapped[int] = mapped_column(Integer, comment="RCA ID")
+    run_no: Mapped[int] = mapped_column(Integer, comment="실행 회차")
+    status: Mapped[str] = mapped_column(String(10), comment="실행 상태")
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=text("CURRENT_TIMESTAMP"), comment="시작 일시"
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True, comment="종료 일시"
+    )
+    steps: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, server_default=text("'[]'::jsonb"), comment="한 일 목록"
+    )
+
+
+class CapaActionRevision(Base):
+    """CAPA 조치 검토 이력"""
+
+    __tablename__ = "capa_action_revision"
+    __table_args__ = (
+        PrimaryKeyConstraint(
+            "action_type", "cause_no", "rca_id", "stage", "seq", name="capa_action_revision_pkey"
+        ),
+        ForeignKeyConstraint(
+            ["cause_no", "rca_id"],
+            ["rca_root_cause.cause_no", "rca_root_cause.rca_id"],
+            name="capa_action_revision_cause_no_fkey",
+        ),
+        ForeignKeyConstraint(
+            ["run_id"], ["capa_agent_run.run_id"], name="capa_action_revision_run_id_fkey"
+        ),
+        ForeignKeyConstraint(
+            ["reviewer_id"], ["people.person_id"], name="capa_action_revision_reviewer_id_fkey"
+        ),
+        CheckConstraint(_in("action_type", CAPA_ACTION_TYPES), name="action_type"),
+        CheckConstraint(_in("stage", CAPA_REVISION_STAGES), name="stage"),
+        CheckConstraint(_in("status", CAPA_REVISION_STATUSES), name="status"),
+        CheckConstraint("seq >= 1", name="seq"),
+        CheckConstraint("revision >= 1", name="revision"),
+        CheckConstraint(
+            "status <> '반려' OR (reason IS NOT NULL AND btrim(reason) <> '')", name="reason"
+        ),
+    )
+
+    action_type: Mapped[str] = mapped_column(String(10), comment="조치 유형")
+    cause_no: Mapped[int] = mapped_column(Integer, comment="원인 번호")
+    rca_id: Mapped[int] = mapped_column(Integer, comment="RCA ID")
+    stage: Mapped[str] = mapped_column(String(10), comment="검토 단계")
+    seq: Mapped[int] = mapped_column(Integer, comment="이벤트 순번")
+    revision: Mapped[int] = mapped_column(Integer, comment="버전")
+    status: Mapped[str] = mapped_column(String(10), comment="검토 상태")
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True, comment="반려 사유")
+    risk_desc: Mapped[str | None] = mapped_column(Text, nullable=True, comment="연계 원인 / 위험")
+    action_desc: Mapped[str | None] = mapped_column(Text, nullable=True, comment="조치 내용")
+    scope: Mapped[str | None] = mapped_column(Text, nullable=True, comment="적용 범위")
+    containment_proposal: Mapped[str | None] = mapped_column(
+        Text, nullable=True, comment="즉시조치 제안"
+    )
+    eval_metric: Mapped[str | None] = mapped_column(Text, nullable=True, comment="평가 지표 / 방법")
+    eval_scope: Mapped[str | None] = mapped_column(
+        Text, nullable=True, comment="관찰 범위 / 데이터"
+    )
+    eval_period: Mapped[str | None] = mapped_column(Text, nullable=True, comment="관찰기간 / 주기")
+    acceptance_criteria: Mapped[str | None] = mapped_column(
+        Text, nullable=True, comment="사전 합격기준 제안"
+    )
+    rationale: Mapped[str | None] = mapped_column(Text, nullable=True, comment="제안 이유")
+    evidence: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, server_default=text("'[]'::jsonb"), comment="근거 목록"
+    )
+    run_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True, comment="실행 ID")
+    reviewer_id: Mapped[int | None] = mapped_column(Integer, nullable=True, comment="검토자 ID")
+    recorded_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=text("CURRENT_TIMESTAMP"), comment="기록 일시"
+    )

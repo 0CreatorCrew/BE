@@ -13,6 +13,8 @@ from app.models.batch_record import (
 from app.models.chat import ChatThread
 from app.models.incident import (
     CapaAction,
+    CapaActionRevision,
+    CapaAgentRun,
     CapaEvalBatch,
     CapaPlan,
     CompletionReport,
@@ -67,6 +69,8 @@ __all__ = [
     "BrTabletingSummary",
     "Campaign",
     "CapaAction",
+    "CapaActionRevision",
+    "CapaAgentRun",
     "CapaEvalBatch",
     "CapaPlan",
     "ChatThread",
