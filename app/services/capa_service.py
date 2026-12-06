@@ -472,7 +472,7 @@ class CapaService:
     ) -> ActionReview:
         """검토 대기 버전을 승인한다. 초안이면 승인된 조치로 평가 계획을 바로 쓰기 시작한다."""
         return await self._decide(
-            incident_id, action_type, cause_no, stage, request.expected_revision, person_id,
+            incident_id, action_type, cause_no, stage, request, person_id,
             status=APPROVED, reason=None,
         )  # fmt: skip
 
@@ -487,7 +487,7 @@ class CapaService:
     ) -> ActionReview:
         """검토 대기 버전을 반려한다. 반려 사유를 넣어 바로 다시 쓰기 시작한다 (새 버전)."""
         return await self._decide(
-            incident_id, action_type, cause_no, stage, request.expected_revision, person_id,
+            incident_id, action_type, cause_no, stage, request, person_id,
             status=REJECTED, reason=request.reason,
         )  # fmt: skip
 
@@ -497,12 +497,14 @@ class CapaService:
         action_type: ActionType,
         cause_no: int,
         stage: Stage,
-        expected_revision: int,
+        request: ApproveRequest,
         person_id: int,
         *,
         status: str,
         reason: str | None,
     ) -> ActionReview:
+        self._check_model(request.model)
+        expected_revision = request.expected_revision
         follow_up: tuple[int, CapaRun, list[CapaTask]] | None = None
         try:
             async with self._database.transaction() as session:
@@ -546,7 +548,7 @@ class CapaService:
             ) from exc
         if follow_up is not None:
             rca_id, run, tasks = follow_up
-            self._spawn(incident_id, rca_id, run, tasks, None, person_id)
+            self._spawn(incident_id, rca_id, run, tasks, request.model, person_id)
         logger.info(
             "capa decision",
             extra={"incident_id": incident_id, "decision": status, "stage": stage},

@@ -111,6 +111,9 @@ class ApproveRequest(BaseModel):
         ge=1,
         description="사용자가 본 버전. 그새 바뀌었으면 409 (같은 버전을 두 화면에서 처리 방지)",
     )
+    model: AllModelEnum | None = Field(
+        default=None, description="이어서 쓰는 평가 계획·재작성에 쓸 모델. 생략하면 기본 모델"
+    )
 
 
 class RejectRequest(ApproveRequest):

@@ -19,6 +19,7 @@ from app.core.embeddings import get_embedder
 from app.core.logging_config import configure_logging
 from app.core.tracing import tracing
 from app.db import database, vector_database
+from app.services.capa_service import capa_runs
 from app.services.chat_service import chat_turns
 from app.services.rca_service import rca_runs
 
@@ -57,8 +58,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             agent_registry.attach_memory(memory.checkpointer, memory.store)
             yield
     finally:
-        # 남은 RCA 실행을 cancelled로 기록하고 남은 채팅 턴을 닫은 뒤 DB 연결을 닫는다.
+        # 남은 RCA·CAPA 실행을 cancelled로 기록하고 남은 채팅 턴을 닫은 뒤 DB 연결을 닫는다.
         await rca_runs.cancel_all()
+        await capa_runs.cancel_all()
         await chat_turns.cancel_all()
         tracing.shutdown()
         await database.disconnect()
