@@ -512,6 +512,8 @@ GET  /rca/{id}/evidence?category_6m=방법
   `RCA_RUN_TIMEOUT_SECONDS`가 지나도 running인 실행(워커가 죽은 경우)은 시작·진행 조회 때 `failed`로 정리한다.
 - 다시 분석: 가설·5 Why·근본원인·조사 데이터는 교체하고 `root_cause:*` 편집 기록도 지운다.
   보고서 서술 칸은 `rca_report_field_edit`에 있는 칸(사람이 고친 칸)이면 덮어쓰지 않는다.
+- 담당부서(`rca_report.department`)는 LLM이 쓰지 않는다. 발생보고서의 관할 부서(`incident_report.department`, 승인 필수 칸)를
+  `InvestigationContext.focus.department` → `RcaResult.department`로 그대로 옮긴다. 사람이 고친 부서는 다시 분석해도 유지한다.
 - 설정: `RCA_MAX_TOOL_CALLS_PER_HYPOTHESIS`(configurable `rca_max_tool_calls`), `RCA_MAX_CONCURRENCY`(동시 5 Why 수), `RCA_RUN_TIMEOUT_SECONDS`,
   `RCA_PROGRESS_POLL_SECONDS`(진행 SSE의 DB 확인 간격).
 
