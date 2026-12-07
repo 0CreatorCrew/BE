@@ -50,6 +50,12 @@ class ProductCodeNotFoundError(NotFoundError):
         self.product_code = product_code
 
 
+class BatchNotFoundError(NotFoundError):
+    def __init__(self, batch_no: str) -> None:
+        super().__init__(f"배치를 찾을 수 없습니다 (배치 번호 {batch_no})")
+        self.batch_no = batch_no
+
+
 class IncidentNotFoundError(NotFoundError):
     def __init__(self, incident_id: int) -> None:
         super().__init__(f"사건을 찾을 수 없습니다 (사건 ID {incident_id})")
