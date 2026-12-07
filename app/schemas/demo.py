@@ -17,4 +17,7 @@ class DemoBatchLoaded(BaseModel):
     yield_lower_limit: Decimal
     yield_upper_limit: Decimal | None
     judgment: YieldJudgment = Field(description="하한 미달·상한 초과면 수율 일탈")
+    incident_id: int | None = Field(
+        description="자동 작성한 발생보고서 초안의 사건 ID. 범위 내면 null"
+    )
     notified: list[int] = Field(description="수율 일탈 알림을 받은 사람 (people.person_id)")

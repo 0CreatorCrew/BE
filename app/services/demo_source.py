@@ -31,6 +31,7 @@ LOG_COLUMNS = {
 }
 """br_tableting_log 열 → CSV 열."""
 
+CHIPPED_ITEM = "powder_interval_chipped"
 ROOM_ITEMS = {
     "powder_room_temp": "temp_c",
     "powder_room_rh": "rh_pct",
@@ -71,6 +72,14 @@ class DemoTrace:
     def yield_pct(self) -> Decimal:
         return (Decimal(100) * self.good_qty / self.batch_size).quantize(
             Decimal("0.001"), ROUND_HALF_UP
+        )
+
+    def chipped_between(self, start: datetime, end: datetime) -> int:
+        """그 사이에 관측한 깨짐 수량."""
+        return sum(
+            int(r["measured_value"])
+            for r in self.ipc
+            if r["item_code"] == CHIPPED_ITEM and start <= r["tested_at"] <= end
         )
 
     @property
@@ -189,7 +198,7 @@ def _chipped_ipc(samples: list[Row]) -> Iterator[dict[str, Any]]:
     """구간별 깨짐 수량 (관측마다 1건)."""
     for row in samples:
         yield _ipc(
-            "powder_interval_chipped",
+            CHIPPED_ITEM,
             int(row["sample_seq"] or 0),
             Decimal(row["chipping_reject_qty_interval"] or 0),
             _at(row["timestamp"]),

@@ -6,7 +6,10 @@ from httpx import AsyncClient
 from app import main
 from app.core.config import Settings
 from app.db import Database
-from tests.db.test_seed import SeedDb, _login, seed_database, seed_db  # noqa: F401 (fixture)
+from app.services import report_workflow as wf
+from app.services.rca_service import rca_runs
+from tests.db.test_rca import rca_registry  # noqa: F401 (fixture)
+from tests.db.test_seed import SeedDb, _login, _ok, seed_database, seed_db  # noqa: F401 (fixture)
 
 pytestmark = pytest.mark.anyio
 
@@ -70,6 +73,7 @@ async def test_loaded_batches_equal_dump_sql(
     assert (body["judgment"], body["notified"]) == ("하한 미달", [7, 8])
     normal = await _load(client, "852")
     assert (normal["judgment"], normal["notified"]) == ("범위 내", [])
+    assert normal["incident_id"] is None
     for batch_no, tables in expected.items():
         actual = _batch_records(seed_db, batch_no)
         for table, rows in tables.items():
@@ -93,6 +97,36 @@ async def test_851_notifies_engineer_and_qa(
         assert alert["title"] == "수율 일탈, Batch 851"
         assert alert["summary"] == "타정 수율 94.002, 하한 95.000 아래"
         assert alert["yield_detail"]["shortfall"] == "0.998"
+
+
+async def test_851_draft_is_complete_and_approvable(
+    client: AsyncClient,
+    seed_db: SeedDb,  # noqa: F811
+    seed_database: Database,  # noqa: F811
+    rca_registry: None,  # noqa: F811
+) -> None:
+    seed_db.load(1)
+    await _login(client, "pro")
+    incident_id = (await _load(client))["incident_id"]
+    alert = (await client.get("/api/v1/notifications")).json()["items"][0]
+    assert alert["target"]["incident_id"] == incident_id
+
+    report = await _ok(client, "GET", f"/incidents/{incident_id}/report")
+    assert report["missing_fields"] == []
+    assert report["can_approve"] is True
+    sections = report["sections"]
+    assert {name: s["filled"] for name, s in sections.items()} == dict.fromkeys(sections, True)
+    basic = sections["basic"]
+    assert (basic["batch_no"], basic["process_name"]) == ("851", "타정")
+    assert (basic["reporter"]["person_name"], basic["department"]) == ("김민준", "타정 공정팀")
+    assert basic["equipment_name"]
+    assert sections["yield_basis"]["judgment"] == "하한 미달"
+    assert sections["occurrence"]["compare_batch_count"] == 1
+
+    await _ok(client, "POST", f"/incidents/{incident_id}/approve")
+    await rca_runs.wait(incident_id)
+    report = await _ok(client, "GET", f"/rca/{incident_id}/report")
+    assert report["status"] == wf.RCA_WRITING
 
 
 async def test_yield_above_upper_limit_is_deviation(

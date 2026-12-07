@@ -1,6 +1,7 @@
 """시연 배치 적재. 값은 서비스가 만들고 여기서는 넣기만 한다."""
 
 from collections.abc import Sequence
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import Numeric, cast, func, insert, literal, select, text
@@ -9,12 +10,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import (
     BatchRecord,
     BrMaterialUsage,
+    BrStep,
     BrStepEquipment,
     BrTabletingLog,
     BrTabletingSummary,
+    IncidentReport,
     IpcItem,
     ManufacturingOrder,
     MoStep,
+    People,
     Process,
 )
 
@@ -56,6 +60,22 @@ class DemoRepository:
             .limit(1)
         )
 
+    async def get_yield(self, order_id: int, step_no: int) -> Decimal | None:
+        return await self._session.scalar(
+            select(BrStep.yield_pct).where(BrStep.order_id == order_id, BrStep.step_no == step_no)
+        )
+
+    async def get_max_ejection(self, order_id: int, step_no: int) -> Decimal | None:
+        log = BrTabletingLog
+        return await self._session.scalar(
+            select(func.max(log.ejection)).where(log.order_id == order_id, log.step_no == step_no)
+        )
+
+    async def get_department(self, person_id: int | None) -> str | None:
+        return await self._session.scalar(
+            select(People.department).where(People.person_id == person_id)
+        )
+
     async def list_lots(self, order_id: int) -> list[Row]:
         """배치가 쓴 원료 로트."""
         stmt = (
@@ -80,6 +100,10 @@ class DemoRepository:
 
     async def insert_record(self, values: Row) -> int:
         stmt = insert(BatchRecord).values(values).returning(BatchRecord.record_id)
+        return await self._session.scalar(stmt)
+
+    async def insert_incident(self, values: Row) -> int:
+        stmt = insert(IncidentReport).values(values).returning(IncidentReport.incident_id)
         return await self._session.scalar(stmt)
 
     async def insert_tableting_summary(
