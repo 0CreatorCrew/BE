@@ -243,7 +243,7 @@ data: {"type":"notification","content":{"notification_id":3,"recipient_id":7,"ty
 | GET | `/api/v1/incidents/summary` | 역할별 처리 대기 카드 (대기/전체) |
 | GET | `/api/v1/incidents/{id}/lifecycle` | 수율 대시보드 단계(일탈 발생·RCA·CAPA·일탈 완료)·보고서 5종 상태·CAPA 요약 |
 | GET · PATCH | `/api/v1/incidents/{id}/report` | 발생보고서 상세 · 부분 저장 (공정 엔지니어) |
-| POST | `/api/v1/incidents/{id}/approve` | 발생보고서 승인 → RCA 자동 시작 (202, 시작 실패는 `rca_error`) |
+| POST | `/api/v1/incidents/{id}/approve` | 발생보고서 승인 → RCA 자동 시작 (202, 시작 실패는 `rca_error`). RCA가 실패하면 다시 호출해 재분석 |
 | GET · PATCH | `/api/v1/rca/{id}/report` | RCA 보고서 상세(칸별 editable·edited·locked) · 편집 (공정 엔지니어) |
 | POST | `/api/v1/rca/{id}/report/submit` | 품질 담당자에게 보내기 (담당 QA에게 알림) |
 | POST | `/api/v1/rca/{id}/report/approve` | RCA 승인 (품질 담당자) → CAPA 보고서 작성 중 |
@@ -259,6 +259,9 @@ data: {"type":"notification","content":{"notification_id":3,"recipient_id":7,"ty
   저장(`PATCH`)은 보낸 칸 중 바뀐 칸만 씁니다.
 - 오류: 401 미로그인, 403 역할·담당자 아님, 404 없는 사건·보고서, 409 상태가 맞지 않음·중복 승인·버전 충돌,
   422 입력 오류·필수 칸 누락(body `missing_fields`).
+- RCA 실패: 승인은 RCA를 시작하고 바로 202를 주므로, 분석 실패는 `GET /api/v1/rca/{id}/events`(또는 `/progress`)의
+  `run.status`가 `failed`·`cancelled`인지로 압니다. 이때 승인 API에 같은 요청을 다시 보내면 RCA만 다시 시작합니다.
+  실행 중이면 409 `rca_running`이므로 진행 화면으로 연결합니다. 원인이 남아 있으면 또 실패하므로 자동으로 반복 호출하지 않습니다.
 - 이미 데이터가 있는 DB에는 `data/alter/2026-12-06_report_workflow.sql`을 적용하고, 진행 중인 사건마다
   `engineer_id`·`qa_id`를 채웁니다 (비어 있으면 아무도 저장·승인할 수 없음).
 

@@ -689,6 +689,7 @@ GET  /notifications/events      SSE (DB 폴링, Last-Event-ID → after_id → �
 | 동작 | API | 누가 (역할 + 배치 담당자) | 상태 | 부수 효과 |
 |---|---|---|---|---|
 | 발생보고서 승인 | `POST /incidents/{id}/approve` (202) | 공정 엔지니어 (`engineer_id`) | `발생보고서 작성 중`·`확인 중` → `RCA 진행 중` | 승인자·승인 일시. **커밋 뒤** `RcaService.start` (실패는 `rca_error`) |
+| RCA 다시 시작 | `POST /incidents/{id}/approve` 재호출 (202) | 공정 엔지니어 | `RCA 진행 중` 그대로 | RCA가 실패·취소됐거나 시작되지 않은 사건. 승인 기록은 유지, version 비교 없음. 실행 중이면 409 `rca_running` |
 | (RCA 끝남) | — | — | → `RCA 보고서 작성 중` | 기존 RCA 실행 |
 | RCA 발송 | `POST /rca/{id}/report/submit` | 공정 엔지니어 | → `RCA 보고서 검토 중` | `ended_at`, `qa_id`에게 `RCA 보고서` 알림 |
 | RCA 승인 | `POST /rca/{id}/report/approve` | 품질 담당자 (`qa_id`) | → `CAPA 보고서 작성 중` | CAPA 초안은 범위 밖 (없으면 CAPA API 404) |
@@ -716,6 +717,8 @@ GET  /notifications/events      SSE (DB 폴링, Last-Event-ID → after_id → �
   상세 응답에도 `missing_fields`·`can_edit`·`can_approve`가 있어 화면이 버튼을 미리 막는다.
 - **트랜잭션**: 보고서 서비스는 `Database.transaction()`으로 호출마다 짧게 커밋한다 (목록 `IncidentService`만 요청 세션).
   발생보고서 승인은 커밋한 뒤 `RcaService.start`를 부른다 — 같은 트랜잭션이면 `start`의 incident `FOR UPDATE`와 교착한다.
+- **RCA 실패**: 사건 상태는 `RCA 진행 중`에 두고 승인을 되돌리지 않는다 (승인 기록과 상태가 어긋나고 승인된 보고서가 다시 편집된다).
+  화면에는 최신 `rca_agent_run.status`로 `RCA 분석 실패`와 `can_approve=true`를 보여 준다. 서버는 자동 재시도하지 않는다.
 - **RCA 보고서 편집**: 서술 칸(`REPORT_FIELDS`)과 `root_cause:{n}:cause_desc`만. 고친 칸은 `rca_report_field_edit`에 남고
   (`state = edited`) RCA를 다시 분석해도 덮어쓰지 않는다. 가설·5 Why·채택 근거는 `locked` (편집 시 422). RCA 실행 중이면 409.
 - **조치 ID**: `CA-R{n}-01`(시정)·`PA-R{n}-01`(예방) — 원인 1개당 유형별 1건 (`wf.action_code`·`parse_action_code`).

@@ -283,5 +283,5 @@ class IncidentApproveResponse(CustomModel):
     approver: PersonRef
     rca: RcaRunAccepted | None = Field(description="자동으로 시작한 RCA 실행")
     rca_error: str | None = Field(
-        description="RCA 자동 시작 실패 사유. `POST /rca/{incident_id}`로 다시 시작할 수 있다"
+        description="RCA 자동 시작 실패 사유. 승인을 다시 호출하면 RCA만 다시 시작한다"
     )
