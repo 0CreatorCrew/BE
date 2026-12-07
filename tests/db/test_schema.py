@@ -78,12 +78,17 @@ def test_table_matches_orm(inspector, table_name: str) -> None:
     assert db_checks == orm_checks
 
 
+def _migration_sql(name: str) -> str:
+    """ALTER 스크립트. psql 메타 명령(`\\set` 등)은 서버가 모르는 문법이라 뺀다."""
+    from tests.db.conftest import SCHEMA_SQL
+
+    lines = (SCHEMA_SQL.parent / "alter" / name).read_text().splitlines()
+    return "\n".join(line for line in lines if not line.startswith("\\"))
+
+
 def test_user_session_migration_preserves_existing_rows(postgres_url: URL) -> None:
     import psycopg
 
-    from tests.db.conftest import SCHEMA_SQL
-
-    migration = SCHEMA_SQL.parent / "alter" / "2026-12-04_user_session.sql"
     # 임시 테이블이 public의 동명 테이블보다 먼저 해석된다. 실제 적용 SQL을 그대로 실행한다.
     with psycopg.connect(
         **postgres_url.translate_connect_args(username="user", database="dbname"), autocommit=True
@@ -92,7 +97,7 @@ def test_user_session_migration_preserves_existing_rows(postgres_url: URL) -> No
         conn.execute("CREATE TEMP TABLE chat_thread (user_id varchar(100))")
         conn.execute("INSERT INTO people VALUES (1), (2)")
         conn.execute("INSERT INTO chat_thread VALUES ('1')")
-        conn.execute(migration.read_text())
+        conn.execute(_migration_sql("2026-12-04_user_session.sql"))
         assert (
             conn.execute("SELECT login_id, pwd_hash FROM people").fetchall() == [(None, None)] * 2
         )
