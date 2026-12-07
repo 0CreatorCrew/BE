@@ -1194,7 +1194,7 @@ app = FastAPI(
 | 칸 | 내용 |
 |---|---|
 | `detail` | 항상 **한국어 문자열**. 화면에 그대로 보여 줄 수 있다 |
-| `code` | 같은 상태 코드의 원인 구별. RCA 시작 409: `rca_running`·`rca_locked`·`rca_invalid_status` |
+| `code` | 같은 상태 코드의 원인 구별. RCA 시작 409: `rca_running`·`rca_locked`·`rca_invalid_status`, 보고서 저장·승인 409: `version_mismatch` |
 | `errors` | 입력 검증 실패(422)에서 문제가 된 칸 `{loc, type, msg}`. **입력값(`input`·`ctx`)은 넣지 않는다** (비밀번호 노출) |
 | `missing_fields` | 승인에 필요한데 빈 보고서 칸 (422) |
 

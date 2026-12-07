@@ -189,7 +189,8 @@ def require_version(expected: datetime, actual: datetime) -> None:
     """낙관적 잠금. 화면이 읽은 version(incident_report.updated_at)이 지금 값과 같아야 한다."""
     if to_naive_kst(expected) != to_naive_kst(actual):
         raise ReportConflictError(
-            "다른 사람이 먼저 저장했습니다. 새로 불러온 뒤 다시 시도해 주세요."
+            "보고서가 그 사이 바뀌었습니다. 새로 불러와 받은 version으로 다시 시도해 주세요.",
+            code="version_mismatch",
         )
 
 

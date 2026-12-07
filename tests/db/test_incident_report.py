@@ -232,5 +232,6 @@ async def test_approve_with_stale_version_conflicts(
 
     stale = await client.post(f"{URL}/approve", json={"version": report["version"]})
     assert stale.status_code == 409
+    assert stale.json()["code"] == "version_mismatch"
     incident = await _incident(database)
     assert (incident.status, incident.approver_id) == (wf.INCIDENT_REVIEW, None)

@@ -37,6 +37,8 @@ services:
       PGUSER: ${POSTGRES_USER}
       PGPASSWORD: ${POSTGRES_PASSWORD}
       PGDATABASE: ${POSTGRES_DB}
+      # run은 TTY를 붙여 결과 표가 less로 열리고 커밋 전에 멈춘다.
+      PSQL_PAGER: cat
       # 비어 있으면 dump.sql이 안내와 함께 중단한다.
       SEED_ENGINEER_PWD_HASH: ${SEED_ENGINEER_PWD_HASH:-}
       SEED_QA_PWD_HASH: ${SEED_QA_PWD_HASH:-}

@@ -79,11 +79,29 @@ Docker만 있으면 어느 컴퓨터에서나 같은 수율 일탈 시나리오�
 ```bash
 docker compose up -d
 docker compose run --rm seed 1   # 716·717·718·850 (717은 종결된 일탈 사건)
-docker compose run --rm seed 2   # 851 수율 일탈 → 공정 엔지니어 알림 + 발생보고서
-docker compose run --rm seed 3   # 852 수율 회복
+# 비교용 과거 배치 24개 (제품 13은 838~849, 제품 17은 704~715) — RCA 통계 분석용
+docker compose run --rm --entrypoint psql seed -X -v ON_ERROR_STOP=1 -f powder_trace/04_history_batches.sql
+uv run uvicorn app.main:app      # 서버 실행
 ```
 
-같은 단계를 다시 실행해도 데이터가 늘지 않습니다. 스키마가 바뀌었다는 안내가 나오면 `docker compose down -v`(**데이터 삭제**) 후 처음부터 실행합니다. `data/alter`의 SQL은 RDS용이므로 실행하지 않습니다.
+3. 시연은 아래 순서로 진행합니다. `seed 2`·`seed 3`은 시연 도중 **새 터미널**에서 실행합니다.
+
+| 순서 | 할 일 | API | 결과 |
+|---|---|---|---|
+| 1 | `pro`로 로그인 | `POST /api/v1/auth/login` | 717만 `완료`, 안 읽은 알림 없음 |
+| 2 | `docker compose run --rm seed 2` | — | 851 수율 94.002%(하한 95%), `pro`에게 일탈 알림 |
+| 3 | 알림 확인 | `GET /api/v1/notifications` | `target.incident_id`(851 사건, 예: `2`) |
+| 4 | 발생보고서 확인 | `GET /api/v1/incidents/{id}/report` | `version` 값을 복사 |
+| 5 | 발생보고서 승인 | `POST /api/v1/incidents/{id}/approve` (`version`) | 202, RCA 자동 시작 |
+| 6 | RCA 진행 확인 (최대 15분) | `GET /api/v1/rca/{id}/progress` | 끝나면 `RCA 보고서 작성 중` |
+| 7 | RCA 결과·보고서 확인·수정 | `GET /api/v1/rca/{id}`, `GET /api/v1/rca/{id}/report` | |
+| 8 | RCA 보고서 발송 | `POST /api/v1/rca/{id}/report/submit` | `qa`에게 검토 요청 알림 |
+| 9 | `qa`로 로그인 → 알림·보고서 확인 | `GET /api/v1/notifications`, `GET /api/v1/rca/{id}/report` | |
+| 10 | RCA 승인 | `POST /api/v1/rca/{id}/report/approve` | `CAPA 보고서 작성 중` |
+| 11 | `docker compose run --rm seed 3` | — | 852 수율 98.3%로 회복 |
+| 12 | 717 사건 열기 | | CAPA·유효성 평가·완료보고서 시연 |
+
+같은 단계를 다시 실행해도 데이터가 늘지 않습니다. 과거 배치는 `powder_trace/05_remove_history_batches.sql`로 지웁니다. 스키마가 바뀌었다는 안내가 나오면 `docker compose down -v`(**데이터 삭제**) 후 처음부터 실행합니다. `data/alter`의 SQL은 RDS용이므로 실행하지 않습니다.
 
 | 로그인 ID | 역할 | 시연에서 하는 일 |
 |---|---|---|
@@ -255,7 +273,7 @@ data: {"type":"notification","content":{"notification_id":3,"recipient_id":7,"ty
 | GET · PATCH | `/api/v1/completion/{id}` | 완료보고서 상세 · QA 검토 편집 |
 | POST | `/api/v1/completion/{id}/approve` | 작성 완료 → 사건 종결 |
 
-- 저장·승인 body에는 상세 응답의 `version`을 그대로 보냅니다. 다른 사람이 먼저 저장했으면 409 → 다시 읽고 재시도합니다.
+- 저장·승인 body에는 상세 응답의 `version`을 그대로 보냅니다. version이 최신이 아니면 409 `code: version_mismatch` → 다시 읽고 재시도합니다 (마이크로초까지 그대로).
   저장(`PATCH`)은 보낸 칸 중 바뀐 칸만 씁니다.
 - 오류: 401 미로그인, 403 역할·담당자 아님, 404 없는 사건·보고서, 409 상태가 맞지 않음·중복 승인·버전 충돌,
   422 입력 오류·필수 칸 누락(body `missing_fields`).
