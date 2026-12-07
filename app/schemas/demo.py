@@ -4,6 +4,8 @@ from decimal import Decimal
 
 from pydantic import BaseModel, Field
 
+from app.schemas.incident import YieldJudgment
+
 
 class DemoBatchLoaded(BaseModel):
     """적재한 시연 배치."""
@@ -14,3 +16,5 @@ class DemoBatchLoaded(BaseModel):
     yield_pct: Decimal = Field(description="공정 수율(%)")
     yield_lower_limit: Decimal
     yield_upper_limit: Decimal | None
+    judgment: YieldJudgment = Field(description="하한 미달·상한 초과면 수율 일탈")
+    notified: list[int] = Field(description="수율 일탈 알림을 받은 사람 (people.person_id)")

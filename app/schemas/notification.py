@@ -133,7 +133,8 @@ class YieldDetail(BaseModel):
     yield_pct: Decimal = Field(description="감지 당시 실제 수율(%)")
     yield_lower_limit: Decimal = Field(description="적용 하한(%)")
     shortfall: Decimal | None = Field(
-        description="하한 대비 부족분 = 적용 하한 − 실제 수율 (%p). 수율 일탈만, 이상 추세는 null"
+        description="하한 대비 부족분 = 적용 하한 − 실제 수율 (%p). "
+        "하한에 못 미친 수율 일탈만. 이상 추세·상한 초과는 null"
     )
     unit: Literal["%p"] = "%p"
 

@@ -2,11 +2,14 @@
 
 `data/dump.sql` 2·3단계(851·852)를 psql 없이 API로 넣는다. 타정 기록은 같은 CSV에서 읽고,
 제품·캠페인·담당자·설비·원료 로트·공정 목록은 먼저 적재된 배치 850의 것을 그대로 쓴다.
+수율이 하한·상한을 벗어나면 담당 공정 엔지니어·품질 담당자에게 수율 일탈 알림을 만든다.
 한 번의 호출이 트랜잭션 하나라, 실패하면 아무것도 남지 않는다.
 """
 
 import logging
+from dataclasses import dataclass
 from datetime import timedelta
+from decimal import Decimal
 
 import anyio
 
@@ -22,8 +25,13 @@ from app.models import (
     MoStep,
 )
 from app.repositories.demo_repository import DemoRepository
+from app.repositories.notification_repository import NotificationRepository
 from app.schemas.demo import DemoBatchLoaded
+from app.schemas.incident import YieldJudgment
+from app.schemas.notification import DEVIATION, YieldEventRequest
 from app.services.demo_source import SOURCE_REF, DemoTrace, read_trace
+from app.services.incident_report_service import judge
+from app.services.notification_service import notify_yield
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +41,7 @@ INCIDENT_BATCH = "851"
 PREVIOUS_BATCH = {INCIDENT_BATCH: BASELINE_BATCH, "852": INCIDENT_BATCH}
 """시연 배치 → 먼저 적재돼 있어야 하는 배치. 여기 있는 배치만 적재·삭제할 수 있다."""
 TABLETING = "타정"
+DEVIATED: tuple[YieldJudgment, ...] = ("하한 미달", "상한 초과")
 EARLIER_STEP_HOURS = {1: (6, 5), 2: (4, 1)}
 """타정 전에 끝난 공정(칭량·혼합)의 시작·종료가 타정 시작 몇 시간 전인지."""
 
@@ -57,12 +66,53 @@ class DemoService:
             previous = PREVIOUS_BATCH[batch_no]
             if await repo.get_order(previous) is None:
                 raise DemoConflictError(f"배치 {previous}을 먼저 적재해 주세요.")
-            loaded = await _insert_batch(repo, batch_no, trace)
+            batch = await _insert_batch(repo, batch_no, trace)
+            notified = await _detect(NotificationRepository(session), batch)
         logger.info("demo batch loaded", extra={"batch_no": batch_no})
-        return loaded
+        return DemoBatchLoaded(
+            batch_no=batch_no,
+            order_id=batch.order_id,
+            process_name=TABLETING,
+            yield_pct=batch.yield_pct,
+            yield_lower_limit=batch.lower,
+            yield_upper_limit=batch.upper,
+            judgment=batch.judgment,
+            notified=notified,
+        )
 
 
-async def _insert_batch(repo: DemoRepository, batch_no: str, trace: DemoTrace) -> DemoBatchLoaded:
+@dataclass(frozen=True)
+class InsertedBatch:
+    """막 적재한 배치의 수율 공정."""
+
+    order_id: int
+    step_no: int
+    yield_pct: Decimal
+    lower: Decimal
+    upper: Decimal | None
+
+    @property
+    def judgment(self) -> YieldJudgment:
+        return judge(self.yield_pct, self.lower, self.upper)
+
+
+async def _detect(notifications: NotificationRepository, batch: InsertedBatch) -> list[int]:
+    """수율을 하한·상한과 대조해 벗어났으면 담당 공정 엔지니어·품질 담당자에게 알린다."""
+    if batch.judgment not in DEVIATED:
+        return []
+    result = await notify_yield(
+        notifications,
+        YieldEventRequest(
+            notification_type=DEVIATION,
+            order_id=batch.order_id,
+            step_no=batch.step_no,
+            yield_pct=batch.yield_pct,
+        ),
+    )
+    return [n.recipient_id for n in result.notifications]
+
+
+async def _insert_batch(repo: DemoRepository, batch_no: str, trace: DemoTrace) -> InsertedBatch:
     """제조지시부터 타정 요약까지 배치 기록 전부."""
     base = await repo.get_order(BASELINE_BATCH)
     steps = await repo.list_steps(base.order_id) if base is not None else []
@@ -189,11 +239,10 @@ async def _insert_batch(repo: DemoRepository, batch_no: str, trace: DemoTrace) -
         ],
     )
     await repo.insert_tableting_summary(order_id, step_no, weekend_run=trace.weekend_run)
-    return DemoBatchLoaded(
-        batch_no=batch_no,
+    return InsertedBatch(
         order_id=order_id,
-        process_name=TABLETING,
+        step_no=step_no,
         yield_pct=trace.yield_pct,
-        yield_lower_limit=trace.lower_limit,
-        yield_upper_limit=tableting["yield_upper_limit"],
+        lower=trace.lower_limit,
+        upper=tableting["yield_upper_limit"],
     )

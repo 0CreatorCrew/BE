@@ -67,12 +67,51 @@ async def test_loaded_batches_equal_dump_sql(
     await _login(client, "pro")
     body = await _load(client)
     assert (body["yield_pct"], body["yield_lower_limit"]) == ("94.002", "95.0")
-    await _load(client, "852")
+    assert (body["judgment"], body["notified"]) == ("하한 미달", [7, 8])
+    normal = await _load(client, "852")
+    assert (normal["judgment"], normal["notified"]) == ("범위 내", [])
     for batch_no, tables in expected.items():
         actual = _batch_records(seed_db, batch_no)
         for table, rows in tables.items():
             assert actual[table] == rows, (batch_no, table)
     seed_db.load(2, 3)  # dump.sql의 대조 검사도 통과한다
+
+
+async def test_851_notifies_engineer_and_qa(
+    client: AsyncClient,
+    seed_db: SeedDb,  # noqa: F811
+    seed_database: Database,  # noqa: F811
+) -> None:
+    seed_db.load(1)
+    await _login(client, "pro")
+    await _load(client)
+    for login_id in ("pro", "qa"):
+        await _login(client, login_id)
+        body = (await client.get("/api/v1/notifications")).json()
+        assert body["unread_count"] == 1
+        alert = body["items"][0]
+        assert alert["title"] == "수율 일탈, Batch 851"
+        assert alert["summary"] == "타정 수율 94.002, 하한 95.000 아래"
+        assert alert["yield_detail"]["shortfall"] == "0.998"
+
+
+async def test_yield_above_upper_limit_is_deviation(
+    client: AsyncClient,
+    seed_db: SeedDb,  # noqa: F811
+    seed_database: Database,  # noqa: F811
+) -> None:
+    """852(98.3%)의 상한을 98%로 낮추면 상한 초과 일탈이다."""
+    seed_db.load(1)
+    await _login(client, "pro")
+    await _load(client)
+    seed_db.rows(
+        "UPDATE mo_step SET yield_upper_limit = 98 WHERE order_id ="
+        " (SELECT order_id FROM manufacturing_order WHERE batch_no = '850')"
+    )
+    body = await _load(client, "852")
+    assert (body["judgment"], body["notified"]) == ("상한 초과", [7, 8])
+    alert = (await client.get("/api/v1/notifications")).json()["items"][0]
+    assert alert["summary"] == "타정 수율 98.300, 상한 98.000 위"
 
 
 async def test_load_rejections(
