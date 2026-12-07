@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from secrets import token_urlsafe
 
 import anyio
-from fastapi import FastAPI
+from fastapi import FastAPI, status
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -19,6 +19,7 @@ from app.core.embeddings import get_embedder
 from app.core.logging_config import configure_logging
 from app.core.tracing import tracing
 from app.db import database, vector_database
+from app.schemas.error import ErrorResponse
 from app.services.chat_service import chat_turns
 from app.services.rca_service import rca_runs
 
@@ -103,7 +104,17 @@ def create_app() -> FastAPI:
 
     register_exception_handlers(app)
     app.include_router(health.router)
-    app.include_router(api_router, prefix=settings.API_V1_PREFIX)
+    app.include_router(
+        api_router,
+        prefix=settings.API_V1_PREFIX,
+        # FastAPI 기본 422(HTTPValidationError)는 실제 응답과 모양이 달라 바꿔 적는다
+        responses={
+            status.HTTP_422_UNPROCESSABLE_CONTENT: {
+                "model": ErrorResponse,
+                "description": "입력값이 올바르지 않음",
+            }
+        },
+    )
 
     return app
 

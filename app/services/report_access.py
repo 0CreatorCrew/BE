@@ -24,7 +24,7 @@ async def lock_for(
     """
     incident = await repo.lock(incident_id)
     if incident is None:
-        raise ReportNotFoundError(incident_id, "Incident")
+        raise ReportNotFoundError(incident_id, "사건")
     wf.require_assignee(profile, step.role, engineer_id=incident.engineer_id, qa_id=incident.qa_id)
     wf.require_status(incident.status, step, what)
     wf.require_version(version, incident.updated_at)

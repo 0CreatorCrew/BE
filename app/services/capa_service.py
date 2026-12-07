@@ -81,7 +81,7 @@ class CapaService:
         async with self._database.transaction() as session:
             incident = await self._incidents(session).get(incident_id)
             if incident is None:
-                raise ReportNotFoundError(incident_id, "Incident")
+                raise ReportNotFoundError(incident_id, "사건")
             plan = await self._plan(session, incident_id)
             return await self._response(session, incident, plan, profile)
 
@@ -97,7 +97,7 @@ class CapaService:
                 incident_id,
                 profile,
                 _EDIT,
-                "edit the CAPA report",
+                "CAPA 보고서 저장",
                 version=request.version,
             )
             plan = await self._plan(session, incident_id)
@@ -109,7 +109,7 @@ class CapaService:
             plan_changes: dict[str, Any] = {}
             if "plan_version" in request.model_fields_set:
                 if not (request.plan_version or "").strip():
-                    raise ReportInputError("plan_version cannot be empty")
+                    raise ReportInputError("계획 버전은 비울 수 없습니다: plan_version")
                 if request.plan_version != plan.plan_version:
                     plan_changes["plan_version"] = request.plan_version
 
@@ -118,7 +118,7 @@ class CapaService:
             for update in request.actions:
                 action = actions.get(update.action_id)
                 if action is None:
-                    raise ReportInputError(f"Unknown action_id: {update.action_id}")
+                    raise ReportInputError(f"없는 조치입니다: {update.action_id}")
                 fields = update.model_fields_set - {"action_id"}
                 empty = sorted(
                     f
@@ -127,7 +127,9 @@ class CapaService:
                     or (isinstance(getattr(update, f), str) and not getattr(update, f).strip())
                 )
                 if empty:
-                    raise ReportInputError(f"{update.action_id}: fields cannot be empty: {empty}")
+                    raise ReportInputError(
+                        f"{update.action_id}의 비울 수 없는 칸입니다: {', '.join(empty)}"
+                    )
                 changes = {
                     f: getattr(update, f)
                     for f in sorted(fields)
@@ -140,7 +142,7 @@ class CapaService:
             if assignees:
                 unknown = sorted(assignees - await incidents.existing_people(sorted(assignees)))
                 if unknown:
-                    raise ReportInputError(f"Unknown person_id: {unknown}")
+                    raise ReportInputError(f"없는 사람입니다: {', '.join(map(str, unknown))}")
 
             if plan_changes or action_changes:
                 for action, changes in action_changes:
@@ -169,7 +171,7 @@ class CapaService:
                 incident_id,
                 profile,
                 _APPROVE,
-                "approve the CAPA report",
+                "CAPA 보고서 작성 완료",
                 version=request.version,
             )
             plan = await self._plan(session, incident_id)
@@ -211,14 +213,14 @@ class CapaService:
             for record in await self._records(session, plan):
                 if record.action_id == action_id:
                     return record
-        raise ReportNotFoundError(incident_id, f"CAPA action {action_id}")
+        raise ReportNotFoundError(incident_id, f"CAPA 조치 {action_id}")
 
     # ── 내부 ─────────────────────────────────────────────────────────────────
 
     async def _plan(self, session: AsyncSession, incident_id: int) -> CapaPlan:
         plan = await self._capa(session).get_plan(incident_id)
         if plan is None:  # CAPA 초안이 아직 없음
-            raise ReportNotFoundError(incident_id, "CAPA plan")
+            raise ReportNotFoundError(incident_id, "CAPA 계획")
         return plan
 
     async def _records(self, session: AsyncSession, plan: CapaPlan) -> list[CapaActionRecord]:

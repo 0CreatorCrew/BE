@@ -159,6 +159,11 @@ async def test_submit_notifies_only_assigned_qa(client: AsyncClient, database: D
         assert report is not None and report.ended_at is not None
         rows = list(await session.scalars(select(Notification)))
     assert [(n.recipient_id, n.notification_type) for n in rows] == [(seed.QA, "RCA 보고서")]
+    await login(client, seed.QA)
+    [item] = (await client.get("/api/v1/notifications")).json()["items"]
+    assert item["target"]["incident_id"] == seed.INCIDENT
+    assert item["popup_title"] == f"Batch {item['target']['batch_no']} RCA 보고서 검토 요청"
+    await login(client, seed.ENGINEER)
 
     again = await client.post(f"{URL}/submit", json={"version": body["version"]})
     assert again.status_code == 409

@@ -91,7 +91,7 @@ class EffectivenessService:
         async with self._database.transaction() as session:
             incident = await self._incidents(session).get(incident_id)
             if incident is None:
-                raise ReportNotFoundError(incident_id, "Incident")
+                raise ReportNotFoundError(incident_id, "사건")
             plan = await self._plan(session, incident_id)
             return await self._response(session, incident, plan, profile)
 
@@ -107,7 +107,7 @@ class EffectivenessService:
                 incident_id,
                 profile,
                 _EDIT,
-                "edit the effectiveness review",
+                "유효성 평가 저장",
                 version=request.version,
             )
             plan = await self._plan(session, incident_id)
@@ -141,7 +141,7 @@ class EffectivenessService:
                 incident_id,
                 profile,
                 _APPROVE,
-                "complete the effectiveness review",
+                "유효성 평가 완료",
                 version=request.version,
             )
             plan = await self._plan(session, incident_id)
@@ -149,7 +149,8 @@ class EffectivenessService:
             pending = _pending(actions)
             if not actions or pending:
                 raise ReportConflictError(
-                    f"All CAPA actions must be completed first (pending: {pending or 'none'})"
+                    "CAPA 조치가 모두 끝나야 합니다 "
+                    f"(남은 조치: {', '.join(pending) or '등록된 조치 없음'})"
                 )
             current = await capa.get_review(plan.capa_id)
             review = current["review"] if current else None
@@ -182,7 +183,7 @@ class EffectivenessService:
     async def _plan(self, session: AsyncSession, incident_id: int) -> CapaPlan:
         plan = await self._capa(session).get_plan(incident_id)
         if plan is None:
-            raise ReportNotFoundError(incident_id, "CAPA plan")
+            raise ReportNotFoundError(incident_id, "CAPA 계획")
         return plan
 
     async def _response(
@@ -325,8 +326,7 @@ def _metrics(
     cards: list[MetricCard] = []
     seen: set[str] = set()
     for s in sources:
-        labels = [x.strip() for x in (s.related_causes or "").split(",") if x.strip()]
-        related = [x for x in labels if x in adopted]
+        related = [x for x in wf.related_causes(s.related_causes) if x in adopted]
         variable = s.variable_name
         if not related or not variable or variable in seen:
             continue

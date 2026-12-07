@@ -101,12 +101,14 @@ def to_item(row: NotificationRow) -> NotificationItem:
             yield_lower_limit=row["yield_lower_limit"],
             shortfall=shortfall,
         )
+    type_label = TYPE_LABELS.get(row["notification_type"], row["notification_type"])
     return NotificationItem(
         notification_id=row["notification_id"],
         recipient_id=row["recipient_id"],
         notification_type=row["notification_type"],  # type: ignore[arg-type]
-        type_label=TYPE_LABELS.get(row["notification_type"], row["notification_type"]),
+        type_label=type_label,
         title=row["title"],
+        popup_title=f"Batch {row['batch_no']} {type_label}",
         summary=row["summary"],
         created_at=row["created_at"],
         read=row["read_at"] is not None,
@@ -116,6 +118,7 @@ def to_item(row: NotificationRow) -> NotificationItem:
             batch_no=row["batch_no"],
             step_no=row["step_no"],
             process_name=row["process_name"],
+            incident_id=row["incident_id"],
         ),
         yield_detail=detail,
     )
@@ -138,6 +141,8 @@ class NotificationService:
     async def notify_yield_event(self, event: YieldEventRequest) -> YieldEventResult:
         """수율 일탈·이상 추세 한 건 → 수신자별 알림. 이미 있는 알림은 그대로 둔다.
 
+        수신자를 생략하면 그 배치의 담당 공정 엔지니어에게 보낸다.
+
         커밋한 뒤 돌려준다. SSE 구독은 커밋된 알림을 다음 폴링에서 보낸다.
         """
         async with self._database.transaction() as session:
@@ -145,11 +150,22 @@ class NotificationService:
             step = await repo.get_step(event.order_id, event.step_no)
             if step is None:
                 raise NotificationInputError(
-                    f"Batch step not found (order_id={event.order_id}, step_no={event.step_no})"
+                    "배치 공정을 찾을 수 없습니다 "
+                    f"(제조 ID {event.order_id}, 공정 순서 {event.step_no})"
                 )
-            missing = set(event.recipient_ids) - await repo.existing_people(event.recipient_ids)
+            recipient_ids = event.recipient_ids
+            if recipient_ids is None:
+                if step["engineer_id"] is None:
+                    raise NotificationInputError(
+                        f"배치 {step['batch_no']}에 담당 공정 엔지니어가 없습니다. "
+                        "수신자를 지정해 주세요."
+                    )
+                recipient_ids = [step["engineer_id"]]
+            missing = set(recipient_ids) - await repo.existing_people(recipient_ids)
             if missing:
-                raise NotificationInputError(f"Recipients not found: {sorted(missing)}")
+                raise NotificationInputError(
+                    f"없는 수신자입니다: {', '.join(map(str, sorted(missing)))}"
+                )
 
             lower = (
                 event.yield_lower_limit
@@ -175,10 +191,10 @@ class NotificationService:
             if event.detected_at is not None:
                 common["created_at"] = event.detected_at
             created = await repo.insert_ignore_duplicates(
-                [{**common, "recipient_id": rid} for rid in event.recipient_ids]
+                [{**common, "recipient_id": rid} for rid in recipient_ids]
             )
             rows = await repo.find(
-                recipient_ids=event.recipient_ids,
+                recipient_ids=recipient_ids,
                 order_id=event.order_id,
                 step_no=event.step_no,
                 notification_type=event.notification_type,
@@ -188,7 +204,7 @@ class NotificationService:
             "notifications created",
             extra={
                 "notification_type": event.notification_type,
-                "recipients": len(event.recipient_ids),
+                "recipients": len(recipient_ids),
                 "created_count": len(created),
             },
         )
@@ -196,12 +212,31 @@ class NotificationService:
 
     # ── 조회 ─────────────────────────────────────────────────────────────────
 
-    async def list_for(self, recipient_id: int, *, limit: int = 50) -> NotificationListResponse:
+    async def list_for(
+        self, recipient_id: int, *, limit: int = 50, before_id: int | None = None
+    ) -> NotificationListResponse:
+        """최신순 한 쪽. `before_id`(앞 쪽의 마지막 알림)보다 이전 알림부터.
+
+        보는 동안 새 알림이 와도 쪽 경계가 밀리지 않게 offset 대신 알림 ID로 이어 읽는다.
+        """
+        limit = min(limit, LIST_LIMIT_MAX)
         async with self._database.transaction() as session:
             repo = self._repository(session)
-            rows = await repo.list_for(recipient_id, limit=min(limit, LIST_LIMIT_MAX))
+            before = None
+            if before_id is not None:
+                cursor = await repo.get_for(before_id, recipient_id)
+                if cursor is None:
+                    raise NotificationNotFoundError(before_id)
+                before = (cursor["created_at"], cursor["notification_id"])
+            # 1건 더 읽어 다음 쪽이 있는지 본다
+            rows = await repo.list_for(recipient_id, limit=limit + 1, before=before)
             unread = await repo.count_unread(recipient_id)
-        return NotificationListResponse(items=[to_item(r) for r in rows], unread_count=unread)
+        page = rows[:limit]
+        return NotificationListResponse(
+            items=[to_item(r) for r in page],
+            unread_count=unread,
+            next_before_id=page[-1]["notification_id"] if len(rows) > limit else None,
+        )
 
     async def unread_count(self, recipient_id: int) -> UnreadCountResponse:
         async with self._database.transaction() as session:

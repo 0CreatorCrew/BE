@@ -12,6 +12,7 @@ from typing import Any, Literal, Self
 
 from pydantic import BaseModel, Field, model_validator
 
+from app.schemas.base import CustomModel
 from app.schemas.stats import FeatureTable
 
 # DB CHECK 값과 같다 (rca_data_source.category_6m / rca_hypothesis.category_6m / source_system).
@@ -166,7 +167,7 @@ class EvidenceRef(BaseModel):
     location: str | None = Field(default=None, description="문서 위치 (예: PDF 311쪽)")
 
 
-class AgentStep(BaseModel):
+class AgentStep(CustomModel):
     """에이전트가 한 일 한 줄. rca_agent_run.steps 원소와 같은 모양."""
 
     stage: int = Field(ge=0, description="단계 번호 (화면 '지금 단계 번호')")

@@ -11,6 +11,7 @@ from app.api.deps import (
     RcaReportServiceDep,
     RcaServiceDep,
 )
+from app.schemas.error import ErrorResponse
 from app.schemas.incident import ReportApproveRequest
 from app.schemas.investigation import Category6M
 from app.schemas.rca import (
@@ -40,8 +41,16 @@ _SSE_RESPONSE = sse.response_doc(
     description=(
         "발생보고서가 'RCA 진행 중' 또는 'RCA 보고서 작성 중'일 때 RCA Agent를 백그라운드로 "
         "시작한다. 진행은 `GET /rca/{incident_id}/progress`로 폴링한다. "
-        "이미 실행 중이거나 CAPA 계획이 있으면 409."
+        "시작할 수 없으면 409이고 원인은 `code`로 구별한다: "
+        "`rca_running`(이미 실행 중 → 진행 화면 연결), "
+        "`rca_locked`(CAPA 계획이 있어 잠김), `rca_invalid_status`(시작할 수 없는 상태)."
     ),
+    responses={
+        status.HTTP_409_CONFLICT: {
+            "model": ErrorResponse,
+            "description": "시작할 수 없음 (`code`: rca_running | rca_locked | rca_invalid_status)",
+        }
+    },
 )
 async def start_rca(
     incident_id: int,

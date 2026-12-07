@@ -10,6 +10,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.schemas.base import CustomModel
 from app.schemas.incident import (
     IncidentLossItem,
     PersonRef,
@@ -26,7 +27,7 @@ class LinkedDocument(BaseModel):
     document_no: str | None
 
 
-class CompletionBasicSection(BaseModel):
+class CompletionBasicSection(CustomModel):
     """1 발생 및 보고 정보."""
 
     completion_no: str
@@ -91,7 +92,7 @@ class CompletionActionSection(BaseModel):
     review_opinion: str | None = Field(description="유효성 평가 의견")
 
 
-class CompletionQaSection(BaseModel):
+class CompletionQaSection(CustomModel):
     """5 QA 검토 및 조사 완료 (편집 칸)."""
 
     filled: bool
@@ -111,7 +112,7 @@ class CompletionSections(BaseModel):
     qa_review: CompletionQaSection
 
 
-class CompletionResponse(BaseModel):
+class CompletionResponse(CustomModel):
     incident_id: int
     completion_no: str
     status: str

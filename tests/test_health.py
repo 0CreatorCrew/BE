@@ -57,4 +57,6 @@ async def test_db_endpoint_with_unreachable_database_returns_503(
     response = await client.get("/api/v1/products")
 
     assert response.status_code == 503
-    assert response.json() == {"detail": "Database unavailable"}
+    assert response.json() == {
+        "detail": "데이터베이스에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요."
+    }

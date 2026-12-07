@@ -17,3 +17,4 @@ class UserProfile(BaseModel):
     login_id: str
     person_name: str | None
     role: str | None
+    department: str | None = Field(default=None, description="부서. 모르면 null")

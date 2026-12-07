@@ -27,10 +27,16 @@ from app.schemas.chat import (
     ChatThreadDetail,
     ChatThreadResponse,
 )
+from app.schemas.error import ErrorResponse
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 
-_NOT_FOUND = {status.HTTP_404_NOT_FOUND: {"description": "없는 대화이거나 다른 사용자의 대화"}}
+_NOT_FOUND = {
+    status.HTTP_404_NOT_FOUND: {
+        "model": ErrorResponse,
+        "description": "없는 대화이거나 다른 사용자의 대화",
+    }
+}
 
 
 @router.post(
@@ -81,7 +87,10 @@ async def get_thread(
             "`[DONE]` 줄은 없다."
         ),
         **_NOT_FOUND,
-        status.HTTP_409_CONFLICT: {"description": "이 대화의 앞 질문에 아직 답하는 중"},
+        status.HTTP_409_CONFLICT: {
+            "model": ErrorResponse,
+            "description": "이 대화의 앞 질문에 아직 답하는 중",
+        },
     },
 )
 async def post_message(

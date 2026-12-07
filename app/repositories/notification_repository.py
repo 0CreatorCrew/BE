@@ -5,15 +5,23 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, TypedDict
 
-from sqlalchemy import Select, and_, func, select, update
+from sqlalchemy import ScalarSelect, Select, and_, func, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import ManufacturingOrder, MoStep, Notification, People, Process
+from app.models import (
+    IncidentReport,
+    ManufacturingOrder,
+    MoStep,
+    Notification,
+    People,
+    Process,
+)
 
 
 class StepInfo(TypedDict):
     batch_no: str
+    engineer_id: int | None
     process_name: str
     yield_lower_limit: Decimal
 
@@ -32,6 +40,23 @@ class NotificationRow(TypedDict):
     yield_lower_limit: Decimal | None
     batch_no: str
     process_name: str | None
+    incident_id: int | None
+
+
+def _incident_id() -> ScalarSelect[int]:
+    """알림의 배치·공정에 생긴 사건. 알림과 유형이 같은 것을 먼저, 그다음 최신 1건.
+
+    (배치, 공정)마다 사건이 하나라는 제약이 없어, 조인하면 알림이 여러 줄로 늘어난다.
+    """
+    i, n = IncidentReport, Notification
+    return (
+        select(i.incident_id)
+        .where(i.order_id == n.order_id, i.step_no == n.step_no)
+        .order_by((i.incident_type == n.notification_type).desc(), i.incident_id.desc())
+        .limit(1)
+        .correlate(n)
+        .scalar_subquery()
+    )
 
 
 def _rows_query() -> Select[Any]:
@@ -51,6 +76,7 @@ def _rows_query() -> Select[Any]:
             n.yield_lower_limit,
             ManufacturingOrder.batch_no,
             Process.process_name,
+            _incident_id().label("incident_id"),
         )
         .join(ManufacturingOrder, ManufacturingOrder.order_id == n.order_id)
         .outerjoin(MoStep, and_(MoStep.order_id == n.order_id, MoStep.step_no == n.step_no))
@@ -69,10 +95,11 @@ class NotificationRepository:
     # ── 생성 ─────────────────────────────────────────────────────────────────
 
     async def get_step(self, order_id: int, step_no: int) -> StepInfo | None:
-        """배치 공정 기준 (배치 번호, 공정 이름, 하한)."""
+        """배치 공정 기준 (배치 번호, 담당 공정 엔지니어, 공정 이름, 하한)."""
         stmt = (
             select(
                 ManufacturingOrder.batch_no,
+                ManufacturingOrder.engineer_id,
                 Process.process_name,
                 MoStep.yield_lower_limit,
             )
@@ -119,8 +146,13 @@ class NotificationRepository:
 
     # ── 조회 ─────────────────────────────────────────────────────────────────
 
-    async def list_for(self, recipient_id: int, *, limit: int) -> list[NotificationRow]:
-        """수신자의 알림, 최신순 (발생 시각, 같으면 나중에 만든 것 먼저)."""
+    async def list_for(
+        self, recipient_id: int, *, limit: int, before: tuple[datetime, int] | None = None
+    ) -> list[NotificationRow]:
+        """수신자의 알림, 최신순 (발생 시각, 같으면 나중에 만든 것 먼저).
+
+        `before`(발생 시각, 알림 ID)를 주면 그보다 뒤에 나올 알림부터.
+        """
         n = Notification
         stmt = (
             _rows_query()
@@ -128,6 +160,8 @@ class NotificationRepository:
             .order_by(n.created_at.desc(), n.notification_id.desc())
             .limit(limit)
         )
+        if before is not None:
+            stmt = stmt.where(tuple_(n.created_at, n.notification_id) < before)
         return await self._rows(stmt)
 
     async def list_after(

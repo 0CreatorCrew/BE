@@ -1,6 +1,6 @@
 """발생보고서 상세·저장·승인(→ RCA 자동 시작) — 실제 PostgreSQL 18 + 대본 RCA 그래프."""
 
-from datetime import datetime
+from datetime import UTC, datetime
 
 import pytest
 from httpx import AsyncClient
@@ -82,6 +82,22 @@ async def test_get_report_sections(client: AsyncClient, database: Database) -> N
     assert (await _report(client))["can_edit"] is False
 
     assert (await client.get("/api/v1/incidents/999/report")).status_code == 404
+
+
+async def test_version_and_times_round_trip_in_kst(client: AsyncClient, database: Database) -> None:
+    await seed.prepare_incident(database, department="품질팀")
+    await login(client, seed.ENGINEER)
+    version = (await _report(client))["version"]
+    assert version.endswith("+09:00")
+
+    # 브라우저의 toISOString()처럼 같은 순간을 UTC로 보내도 같은 version·같은 KST 시각이다
+    in_utc = datetime.fromisoformat(version).astimezone(UTC).isoformat()
+    response = await client.patch(
+        f"{URL}/report", json={"version": in_utc, "reported_at": "2021-01-22T01:00:00Z"}
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["sections"]["basic"]["reported_at"] == "2021-01-22T10:00:00+09:00"
+    assert (await _incident(database)).reported_at == datetime(2021, 1, 22, 10)
 
 
 async def test_save_writes_only_changed_fields(client: AsyncClient, database: Database) -> None:

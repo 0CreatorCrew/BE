@@ -90,7 +90,7 @@ class IncidentReportService:
             repo = self._repository(session)
             incident = await repo.get(incident_id)
             if incident is None:
-                raise ReportNotFoundError(incident_id, "Incident report")
+                raise ReportNotFoundError(incident_id, "발생보고서")
             return await _response(repo, incident, profile)
 
     async def update(
@@ -100,7 +100,7 @@ class IncidentReportService:
         fields = request.model_fields_set - {"version", "losses"}
         nulls = sorted(f for f in fields if f in NOT_NULL_FIELDS and getattr(request, f) is None)
         if nulls:
-            raise ReportInputError(f"These fields cannot be empty: {nulls}")
+            raise ReportInputError(f"비울 수 없는 칸입니다: {', '.join(nulls)}")
         async with self._database.transaction() as session:
             repo = self._repository(session)
             incident = await lock_for(
@@ -108,7 +108,7 @@ class IncidentReportService:
                 incident_id,
                 profile,
                 _EDIT,
-                "edit the incident report",
+                "발생보고서 저장",
                 version=request.version,
             )
 
@@ -153,7 +153,7 @@ class IncidentReportService:
                 incident_id,
                 profile,
                 _APPROVE,
-                "approve the incident report",
+                "발생보고서 승인",
                 version=request.version,
             )
             missing = wf.missing({f: getattr(incident, f) for f in REQUIRED_FIELDS})
@@ -206,7 +206,7 @@ async def _check_people(repo: IncidentRepository, person_ids: list[int]) -> None
         return
     unknown = sorted(set(person_ids) - await repo.existing_people(person_ids))
     if unknown:
-        raise ReportInputError(f"Unknown person_id: {unknown}")
+        raise ReportInputError(f"없는 사람입니다: {', '.join(map(str, unknown))}")
 
 
 def _person(person_id: int | None, name: str | None) -> PersonRef | None:
@@ -241,7 +241,7 @@ async def _response(
 ) -> IncidentReportResponse:
     extras = await repo.get_report_extras(incident.incident_id)
     if extras is None:  # 배치·공정 기록이 없는 사건 (FK로 막히지만 방어)
-        raise ReportNotFoundError(incident.incident_id, "Incident batch record")
+        raise ReportNotFoundError(incident.incident_id, "배치 기록")
     losses = await repo.list_losses(incident.incident_id)
     assignees = {"engineer_id": incident.engineer_id, "qa_id": incident.qa_id}
     row = await repo.get_row(incident.incident_id)

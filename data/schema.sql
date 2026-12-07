@@ -92,6 +92,7 @@ CREATE TABLE people (
     person_name VARCHAR(20),
     login_id VARCHAR(100),
     pwd_hash TEXT,
+    department VARCHAR(50),
     CONSTRAINT people_login_id_key UNIQUE (login_id),
     CONSTRAINT people_pkey PRIMARY KEY (person_id)
 );
@@ -99,6 +100,7 @@ COMMENT ON TABLE people IS '사람';
 COMMENT ON COLUMN people.person_id IS '사람 ID';
 COMMENT ON COLUMN people.role IS '역할';
 COMMENT ON COLUMN people.person_name IS '사람 이름';
+COMMENT ON COLUMN people.department IS '부서. 화면 사용자 칸에 표시. 모르면 NULL';
 
 -- 캠페인
 CREATE TABLE campaign (
@@ -122,10 +124,14 @@ CREATE TABLE manufacturing_order (
     instructed_date DATE,
     campaign_id INTEGER NOT NULL,
     source_type VARCHAR(20),
+    engineer_id INTEGER,
+    qa_id INTEGER,
     CONSTRAINT manufacturing_order_pkey PRIMARY KEY (order_id),
     CONSTRAINT manufacturing_order_ps_id_fkey FOREIGN KEY (ps_id) REFERENCES product_standard (ps_id),
     CONSTRAINT manufacturing_order_instructor_id_fkey FOREIGN KEY (instructor_id) REFERENCES people (person_id),
     CONSTRAINT manufacturing_order_campaign_id_fkey FOREIGN KEY (campaign_id) REFERENCES campaign (campaign_id),
+    CONSTRAINT manufacturing_order_engineer_id_fkey FOREIGN KEY (engineer_id) REFERENCES people (person_id),
+    CONSTRAINT manufacturing_order_qa_id_fkey FOREIGN KEY (qa_id) REFERENCES people (person_id),
     CONSTRAINT manufacturing_order_batch_no_key UNIQUE (batch_no),
     CONSTRAINT manufacturing_order_source_type_check CHECK (source_type IN ('lek', 'synthetic'))
 );
@@ -139,6 +145,8 @@ COMMENT ON COLUMN manufacturing_order.batch_size_unit IS '제조 수량의 실�
 COMMENT ON COLUMN manufacturing_order.instructed_date IS '제조지시일자. Lek 적재분은 NULL (원본에 지시일자 없음). 실제 기록은 앱에서 필수 입력';
 COMMENT ON COLUMN manufacturing_order.campaign_id IS '캠페인 ID. 모든 배치는 캠페인에 속함. 단독 배치는 배치 1개짜리 캠페인 (Lek과 동일). 캠페인은 제품표준서와 무관한 배치 묶음. 같은 캠페인 배치는 연속 생산, 순번은 작업시작 시간으로 계산';
 COMMENT ON COLUMN manufacturing_order.source_type IS '데이터 출처. Lek 원본 배치는 lek, 합성 시연 배치는 synthetic으로 기록한다. 출처를 확인할 수 없으면 NULL이다. CHECK IN (lek, synthetic)';
+COMMENT ON COLUMN manufacturing_order.engineer_id IS '담당 공정 엔지니어 ID. 수율 일탈 알림을 받고 발생보고서·RCA 보고서를 맡는다. 사건을 만들 때 incident_report.engineer_id로 복사. 정해지지 않았으면 NULL';
+COMMENT ON COLUMN manufacturing_order.qa_id IS '담당 품질 담당자 ID. RCA 보고서 검토 요청을 받고 CAPA·완료보고서를 맡는다. 사건을 만들 때 incident_report.qa_id로 복사. 정해지지 않았으면 NULL';
 
 -- 제조 지시서별 원료 기준량
 CREATE TABLE mo_material (
