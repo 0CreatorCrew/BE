@@ -7,10 +7,12 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy import insert, select
 
+from app.core.config import get_settings
 from app.db import Database
 from app.models import IncidentReport, RcaAgentRun
 from app.services import report_workflow as wf
 from app.services.rca_service import rca_runs
+from tests.conftest import build_model_probe, other_model
 from tests.db import report_seed as seed
 from tests.db.accounts import login
 from tests.db.test_rca import _fake_rca_graph, _use_graph, rca_registry  # noqa: F401 (fixture)
@@ -330,3 +332,14 @@ async def test_approve_again_by_rca_run_status(
     else:
         assert response.status_code == 202, response.text
         assert (await _incident(database)).status == wf.RCA_WRITING
+
+
+@pytest.mark.usefixtures("rca_registry")
+async def test_approve_ignores_requested_model(client: AsyncClient, database: Database) -> None:
+    body = await _prepare_approvable(client, database)
+    seen: list[str] = []
+    _use_graph(build_model_probe(seen))
+    response = await client.post(f"{URL}/approve", json={**body, "model": other_model()})
+    assert response.status_code == 202, response.text
+    await rca_runs.wait(seed.INCIDENT)
+    assert seen == [get_settings().DEFAULT_MODEL]

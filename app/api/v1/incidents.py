@@ -10,7 +10,6 @@ from fastapi import APIRouter, Query, status
 from app.api import report_docs
 from app.api.deps import CurrentProfileDep, IncidentReportServiceDep, IncidentServiceDep
 from app.schemas.incident import (
-    IncidentApproveRequest,
     IncidentApproveResponse,
     IncidentLifecycleResponse,
     IncidentListResponse,
@@ -18,6 +17,7 @@ from app.schemas.incident import (
     IncidentReportUpdate,
     IncidentSortKey,
     IncidentSummaryResponse,
+    ReportApproveRequest,
 )
 
 router = APIRouter(prefix="/incidents", tags=["incidents"])
@@ -147,11 +147,11 @@ async def update_incident_report(
         "`version`은 비교하지 않음). RCA가 실행 중이면 409(`code: rca_running`), "
         "분석이 끝났으면 409."
     ),
-    responses=report_docs.responses((400, *report_docs.WRITE)),
+    responses=report_docs.responses(report_docs.WRITE),
 )
 async def approve_incident_report(
     incident_id: int,
-    request: IncidentApproveRequest,
+    request: ReportApproveRequest,
     profile: CurrentProfileDep,
     service: IncidentReportServiceDep,
 ) -> IncidentApproveResponse:

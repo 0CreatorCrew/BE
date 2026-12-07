@@ -56,6 +56,7 @@ from app.services import rca_service
 from app.services.agent_service import AgentService
 from app.services.investigation_context_service import InvestigationContextService
 from app.services.rca_service import RcaService, rca_runs
+from tests.conftest import build_model_probe, other_model
 from tests.db.accounts import login, password_hash
 from tests.db.test_investigation_context import _seed
 
@@ -704,3 +705,13 @@ async def test_rca_events_leave_and_return_match_live_progress(
     assert final == await service.get_progress(INCIDENT)  # 끝난 뒤에는 경과 시간까지 같다
     # A가 끊긴 뒤에도 분석은 끝까지 돌아 결과가 저장됐다
     assert await _count(database, RcaHypothesis) == 3
+
+
+async def test_requested_model_is_ignored(
+    client: AsyncClient, database: Database, rca_registry: AgentRegistry
+) -> None:
+    await _prepare(database)
+    seen: list[str] = []
+    _use_graph(build_model_probe(seen))
+    await _run(client, {"model": other_model()})
+    assert seen == [get_settings().DEFAULT_MODEL]

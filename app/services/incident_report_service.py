@@ -23,7 +23,6 @@ from app.repositories.incident_repository import IncidentRepository
 from app.schemas.auth import UserProfile
 from app.schemas.incident import (
     IncidentActionSection,
-    IncidentApproveRequest,
     IncidentApproveResponse,
     IncidentBasicSection,
     IncidentLossItem,
@@ -34,6 +33,7 @@ from app.schemas.incident import (
     IncidentReportUpdate,
     IncidentYieldBasisSection,
     PersonRef,
+    ReportApproveRequest,
     YieldJudgment,
 )
 from app.schemas.notification import TYPE_LABELS
@@ -142,14 +142,13 @@ class IncidentReportService:
             return await _response(repo, incident, profile)
 
     async def approve(
-        self, incident_id: int, request: IncidentApproveRequest, profile: UserProfile
+        self, incident_id: int, request: ReportApproveRequest, profile: UserProfile
     ) -> IncidentApproveResponse:
         """승인 → 'RCA 진행 중' 커밋 → RCA Agent 자동 시작.
 
         이미 승인했지만 RCA가 끝나지 못했으면(실패·취소) 승인은 그대로 두고 RCA만 다시 시작한다.
         """
-        self._rca.validate_model(request.model)
-        rca_request = RcaStartRequest(model=request.model)
+        rca_request = RcaStartRequest()
         end_user = RcaService.resolve_end_user(str(profile.person_id))
 
         approved = await self._approved_in_rca(incident_id, profile)

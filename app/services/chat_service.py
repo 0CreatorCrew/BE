@@ -220,10 +220,10 @@ class ChatService:
     async def prepare(
         self, thread_id: UUID, request: ChatMessageRequest, person_id: int
     ) -> PreparedChat:
-        """스트림 전에 끝낼 일: 검증(404/400/503) → 소유 확인(404) → 대화 차지(409) → 세션 읽기
+        """스트림 전에 끝낼 일: 검증(404/503) → 소유 확인(404) → 대화 차지(409) → 세션 읽기
         → 배치 데이터 적재 → 최근 질문 일시·제목 → 턴 태스크 시작.
         이벤트는 태스크가 큐에 쌓고 `stream`이 읽는다."""
-        self._agent_service.check_runnable(AGENT_ID, request.model)
+        self._agent_service.check_runnable(AGENT_ID, None)
         thread = await self._owned_thread(thread_id, person_id)
         turn = await self._turns.claim(str(thread_id))
         try:
@@ -240,7 +240,6 @@ class ChatService:
                 AGENT_ID,
                 turn_input(request.message, data),
                 end_user=EndUser(id=str(person_id), source="auth"),
-                model=request.model,
                 agent_config={
                     MAX_TOOL_CALLS_KEY: self._settings.CHAT_MAX_TOOL_CALLS,
                     MEMORY_MAX_TOKENS_KEY: self._settings.CHAT_MEMORY_MAX_TOKENS,

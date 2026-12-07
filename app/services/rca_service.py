@@ -27,12 +27,10 @@ from app.agents.tools import lookup
 from app.core.config import Settings
 from app.core.exceptions import (
     IncidentNotFoundError,
-    ModelNotAvailableError,
     RcaConflictError,
     RcaInputError,
     RcaNotFoundError,
 )
-from app.core.llm_models import AllModelEnum
 from app.core.logging_config import bind_log_context
 from app.db import Database
 from app.models import RcaAgentRun, RcaDataSource, RcaFiveWhy, RcaHypothesis, RcaRootCause
@@ -144,11 +142,6 @@ class RcaService:
 
     # ── 시작 ─────────────────────────────────────────────────────────────────
 
-    def validate_model(self, model: AllModelEnum | None) -> None:
-        """허용되지 않은 모델이면 ModelNotAvailableError(400). 발생보고서 승인 전에도 쓴다."""
-        if model is not None and model not in self._settings.available_models:
-            raise ModelNotAvailableError(model)
-
     async def start(
         self,
         incident_id: int,
@@ -158,7 +151,6 @@ class RcaService:
         statuses: Sequence[str] = START_STATUSES,
     ) -> RcaRunAccepted:
         """RCA를 백그라운드로 시작한다. `statuses`는 시작할 수 있는 발생보고서 상태."""
-        self.validate_model(request.model)
         try:
             async with self._database.transaction() as session:
                 repo = self._repository(session)
@@ -206,7 +198,6 @@ class RcaService:
                 started_at=accepted.run.started_at,
                 investigator_id=investigator_id,
                 discovered_at=discovered_at,
-                model=request.model,
                 end_user=end_user,
             ),
         )
@@ -221,7 +212,6 @@ class RcaService:
         started_at: datetime,
         investigator_id: int,
         discovered_at: datetime,
-        model: AllModelEnum | None,
         end_user: EndUser,
     ) -> None:
         bind_log_context(incident_id=incident_id)
@@ -239,7 +229,6 @@ class RcaService:
                 AGENT_ID,
                 {CONTEXT_KEY: ctx},
                 end_user=end_user,
-                model=model,
                 thread_id=f"rca:{incident_id}:{run_no}",
                 run_id=run_id,
                 on_custom=on_custom,

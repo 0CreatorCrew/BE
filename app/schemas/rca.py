@@ -11,7 +11,6 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
-from app.core.llm_models import AllModelEnum
 from app.schemas.base import CustomModel
 from app.schemas.investigation import AgentStep, Category6M, SourceSystem
 from app.schemas.rca_agent import ReviewStatus, WhyStep
@@ -33,7 +32,6 @@ STAGE_LABELS: dict[int, str] = {
 
 
 class RcaStartRequest(BaseModel):
-    model: AllModelEnum | None = Field(default=None, description="생략하면 기본 모델")
     investigator_id: int | None = Field(
         default=None,
         ge=1,

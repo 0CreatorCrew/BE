@@ -10,7 +10,6 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-from app.core.llm_models import AllModelEnum
 from app.core.timezone import to_naive_kst
 from app.schemas.base import CustomModel
 from app.schemas.rca import RcaRunAccepted
@@ -265,12 +264,6 @@ class IncidentReportUpdate(ReportUpdate):
 
 class ReportApproveRequest(BaseModel):
     version: datetime = Field(description="GET에서 받은 version")
-
-
-class IncidentApproveRequest(ReportApproveRequest):
-    model: AllModelEnum | None = Field(
-        default=None, description="자동으로 시작하는 RCA의 모델. 생략하면 기본 모델"
-    )
 
 
 class IncidentApproveResponse(CustomModel):
