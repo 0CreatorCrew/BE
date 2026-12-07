@@ -150,7 +150,7 @@ LLM 모델은 요청에서 고를 수 없고 서버 설정 `DEFAULT_MODEL`로 �
 | 칸 | 언제 |
 |---|---|
 | `code` | 같은 상태 코드의 원인 구별. RCA 시작 409: `rca_running`(실행 중), `rca_locked`(CAPA로 잠김), `rca_invalid_status`(상태가 맞지 않음) |
-| `errors` | 입력 검증 실패(422)에서 문제가 된 칸 `[{"loc": ["body", "version"], "type": "missing", "msg": "Field required"}]` |
+| `errors` | 입력 검증 실패(422)에서 문제가 된 칸 `[{"loc": ["body", "message"], "type": "missing", "msg": "Field required"}]` |
 | `missing_fields` | 승인에 필요한데 빈 보고서 칸 (422) |
 
 이전에 UTC로 저장된 시각은 자동으로 고쳐지지 않아 9시간 이르게 보입니다. 로컬은 DB를 다시 만들면 됩니다.
@@ -256,9 +256,9 @@ data: {"type":"notification","content":{"notification_id":3,"recipient_id":7,"ty
 | GET · PATCH | `/api/v1/completion/{id}` | 완료보고서 상세 · QA 검토 편집 |
 | POST | `/api/v1/completion/{id}/approve` | 작성 완료 → 사건 종결 |
 
-- 저장·승인 body에는 상세 응답의 `version`을 그대로 보냅니다. 다른 사람이 먼저 저장했으면 409 → 다시 읽고 재시도합니다.
-  저장(`PATCH`)은 보낸 칸 중 바뀐 칸만 씁니다.
-- 오류: 401 미로그인, 403 역할·담당자 아님, 404 없는 사건·보고서, 409 상태가 맞지 않음·중복 승인·버전 충돌,
+- 저장(`PATCH`)은 바꿀 칸만 보냅니다. 보낸 칸 중 바뀐 칸만 씁니다. **승인·발송(`POST`)은 body가 없습니다.**
+- 보고서는 사건마다 최신본 하나만 저장합니다. 응답의 `updated_at`은 사건의 최근 갱신 일시(표시용)이며 요청에 보내지 않습니다.
+- 오류: 401 미로그인, 403 역할·담당자 아님, 404 없는 사건·보고서, 409 상태가 맞지 않음·중복 승인,
   422 입력 오류·필수 칸 누락(body `missing_fields`).
 - RCA 실패: 승인은 RCA를 시작하고 바로 202를 주므로, 분석 실패는 `GET /api/v1/rca/{id}/events`(또는 `/progress`)의
   `run.status`가 `failed`·`cancelled`인지로 압니다. 이때 승인 API에 같은 요청을 다시 보내면 RCA만 다시 시작합니다.

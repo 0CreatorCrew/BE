@@ -109,8 +109,8 @@ app/
 │   ├── chat_service.py  # 물어보기: 대화(소유·제목), 세션 읽기·컨텍스트 적재(prepare) → 턴 태스크(ChatTurnRegistry) → 이벤트 스트림
 │   ├── rca_service.py   # RCA 백그라운드 실행(rca_runs)·진행 접기·결과 저장/재구성
 │   ├── notification_service.py # 알림 공통 모듈: 수율 감지 결과·RCA 보고서 발송 → 수신자별 알림(중복 무시), 목록·읽음, DB 폴링 구독
-│   ├── report_workflow.py # 보고서 상태 전이·역할·담당자·버전 규칙, 문서 상태 문구 (순수 모듈, I/O 없음)
-│   ├── report_access.py # lock_for — 잠금 → 404 → 403 → 409(상태) → 409(버전) 공용 진입점
+│   ├── report_workflow.py # 보고서 상태 전이·역할·담당자 규칙, 문서 상태 문구 (순수 모듈, I/O 없음)
+│   ├── report_access.py # lock_for — 잠금 → 404 → 403 → 409(상태) 공용 진입점
 │   ├── incident_service.py # 보고서 목록·카드·라이프사이클 (요청 단위 세션)
 │   ├── incident_report_service.py # 발생보고서 상세·편집·승인 → 커밋 뒤 RcaService.start
 │   ├── rca_report_service.py # RCA 보고서 편집(편집 기록)·품질 담당자 발송(알림)·승인
@@ -154,7 +154,7 @@ app/
 │   ├── rca_repository.py # rca_agent_run·rca_report·가설·5 Why·근본원인·조사 데이터
 │   ├── notification_repository.py # notification (중복 무시 insert, 수신자별 목록·새 알림·미읽음, 읽음 최초 1번)
 │   ├── chat_thread_repository.py # 물어보기 대화 목록 chat_thread (소유자·제목·최근 질문 일시)
-│   ├── incident_repository.py # 보고서 목록(담당 범위·필터·검색·정렬)·상태별 건수, 발생보고서 잠금·갱신(updated_at = 버전)
+│   ├── incident_repository.py # 보고서 목록(담당 범위·필터·검색·정렬)·상태별 건수, 발생보고서 잠금·갱신(updated_at)
 │   ├── capa_repository.py # capa_plan·capa_action·평가 배치·유효성 평가(capa_effectiveness_review)
 │   ├── completion_repository.py # completion_report (초안·갱신)
 │   └── {domain}_repository.py
@@ -173,7 +173,7 @@ app/
 │   ├── chat.py          # 물어보기 DTO (ChatSessionMemory·ChatFocus·InterestBatch, ChatResult, ChatIssue, 대화 ChatThread*, SSE ChatStreamEvent)
 │   ├── chat_agent.py    # Chat 그래프 내부 모델 (LLM 구조화 출력 ChatPlan, 확정 대상 ChatTargets)
 │   ├── notification.py  # 알림 DTO (YieldEventRequest, NotificationItem·YieldDetail·NotificationTarget, SSE NotificationStreamEvent)
-│   ├── incident.py      # 보고서 목록·카드·라이프사이클, 발생보고서, 공용 ReportUpdate(version)·ReportApproveRequest
+│   ├── incident.py      # 보고서 목록·카드·라이프사이클, 발생보고서, 공용 ReportUpdate(저장 요청)
 │   ├── rca_report.py    # RCA 보고서 (ReportField: editable | edited | locked)
 │   ├── capa.py          # CAPA 보고서·조치 이행 기록
 │   ├── effectiveness.py # 유효성 평가 (수율 차트, 지표 카드, 근거, 평가)
@@ -691,7 +691,7 @@ GET  /notifications/events      SSE (DB 폴링, Last-Event-ID → after_id → �
 | 동작 | API | 누가 (역할 + 배치 담당자) | 상태 | 부수 효과 |
 |---|---|---|---|---|
 | 발생보고서 승인 | `POST /incidents/{id}/approve` (202) | 공정 엔지니어 (`engineer_id`) | `발생보고서 작성 중`·`확인 중` → `RCA 진행 중` | 승인자·승인 일시. **커밋 뒤** `RcaService.start` (실패는 `rca_error`) |
-| RCA 다시 시작 | `POST /incidents/{id}/approve` 재호출 (202) | 공정 엔지니어 | `RCA 진행 중` 그대로 | RCA가 실패·취소됐거나 시작되지 않은 사건. 승인 기록은 유지, version 비교 없음. 실행 중이면 409 `rca_running` |
+| RCA 다시 시작 | `POST /incidents/{id}/approve` 재호출 (202) | 공정 엔지니어 | `RCA 진행 중` 그대로 | RCA가 실패·취소됐거나 시작되지 않은 사건. 승인 기록은 유지. 실행 중이면 409 `rca_running` |
 | (RCA 끝남) | — | — | → `RCA 보고서 작성 중` | 기존 RCA 실행 |
 | RCA 발송 | `POST /rca/{id}/report/submit` | 공정 엔지니어 | → `RCA 보고서 검토 중` | `ended_at`, `qa_id`에게 `RCA 보고서` 알림 |
 | RCA 승인 | `POST /rca/{id}/report/approve` | 품질 담당자 (`qa_id`) | → `CAPA 보고서 작성 중` | CAPA 초안은 범위 밖 (없으면 CAPA API 404) |
@@ -708,13 +708,16 @@ GET  /notifications/events      SSE (DB 폴링, Last-Event-ID → after_id → �
 - 목록(`GET /incidents`)은 내가 담당자인 사건만 보인다. 조회(GET)는 로그인만, 저장·승인은 역할 + 담당자.
 
 ### 저장·승인 규칙
-- **버전**: 모든 보고서의 `version` = `incident_report.updated_at`. 저장·승인 요청은 받은 `version`을 그대로 보내고,
-  서버는 저장할 때마다 `update_incident(..., updated_at=clock_timestamp())`로 올린다. `completion_report`·`capa_action`처럼
-  `updated_at`이 없는 표도 이 하나로 동시 편집을 막는다 (목록의 최근 갱신 칸도 같은 값).
-- **공용 진입점** `report_access.lock_for(repo, incident_id, profile, step, what, version=...)`: `FOR UPDATE` 잠금 →
-  없음 404 → 역할·담당자 403 → 상태 409 → 버전 409 순서로 검사한다. 저장·승인 서비스는 모두 이것으로 시작한다.
-- **부분 저장**: 저장은 `PATCH`. 요청의 `model_fields_set` 중 **값이 바뀐 칸만** 쓴다. 바뀐 칸이 없으면 버전도 그대로.
-  요청 모델은 `ReportUpdate`(version + datetime tz 제거)를 상속한다. NOT NULL 칸에 null → 422.
+- **최신본 하나**: 보고서는 사건마다 1행이고 저장은 그 행을 덮어쓴다 (이력 없음). 응답의 `updated_at` = `incident_report.updated_at`
+  (사건의 최근 갱신 일시, 목록과 같은 값)은 **표시용**이다. 저장할 때마다 `update_incident(...)`가 올린다 — RCA·CAPA·완료
+  보고서처럼 다른 표만 바뀌어도 빈 `values`로 부른다.
+- **요청에 version을 받지 않는다.** 단계마다 편집·승인할 수 있는 사람이 담당자 1명뿐이고 중복 승인·지난 단계 편집은 상태 검사가
+  막으므로, 클라이언트가 값을 들고 다니게 하지 않는다. 승인·발송은 body가 없다 (`test_requests_do_not_take_version`이 검사).
+  같은 사람이 두 화면에서 같은 칸을 고치면 나중 저장이 남는다. 여러 사람이 한 보고서를 편집하게 되면 동시 편집 방지를 다시 넣는다.
+- **공용 진입점** `report_access.lock_for(repo, incident_id, profile, step, what)`: `FOR UPDATE` 잠금 →
+  없음 404 → 역할·담당자 403 → 상태 409 순서로 검사한다. 저장·승인 서비스는 모두 이것으로 시작한다.
+- **부분 저장**: 저장은 `PATCH`. 요청의 `model_fields_set` 중 **값이 바뀐 칸만** 쓴다. 바뀐 칸이 없으면 `updated_at`도 그대로.
+  요청 모델은 `ReportUpdate`(datetime을 KST로 바꾸고 tz 제거)를 상속한다. NOT NULL 칸에 null → 422.
 - **필수 칸**: 승인·발송·작성 완료 전에 `wf.missing(...)`으로 확인 → `ReportIncompleteError` → 422 + body `missing_fields`.
   상세 응답에도 `missing_fields`·`can_edit`·`can_approve`가 있어 화면이 버튼을 미리 막는다.
 - **트랜잭션**: 보고서 서비스는 `Database.transaction()`으로 호출마다 짧게 커밋한다 (목록 `IncidentService`만 요청 세션).
@@ -732,9 +735,9 @@ GET  /notifications/events      SSE (DB 폴링, Last-Event-ID → after_id → �
 - 로그: 고정 메시지 + `incident_id`·`status`·`fields`(칸 수)만. 보고서 본문은 남기지 않는다.
 
 ### 테스트
-- `tests/test_report_workflow.py` — 전이·역할·담당자·버전·문서 상태 문구 (DB 불필요).
+- `tests/test_report_workflow.py` — 전이·역할·담당자·문서 상태 문구, 요청에 version 없음 (DB 불필요).
 - `tests/db/report_seed.py` — 담당 엔지니어(11)·다른 엔지니어(12)·QA(21)·다른 QA(22), RCA·CAPA·평가 배치 시드.
-- `tests/db/test_{incidents,incident_report,rca_report,capa_report,effectiveness,completion}.py` — 보고서마다 404·403·409(상태·버전·중복 승인)·422.
+- `tests/db/test_{incidents,incident_report,rca_report,capa_report,effectiveness,completion}.py` — 보고서마다 404·403·409(상태·중복 승인)·422.
 - `tests/db/test_completion.py::test_full_lifecycle` — 발생 승인 → RCA(대본 그래프) → 발송·알림 → 승인 → CAPA → 유효성 평가 → 종결.
 
 ## SSE — `app/api/sse.py`
@@ -918,8 +921,6 @@ class UserCreate(BaseModel):
   `CURRENT_TIMESTAMP`도 KST로 찍힌다. psql로 직접 넣는 SQL은 `SET LOCAL TIME ZONE 'Asia/Seoul'`을 쓴다 (`data/dump.sql`).
 - 입력 시각은 `to_naive_kst()`(`app/core/timezone.py`)로 KST로 바꾼 뒤 시간대를 뗀다. 시간대가 없으면 KST로 본다.
   `replace(tzinfo=None)`으로 떼기만 하면 UTC 입력이 9시간 어긋난다.
-- **마이크로초를 버리지 않는다.** 보고서 `version`(= `incident_report.updated_at`)은 마이크로초까지 비교하므로
-  잘라 내면 모든 저장이 409가 된다.
 
 ## Settings — `app/core/config.py`
 
@@ -1253,7 +1254,7 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | `from jose import jwt` | `python-jose` 유지보수 중단 | `import jwt` (PyJWT) |
 | `from async_asgi_testclient import TestClient` / Starlette `TestClient` | 유지보수 중단 / 이 프로젝트 표준 아님 | `httpx.AsyncClient` + `ASGITransport` |
 | `pytest-asyncio` 추가, `@pytest.mark.asyncio` | anyio 플러그인과 중복 | `@pytest.mark.anyio` |
-| 시각이 있는 응답 모델을 `BaseModel`로 선언, 시각을 `strftime`으로 자르기 | 시간대 없는 시각이 나가 화면이 9시간 어긋남 / `version` 비교 실패로 저장이 409 | `app.schemas.base.CustomModel` |
+| 시각이 있는 응답 모델을 `BaseModel`로 선언, 시각을 `strftime`으로 자르기 | 시간대 없는 시각이 나가 화면이 9시간 어긋남 | `app.schemas.base.CustomModel` |
 | 입력 검증 오류 응답에 FastAPI 기본 `exc.errors()`를 그대로 노출 | 비밀번호 등 입력값이 응답에 남음 | `app/api/errors.py` 공통 처리 (`loc`·`type`·`msg`만) |
 | `model_config = ConfigDict(json_encoders={...})` | Pydantic v2에서 deprecated | `@field_serializer` 또는 `Annotated[T, PlainSerializer(...)]` |
 | `Field(ge=18, default=None)` | 제약과 기본값 모순 | 필수/선택 중 하나만 |
@@ -1293,7 +1294,8 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | RCA 진행을 워커 메모리 큐로 SSE에 직접 전달 | 다른 워커의 구독자는 못 받고, 재진입 시 화면이 실제 진행과 어긋남 | DB 진행 기록 기반 스냅샷 (`RcaService.watch_progress`) |
 | RCA·CAPA 서비스에서 수율 알림을 만들거나 다시 만들기 | RCA 재실행마다 알림이 늘거나 읽음이 풀림 | 수율 알림은 감지 결과로만 (`notify_yield_event`), 보고서 알림은 발송 시 1건 (`notification_dedup_key`) |
 | 보고서 서비스에서 역할만 보고 편집·승인 허용 | 배치를 맡지 않은 같은 역할 사람이 남의 보고서를 승인 | `report_access.lock_for` — 역할 + `incident_report.engineer_id`/`qa_id` |
-| 보고서 저장에서 version 비교 없이 덮어쓰기, 요청에 없는 칸까지 쓰기 | 동시 편집 시 남의 변경을 지움 | `version`(= `incident_report.updated_at`) 비교 + `model_fields_set` 중 바뀐 칸만 |
+| 보고서 저장에서 요청에 없는 칸까지 쓰기 | 보내지 않은 칸의 값을 지움 | `model_fields_set` 중 바뀐 칸만 |
+| 보고서 저장·승인 요청에 `version`(갱신 일시)을 요구 | 보고서 5종이 값 하나를 공유해 혼자 작업해도 409, 프런트가 값을 계속 관리 | 역할 + 담당자 + 상태 검사 (`report_access.lock_for`), `updated_at`은 응답 표시용 |
 | 발생보고서 승인과 RCA 시작을 한 트랜잭션에서 | 승인 트랜잭션이 잡은 incident 행 잠금을 `RcaService.start`가 기다려 교착 | 승인 커밋 → `RcaService.start` (실패는 `rca_error`로 응답) |
 | 수 분 걸리는 분석(RCA)을 SSE 연결 안에서 돌리기 | 페이지를 벗어나면 분석이 취소되거나 진행을 잃음 | `POST`로 백그라운드 시작 + `GET …/events` 구독 분리 (짧은 질의응답인 Chat은 같은 요청 SSE) |
 | 라우터가 다른 라우터의 SSE 도우미(`_progress_sse` 등)를 import, 서비스가 SSE 문자열을 만듦 | 도메인 라우터 간 결합, services가 HTTP 형식에 묶임 | 서비스는 이벤트 스키마만, 직렬화·헤더는 `app.api.sse` |
@@ -1354,7 +1356,7 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | 알림 목록·배지·읽음·실시간                   | `GET /api/v1/notifications` · `…/unread-count` · `POST …/{id}/read` · `GET …/events`(SSE) |
 | SSE 응답 만들기                            | `app.api.sse` (`sse_response`, `event`, `data`) |
 | 보고서 목록·처리 대기 카드                   | `GET /api/v1/incidents` · `…/summary` · `…/{id}/lifecycle` |
-| 보고서 저장·승인 권한·버전 검사               | `report_access.lock_for(...)` (역할 + 배치 담당자, `version` = `incident_report.updated_at`) |
+| 보고서 저장·승인 권한·상태 검사               | `report_access.lock_for(...)` (역할 + 배치 담당자 + 진행 상태) |
 | 보고서 상태 전이 규칙                        | `report_workflow.EDIT_STEPS` / `APPROVE_STEPS` |
 | 스트리밍 라우트의 DB 세션                   | `FunctionDbSessionDep` (`scope="function"`) |
 | 새 에이전트 추가                        | `app/agents/{name}.py` → `agent_registry.register(...)` |

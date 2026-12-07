@@ -423,7 +423,7 @@
             }
           },
           "409": {
-            "description": "지금 상태에서 할 수 없음 (이미 승인됨 등) 또는 버전 불일치",
+            "description": "지금 상태에서 할 수 없음 (이미 승인됨 등)",
             "content": {
               "application/json": {
                 "schema": {
@@ -452,16 +452,6 @@
             }
           }
         ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ReportApproveRequest"
-              }
-            }
-          }
-        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -514,7 +504,7 @@
             }
           },
           "409": {
-            "description": "지금 상태에서 할 수 없음 (이미 승인됨 등) 또는 버전 불일치",
+            "description": "지금 상태에서 할 수 없음 (이미 승인됨 등)",
             "content": {
               "application/json": {
                 "schema": {
@@ -795,7 +785,7 @@
             }
           },
           "409": {
-            "description": "지금 상태에서 할 수 없음 (이미 승인됨 등) 또는 버전 불일치",
+            "description": "지금 상태에서 할 수 없음 (이미 승인됨 등)",
             "content": {
               "application/json": {
                 "schema": {
@@ -824,16 +814,6 @@
             }
           }
         ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ReportApproveRequest"
-              }
-            }
-          }
-        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -886,7 +866,7 @@
             }
           },
           "409": {
-            "description": "지금 상태에서 할 수 없음 (이미 승인됨 등) 또는 버전 불일치",
+            "description": "지금 상태에서 할 수 없음 (이미 승인됨 등)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1203,7 +1183,7 @@
             }
           },
           "409": {
-            "description": "지금 상태에서 할 수 없음 (이미 승인됨 등) 또는 버전 불일치",
+            "description": "지금 상태에서 할 수 없음 (이미 승인됨 등)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1232,16 +1212,6 @@
             }
           }
         ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ReportApproveRequest"
-              }
-            }
-          }
-        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1294,7 +1264,7 @@
             }
           },
           "409": {
-            "description": "지금 상태에서 할 수 없음 (이미 승인됨 등) 또는 버전 불일치",
+            "description": "지금 상태에서 할 수 없음 (이미 승인됨 등)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1590,7 +1560,7 @@
       "get": {
         "tags": ["incidents"],
         "summary": "발생보고서 상세",
-        "description": "5개 절(기본정보, 발생 및 수율 상세, 수율 산정 기준 및 판정, 제품 품질 영향 평가, 초기 조치)과 절마다 `filled`(채움/확인 필요). `version`은 저장·승인 요청에 그대로 보낸다. `can_edit`·`can_approve`는 이 배치를 맡은 공정 엔지니어에게만 true. 승인 뒤 RCA가 실패했으면 `can_approve`가 다시 true가 된다(승인을 다시 호출해 재분석).",
+        "description": "5개 절(기본정보, 발생 및 수율 상세, 수율 산정 기준 및 판정, 제품 품질 영향 평가, 초기 조치)과 절마다 `filled`(채움/확인 필요). `can_edit`·`can_approve`는 이 배치를 맡은 공정 엔지니어에게만 true. 승인 뒤 RCA가 실패했으면 `can_approve`가 다시 true가 된다(승인을 다시 호출해 재분석).",
         "operationId": "get_incident_report_api_v1_incidents__incident_id__report_get",
         "parameters": [
           {
@@ -1649,7 +1619,7 @@
       "patch": {
         "tags": ["incidents"],
         "summary": "발생보고서 저장 (바꾼 칸만)",
-        "description": "보낸 칸 중 값이 실제로 달라진 칸만 저장하고 `version`을 올린다. `losses`를 보내면 손실 내역 전체를 바꾼다. 이 배치를 맡은 공정 엔지니어만, '발생보고서 작성 중·확인 중'에서만 저장할 수 있다. 다른 사람이 먼저 저장했으면(version 불일치) 409.",
+        "description": "보낸 칸 중 값이 실제로 달라진 칸만 저장한다. `losses`를 보내면 손실 내역 전체를 바꾼다. 이 배치를 맡은 공정 엔지니어만, '발생보고서 작성 중·확인 중'에서만 저장할 수 있다.",
         "operationId": "update_incident_report_api_v1_incidents__incident_id__report_patch",
         "parameters": [
           {
@@ -1724,7 +1694,7 @@
             }
           },
           "409": {
-            "description": "지금 상태에서 할 수 없음 (이미 승인됨 등) 또는 버전 불일치",
+            "description": "지금 상태에서 할 수 없음 (이미 승인됨 등)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1740,7 +1710,7 @@
       "post": {
         "tags": ["incidents"],
         "summary": "발생보고서 승인 → RCA 자동 시작",
-        "description": "필수 칸(보고 일시, 관할 부서, 보고자, 초기 조치 내용·시작 일시·담당자, 제품 처분 상태)이 비어 있으면 422와 `missing_fields`. 승인하면 'RCA 진행 중'으로 바뀌고 RCA Agent를 백그라운드로 시작한다(진행은 `GET /rca/{incident_id}/events`). RCA 시작이 실패해도 승인은 유지되고 `rca_error`에 사유가 담긴다.\n\n202는 RCA를 시작했다는 뜻이고 분석 실패는 RCA 진행의 `run.status`(`failed`·`cancelled`)로 알 수 있다. 이때 **같은 요청을 다시 보내면** 승인은 그대로 두고 RCA만 다시 시작한다(202, `version`은 비교하지 않음). RCA가 실행 중이면 409(`code: rca_running`), 분석이 끝났으면 409.",
+        "description": "필수 칸(보고 일시, 관할 부서, 보고자, 초기 조치 내용·시작 일시·담당자, 제품 처분 상태)이 비어 있으면 422와 `missing_fields`. 승인하면 'RCA 진행 중'으로 바뀌고 RCA Agent를 백그라운드로 시작한다(진행은 `GET /rca/{incident_id}/events`). RCA 시작이 실패해도 승인은 유지되고 `rca_error`에 사유가 담긴다.\n\n202는 RCA를 시작했다는 뜻이고 분석 실패는 RCA 진행의 `run.status`(`failed`·`cancelled`)로 알 수 있다. 이때 **같은 요청을 다시 보내면** 승인은 그대로 두고 RCA만 다시 시작한다(202). RCA가 실행 중이면 409(`code: rca_running`), 분석이 끝났으면 409.",
         "operationId": "approve_incident_report_api_v1_incidents__incident_id__approve_post",
         "parameters": [
           {
@@ -1753,16 +1723,6 @@
             }
           }
         ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ReportApproveRequest"
-              }
-            }
-          }
-        },
         "responses": {
           "202": {
             "description": "Successful Response",
@@ -1815,7 +1775,7 @@
             }
           },
           "409": {
-            "description": "지금 상태에서 할 수 없음 (이미 승인됨 등) 또는 버전 불일치",
+            "description": "지금 상태에서 할 수 없음 (이미 승인됨 등)",
             "content": {
               "application/json": {
                 "schema": {
@@ -2596,7 +2556,7 @@
             }
           },
           "409": {
-            "description": "지금 상태에서 할 수 없음 (이미 승인됨 등) 또는 버전 불일치",
+            "description": "지금 상태에서 할 수 없음 (이미 승인됨 등)",
             "content": {
               "application/json": {
                 "schema": {
@@ -2625,16 +2585,6 @@
             }
           }
         ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ReportApproveRequest"
-              }
-            }
-          }
-        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -2687,7 +2637,7 @@
             }
           },
           "409": {
-            "description": "지금 상태에서 할 수 없음 (이미 승인됨 등) 또는 버전 불일치",
+            "description": "지금 상태에서 할 수 없음 (이미 승인됨 등)",
             "content": {
               "application/json": {
                 "schema": {
@@ -2716,16 +2666,6 @@
             }
           }
         ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ReportApproveRequest"
-              }
-            }
-          }
-        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -2778,7 +2718,7 @@
             }
           },
           "409": {
-            "description": "지금 상태에서 할 수 없음 (이미 승인됨 등) 또는 버전 불일치",
+            "description": "지금 상태에서 할 수 없음 (이미 승인됨 등)",
             "content": {
               "application/json": {
                 "schema": {
@@ -3526,10 +3466,11 @@
             "title": "Status Label",
             "description": "CAPA 보고서 상태 문구 (품질 담당자 작성 중 …)"
           },
-          "version": {
+          "updated_at": {
             "type": "string",
             "format": "date-time",
-            "title": "Version"
+            "title": "Updated At",
+            "description": "사건의 최근 갱신 일시 (목록의 updated_at과 같은 값)"
           },
           "can_edit": {
             "type": "boolean",
@@ -3566,7 +3507,7 @@
           "capa_no",
           "status",
           "status_label",
-          "version",
+          "updated_at",
           "can_edit",
           "can_approve",
           "missing_fields",
@@ -3593,12 +3534,6 @@
       },
       "CapaReportUpdate": {
         "properties": {
-          "version": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Version",
-            "description": "GET에서 받은 version"
-          },
           "plan_version": {
             "anyOf": [
               {
@@ -3621,7 +3556,6 @@
           }
         },
         "type": "object",
-        "required": ["version"],
         "title": "CapaReportUpdate"
       },
       "CapaTrackingSection": {
@@ -4431,10 +4365,11 @@
             "title": "Status Label",
             "description": "완료보고서 상태 문구 (품질 담당자 작성 중, 종결)"
           },
-          "version": {
+          "updated_at": {
             "type": "string",
             "format": "date-time",
-            "title": "Version"
+            "title": "Updated At",
+            "description": "사건의 최근 갱신 일시 (목록의 updated_at과 같은 값)"
           },
           "can_edit": {
             "type": "boolean",
@@ -4469,7 +4404,7 @@
           "completion_no",
           "status",
           "status_label",
-          "version",
+          "updated_at",
           "can_edit",
           "can_approve",
           "missing_fields",
@@ -4502,12 +4437,6 @@
       },
       "CompletionUpdate": {
         "properties": {
-          "version": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Version",
-            "description": "GET에서 받은 version"
-          },
           "final_disposition": {
             "anyOf": [
               {
@@ -4531,7 +4460,6 @@
           }
         },
         "type": "object",
-        "required": ["version"],
         "title": "CompletionUpdate"
       },
       "CompletionYieldSection": {
@@ -4656,10 +4584,11 @@
             "title": "Status Label",
             "description": "유효성 평가 상태 문구 (조치 이행 대기, 평가 중 …)"
           },
-          "version": {
+          "updated_at": {
             "type": "string",
             "format": "date-time",
-            "title": "Version"
+            "title": "Updated At",
+            "description": "사건의 최근 갱신 일시 (목록의 updated_at과 같은 값)"
           },
           "can_edit": {
             "type": "boolean",
@@ -4739,7 +4668,7 @@
           "batch_no",
           "status",
           "status_label",
-          "version",
+          "updated_at",
           "can_edit",
           "can_approve",
           "actions_done",
@@ -4898,12 +4827,6 @@
       },
       "EffectivenessUpdate": {
         "properties": {
-          "version": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Version",
-            "description": "GET에서 받은 version"
-          },
           "evidence_summary": {
             "anyOf": [
               {
@@ -4938,7 +4861,6 @@
           }
         },
         "type": "object",
-        "required": ["version"],
         "title": "EffectivenessUpdate",
         "description": "임시 저장. 보낸 칸 중 바뀐 칸만 저장한다."
       },
@@ -5257,7 +5179,7 @@
             },
             "type": "array",
             "title": "Loc",
-            "description": "위치 (예: ['body', 'version'], ['query', 'limit'])"
+            "description": "위치 (예: ['body', 'message'], ['query', 'limit'])"
           },
           "type": {
             "type": "string",
@@ -5772,10 +5694,11 @@
             "type": "string",
             "title": "Status"
           },
-          "version": {
+          "updated_at": {
             "type": "string",
             "format": "date-time",
-            "title": "Version"
+            "title": "Updated At",
+            "description": "사건의 최근 갱신 일시 (목록의 updated_at과 같은 값)"
           },
           "approved_at": {
             "type": "string",
@@ -5813,7 +5736,7 @@
         "required": [
           "incident_id",
           "status",
-          "version",
+          "updated_at",
           "approved_at",
           "approver",
           "rca",
@@ -6311,11 +6234,11 @@
             "title": "Status Label",
             "description": "발생보고서 상태 문구 (공정 엔지니어 확인 중 …)"
           },
-          "version": {
+          "updated_at": {
             "type": "string",
             "format": "date-time",
-            "title": "Version",
-            "description": "저장·승인 요청에 그대로 돌려보낸다 (낙관적 잠금)"
+            "title": "Updated At",
+            "description": "사건의 최근 갱신 일시 (목록의 updated_at과 같은 값)"
           },
           "can_edit": {
             "type": "boolean",
@@ -6372,7 +6295,7 @@
           "incident_no",
           "status",
           "status_label",
-          "version",
+          "updated_at",
           "can_edit",
           "can_approve",
           "missing_fields",
@@ -6413,12 +6336,6 @@
       },
       "IncidentReportUpdate": {
         "properties": {
-          "version": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Version",
-            "description": "GET에서 받은 version"
-          },
           "occurred_from": {
             "anyOf": [
               {
@@ -6672,7 +6589,6 @@
           }
         },
         "type": "object",
-        "required": ["version"],
         "title": "IncidentReportUpdate",
         "description": "발생보고서 저장."
       },
@@ -7578,11 +7494,11 @@
             "title": "Status Label",
             "description": "RCA 보고서 상태 문구 (공정 엔지니어 작성 중 …)"
           },
-          "version": {
+          "updated_at": {
             "type": "string",
             "format": "date-time",
-            "title": "Version",
-            "description": "저장·발송·승인 요청에 그대로 돌려보낸다"
+            "title": "Updated At",
+            "description": "사건의 최근 갱신 일시 (목록의 updated_at과 같은 값)"
           },
           "can_edit": {
             "type": "boolean",
@@ -7633,7 +7549,7 @@
           "process_name",
           "status",
           "status_label",
-          "version",
+          "updated_at",
           "can_edit",
           "can_submit",
           "can_approve",
@@ -7678,12 +7594,6 @@
       },
       "RcaReportUpdate": {
         "properties": {
-          "version": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Version",
-            "description": "GET에서 받은 version"
-          },
           "fields": {
             "additionalProperties": {
               "anyOf": [
@@ -7702,7 +7612,7 @@
           }
         },
         "type": "object",
-        "required": ["version", "fields"],
+        "required": ["fields"],
         "title": "RcaReportUpdate",
         "description": "바꿀 칸만 `fields`에 칸 키로 보낸다. 잠긴 칸·없는 칸은 422."
       },
@@ -7935,19 +7845,6 @@
         "required": ["limitations", "other_hypotheses", "evidence_ref"],
         "title": "RcaUndeterminedSection",
         "description": "6 원인 미확정 시: 조사 한계·기타 가설."
-      },
-      "ReportApproveRequest": {
-        "properties": {
-          "version": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Version",
-            "description": "GET에서 받은 version"
-          }
-        },
-        "type": "object",
-        "required": ["version"],
-        "title": "ReportApproveRequest"
       },
       "ReportDocument": {
         "properties": {
