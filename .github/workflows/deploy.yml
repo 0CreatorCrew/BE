@@ -1,0 +1,53 @@
+# 배포(CD): main에 밀었을 때만, 캠퍼스 망 안의 자체 실행기에서만 돈다.
+name: Deploy
+on:
+  push:
+    branches: [main]
+permissions:
+  id-token: write   # 깃허브 신원 증명으로 AWS 역할을 빌린다 (저장된 열쇠 없음)
+  contents: read
+concurrency:
+  group: deploy-backend
+  cancel-in-progress: false
+env:
+  SERVICE: backend
+  PLATFORM: linux/amd64   # 노드가 ARM이면 linux/arm64로 바꾼다
+jobs:
+  deploy:
+    runs-on: self-hosted
+    # 여기에 environment: 를 넣으면 신원 증명이 바뀌어 AWS가 거부한다. 넣지 않는다.
+    steps:
+      - uses: actions/checkout@v4
+      - name: 값이 다 채워졌는지 먼저 본다 (이미지를 만들기 전에 멈추려고)
+        env:
+          IMAGE: check
+        run: python3 k8s/render_backend.py > /dev/null
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::881490135253:role/gha-p8-3
+          aws-region: ap-northeast-2
+      - uses: aws-actions/amazon-ecr-login@v2
+        id: ecr
+      - name: 이미지 만들어 올리기
+        run: |
+          IMAGE=${{ steps.ecr.outputs.registry }}/teams/p8-3/app:${SERVICE}-${{ github.sha }}
+          # 꼬리표는 덮어쓸 수 없다. 같은 커밋을 다시 돌릴 때는 이미 올라간 이미지를 그대로 쓴다.
+          if docker manifest inspect "$IMAGE" > /dev/null 2>&1; then
+            echo "이미 올라간 이미지라 만들지 않습니다: $IMAGE"
+          else
+            docker build --platform "$PLATFORM" -t "$IMAGE" .
+            docker push "$IMAGE"
+          fi
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+      - name: 클러스터에 적용
+        run: |
+          aws eks update-kubeconfig --name skala-pg --region ap-northeast-2
+          # 비밀값은 여기서 다루지 않는다. 파드가 클러스터의 Secret(rds-credentials, app-secrets)에서 읽는다.
+          python3 k8s/render_backend.py | kubectl apply -f -
+          kubectl -n p8-3 rollout status deployment/backend --timeout=600s
+      - name: 배포 뒤 상태 보기 (성공이든 실패든 찍는다)
+        if: always()
+        run: |
+          kubectl -n p8-3 get deploy,pods,svc,ingress -o wide || true
+          echo "--- 최근 사건"
+          kubectl -n p8-3 get events --sort-by=.lastTimestamp | tail -20 || true
