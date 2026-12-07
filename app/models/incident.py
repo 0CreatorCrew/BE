@@ -62,11 +62,14 @@ CAPA_AGENT_RUN_STATUSES = ("running", "done", "failed", "cancelled")
 CAPA_ACTION_TYPES = ("시정조치", "예방조치")
 """capa_action.action_type 저장값. 화면의 CA·PA는 API에서 바꾼다."""
 
-CAPA_REVISION_STAGES = ("초안", "평가 계획")
+CAPA_REVISION_STAGES = ("초안", "평가 계획", "유효성 평가")
 """capa_action_revision.stage 값. 단계마다 승인을 따로 받는다."""
 
 CAPA_REVISION_STATUSES = ("검토 대기", "승인", "반려")
 """capa_action_revision.status 값."""
+
+CAPA_EFFECTIVENESS = ("유효", "미흡", "판단 보류")
+"""capa_action_revision.effectiveness 값 (capa_action.effectiveness와 같다)."""
 
 
 def _in(column: str, values: tuple[str, ...]) -> str:
@@ -619,6 +622,7 @@ class CapaActionRevision(Base):
         ),
         CheckConstraint(_in("action_type", CAPA_ACTION_TYPES), name="action_type"),
         CheckConstraint(_in("stage", CAPA_REVISION_STAGES), name="stage"),
+        CheckConstraint(_in("effectiveness", CAPA_EFFECTIVENESS), name="effectiveness"),
         CheckConstraint(_in("status", CAPA_REVISION_STATUSES), name="status"),
         CheckConstraint("seq >= 1", name="seq"),
         CheckConstraint("revision >= 1", name="revision"),
@@ -648,6 +652,14 @@ class CapaActionRevision(Base):
     eval_period: Mapped[str | None] = mapped_column(Text, nullable=True, comment="관찰기간 / 주기")
     acceptance_criteria: Mapped[str | None] = mapped_column(
         Text, nullable=True, comment="사전 합격기준 제안"
+    )
+    eval_result: Mapped[str | None] = mapped_column(Text, nullable=True, comment="평가 결과 / 증빙")
+    effectiveness: Mapped[str | None] = mapped_column(
+        String(10), nullable=True, comment="유효성 판정"
+    )
+    judgment_basis: Mapped[str | None] = mapped_column(Text, nullable=True, comment="판정 근거")
+    eval_batches: Mapped[list[dict[str, Any]] | None] = mapped_column(
+        JSONB, nullable=True, comment="평가에 쓴 조치 후 배치"
     )
     rationale: Mapped[str | None] = mapped_column(Text, nullable=True, comment="제안 이유")
     evidence: Mapped[list[dict[str, Any]]] = mapped_column(

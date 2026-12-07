@@ -918,6 +918,10 @@ CREATE TABLE capa_action_revision (
     eval_scope TEXT,
     eval_period TEXT,
     acceptance_criteria TEXT,
+    eval_result TEXT,
+    effectiveness VARCHAR(10),
+    judgment_basis TEXT,
+    eval_batches JSONB,
     rationale TEXT,
     evidence JSONB DEFAULT '[]'::jsonb NOT NULL,
     run_id UUID,
@@ -928,7 +932,8 @@ CREATE TABLE capa_action_revision (
     CONSTRAINT capa_action_revision_run_id_fkey FOREIGN KEY (run_id) REFERENCES capa_agent_run (run_id),
     CONSTRAINT capa_action_revision_reviewer_id_fkey FOREIGN KEY (reviewer_id) REFERENCES people (person_id),
     CONSTRAINT capa_action_revision_action_type_check CHECK (action_type IN ('시정조치', '예방조치')),
-    CONSTRAINT capa_action_revision_stage_check CHECK (stage IN ('초안', '평가 계획')),
+    CONSTRAINT capa_action_revision_stage_check CHECK (stage IN ('초안', '평가 계획', '유효성 평가')),
+    CONSTRAINT capa_action_revision_effectiveness_check CHECK (effectiveness IN ('유효', '미흡', '판단 보류')),
     CONSTRAINT capa_action_revision_status_check CHECK (status IN ('검토 대기', '승인', '반려')),
     CONSTRAINT capa_action_revision_seq_check CHECK (seq >= 1),
     CONSTRAINT capa_action_revision_revision_check CHECK (revision >= 1),
@@ -938,7 +943,7 @@ COMMENT ON TABLE capa_action_revision IS 'CAPA 조치 검토 이력';
 COMMENT ON COLUMN capa_action_revision.action_type IS '조치 유형. 시정조치 / 예방조치';
 COMMENT ON COLUMN capa_action_revision.cause_no IS '원인 번호. R1=1, R2=2 … 최대 18';
 COMMENT ON COLUMN capa_action_revision.rca_id IS 'RCA ID';
-COMMENT ON COLUMN capa_action_revision.stage IS '검토 단계. 초안(조치 내용) / 평가 계획(유효성 평가). 단계마다 승인을 따로 받는다';
+COMMENT ON COLUMN capa_action_revision.stage IS '검토 단계. 초안(조치 내용) / 평가 계획(사전 합격기준) / 유효성 평가(확정 뒤 조치 완료 가정, 조치 후 배치로 판정). 단계마다 승인을 따로 받는다';
 COMMENT ON COLUMN capa_action_revision.seq IS '이벤트 순번. 같은 조치·단계에서 1부터. 검토 대기·승인·반려가 한 건씩 쌓인다 (PK 충돌 = 같은 순번을 다른 요청이 먼저 저장)';
 COMMENT ON COLUMN capa_action_revision.revision IS '버전. 검토 대기 행이 생길 때마다 +1. 승인·반려 행은 대상 버전과 같은 값';
 COMMENT ON COLUMN capa_action_revision.status IS '검토 상태. CHECK IN (검토 대기, 승인, 반려). 반려는 다시 검토 대기(새 버전)로만 이어진다';
@@ -951,6 +956,10 @@ COMMENT ON COLUMN capa_action_revision.eval_metric IS '평가 지표 / 방법. �
 COMMENT ON COLUMN capa_action_revision.eval_scope IS '관찰 범위 / 데이터. 평가 계획 단계의 검토 대기 행. 확정 시 capa_action.eval_scope';
 COMMENT ON COLUMN capa_action_revision.eval_period IS '관찰기간 / 주기. 평가 계획 단계의 검토 대기 행. 확정 시 capa_action.eval_period';
 COMMENT ON COLUMN capa_action_revision.acceptance_criteria IS '사전 합격기준 제안. 평가 계획 단계의 검토 대기 행. Agent가 제안으로 채우고 승인자가 확정한 값이 capa_action.acceptance_criteria가 된다';
+COMMENT ON COLUMN capa_action_revision.eval_result IS '평가 결과 / 증빙. 유효성 평가 단계의 검토 대기 행. 승인 시 capa_action.eval_result';
+COMMENT ON COLUMN capa_action_revision.effectiveness IS '유효성 판정. 유효 / 미흡 / 판단 보류. 서버가 조치 후 배치 수율로 정한 값 (Agent가 정하지 않는다). 승인 시 capa_action.effectiveness';
+COMMENT ON COLUMN capa_action_revision.judgment_basis IS '판정 근거. 유효성 평가 단계의 검토 대기 행. 승인 시 capa_action.judgment_basis';
+COMMENT ON COLUMN capa_action_revision.eval_batches IS '평가에 쓴 조치 후 배치. [{"order_id", "step_no", "batch_no", "yield_pct", "yield_lower_limit", "meets_limit"}]. 승인 시 capa_eval_batch';
 COMMENT ON COLUMN capa_action_revision.rationale IS '제안 이유. RCA와 검색 근거가 이 내용을 뒷받침하는 이유';
 COMMENT ON COLUMN capa_action_revision.evidence IS '근거 목록. [{"kind": "document", "label": "...", "ref": "chunk_id", "location": "PDF 111쪽"}]. 성공한 검색 호출에서 서버가 붙인 근거만';
 COMMENT ON COLUMN capa_action_revision.run_id IS '이 행을 만든 CAPA Agent 실행 ID. 사람이 결정한 승인·반려 행은 NULL';
