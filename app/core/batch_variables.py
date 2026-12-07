@@ -1,0 +1,98 @@
+"""배치 비교에 쓰는 변수 카탈로그. 순수 데이터라 services·agents 어디서나 import한다.
+
+- 고정 열(`br_step`, `br_tableting_summary`)은 아래 `FIXED_VARIABLES`에 화면 이름·단위·6M을 둔다.
+- 원료 시험(`material_lot_test_result`)과 IPC(`br_ipc_result`) 항목은 DB 항목 마스터에서
+  이름·단위를 받아 `material_variable()` / `ipc_variable()`로 만든다 (항목이 늘어도 코드 수정 없음).
+- 6M 배정은 화면 예시를 따른다: 셋업·시운전 = 방법, 정지·압축력·배출력 = 설비,
+  중량 편차·SREL = 측정, 주성분 로트 시험 = 자재, 작업 시작 시각·주말 운전 = 인력.
+  IPC는 측정이고, 작업실 온습도·외기 습도(`ENVIRONMENT_IPC_ITEMS`)만 환경이다.
+"""
+
+from app.schemas.investigation import VariableInfo
+
+OUTCOME = "yield_pct"
+
+
+def _v(
+    name: str,
+    label: str,
+    unit: str | None,
+    category_6m: str | None,
+    source_system: str = "MES",
+    role: str = "factor",
+) -> VariableInfo:
+    return VariableInfo(
+        name=name,
+        label=label,
+        unit=unit,
+        category_6m=category_6m,
+        source_system=source_system,
+        role=role,
+    )
+
+
+# br_step (공정 기록) — 열 이름 = 변수 이름
+STEP_VARIABLES: tuple[VariableInfo, ...] = (
+    _v(OUTCOME, "공정 수율", "%", None, role="outcome"),
+    _v("startup_waste_count", "셋업 폐기", "정", "방법"),
+    _v("work_start_hour", "작업 시작 시각", "시", "인력"),
+)
+
+# br_tableting_summary (타정 기록 요약) — 열 이름 = 변수 이름
+TABLETING_VARIABLES: tuple[VariableInfo, ...] = (
+    _v("setup_duration_min", "셋업 시간", "분", "방법"),
+    _v("trial_run_count", "시운전 횟수", "회", "방법"),
+    _v("fom_change", "셋업 충전장치 속도 변경 횟수", "회", "방법"),
+    _v("startup_tbl_fill_range", "셋업 충전 깊이 범위", "mm", "방법"),
+    _v("startup_tbl_fill_mean", "셋업 평균 충전 깊이", "mm", "방법"),
+    _v("startup_main_comp_force_mean", "셋업 평균 본압축력", "kN", "방법"),
+    _v("tbl_speed_mean", "타정 속도", "천 정/시간", "방법"),
+    _v("tbl_speed_change_normalized", "타정 속도 변경 횟수(정규화)", None, "방법"),
+    _v("setup_stop_min", "셋업 중 정지", "분", "설비", "설비 이력"),
+    _v("production_stop_min", "본생산 중 정지", "분", "설비", "설비 이력"),
+    _v("tbl_speed_0_duration_normalized", "속도 0 누적 시간(정규화)", None, "설비", "설비 이력"),
+    _v("fom_mean", "충전장치 회전속도", "rpm", "설비"),
+    _v("main_comp_force_mean", "본압축력 평균", "kN", "설비"),
+    _v("main_comp_force_sd", "본압축력 표준편차", "kN", "설비"),
+    _v("main_comp_force_median", "본압축력 중앙값", "kN", "설비"),
+    _v("pre_comp_force_mean", "예압축력 평균", "kN", "설비"),
+    _v("tbl_fill_mean", "충전 깊이 평균", "mm", "설비"),
+    _v("tbl_fill_sd", "충전 깊이 표준편차", "mm", "설비"),
+    _v("stiffness_mean", "하부 펀치 강성 평균", "N", "설비"),
+    _v("stiffness_max", "하부 펀치 강성 최댓값", "N", "설비"),
+    _v("stiffness_min", "하부 펀치 강성 최솟값", "N", "설비"),
+    _v("ejection_mean", "배출력 평균", "N", "설비"),
+    _v("ejection_max", "최대 배출력", "N", "설비"),
+    _v("ejection_min", "배출력 최솟값", "N", "설비"),
+    _v("srel_startup_mean", "셋업 본압축력 RSD", "%", "측정"),
+    _v("srel_production_mean", "본생산 본압축력 RSD 평균", "%", "측정"),
+    _v("srel_production_max", "본생산 본압축력 RSD 최댓값", "%", "측정"),
+    _v("cyl_height_mean", "정제 원통부 높이", "mm", "측정"),
+    _v("total_waste_normalized", "총 배제 정제 수(정규화)", None, "측정"),
+    _v("weekend_run", "주말 운전", "0/1", "인력"),
+)
+
+FIXED_VARIABLES: dict[str, VariableInfo] = {
+    v.name: v for v in (*STEP_VARIABLES, *TABLETING_VARIABLES)
+}
+
+TABLETING_COLUMNS: tuple[str, ...] = tuple(v.name for v in TABLETING_VARIABLES)
+
+MATERIAL_PREFIX = "api_"
+IPC_PREFIX = "ipc_"
+
+
+def material_variable(item_code: str, item_name: str, unit: str | None) -> VariableInfo:
+    """주성분 로트 시험 항목 (예: water → api_water, '주성분 수분')."""
+    return _v(f"{MATERIAL_PREFIX}{item_code}", f"주성분 {item_name}", unit, "자재", "LIMS")
+
+
+ENVIRONMENT_IPC_ITEMS = frozenset({"powder_room_temp", "powder_room_rh", "powder_outdoor_rh"})
+"""IPC로 적재된 환경 기록 (작업실 온도·상대습도, 외기 상대습도). 6M = 환경.
+ponytail: 항목 코드 목록. 환경 항목이 늘면 ipc_item에 분류 칸을 두는 쪽으로 옮긴다."""
+
+
+def ipc_variable(item_code: str, item_name: str, unit: str | None) -> VariableInfo:
+    """공정 중 시험(IPC) 항목 (예: 질량편차). 환경 기록은 6M 환경."""
+    category = "환경" if item_code in ENVIRONMENT_IPC_ITEMS else "측정"
+    return _v(f"{IPC_PREFIX}{item_code}", item_name, unit, category, "LIMS")

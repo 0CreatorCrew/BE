@@ -1,0 +1,62 @@
+name: 'Feature Report'
+description: '기능을 추가합니다. 생성된 이슈는 Jira(SCRUM)에 같은 제목으로 등록됩니다.'
+title: '[BE/Feat] 제목'
+labels: [feat]
+body:
+  - type: input
+    id: parentKey
+    attributes:
+      label: '🎟️ 상위 작업'
+      description: '상위 에픽/작업의 Jira 티켓 번호 (없으면 비워두세요)'
+      placeholder: 'SCRUM-00'
+
+  - type: dropdown
+    id: sprint
+    attributes:
+      label: '🏃 스프린트'
+      description: '작업할 Jira 스프린트를 선택해주세요 (진행 상태는 제목 옆 Status에서 관리)'
+      options:
+        - 'S4'
+        - 'S5'
+        - 'S6'
+      default: 0
+    validations:
+      required: true
+
+  - type: input
+    id: branch
+    attributes:
+      label: '🌳 브랜치명'
+      description: '영어로 작성 · feat/login-api → feat/SCRUM-12-login-api'
+      placeholder: 'feat/login-api'
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: '✨ 기능 설명'
+      placeholder: '추가하려는 기능(API / Agent)을 설명해주세요'
+    validations:
+      required: true
+
+  - type: textarea
+    id: requirements
+    attributes:
+      label: '🧩 상세 요구사항'
+      value: |
+        - [ ] 요구사항 1
+        - [ ] 요구사항 2
+    validations:
+      required: true
+
+  - type: textarea
+    id: done
+    attributes:
+      label: '✅ 완료 조건'
+      value: |
+        - [ ] 기능 구현 완료
+        - [ ] 예외 처리
+        - [ ] 테스트 코드 작성
+    validations:
+      required: true

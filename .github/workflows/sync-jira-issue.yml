@@ -1,0 +1,67 @@
+name: Sync Jira issue
+
+# - 이슈 제목 수정 → Jira 티켓 제목도 같은 값으로 수정
+# - 이슈 close     → Jira 티켓을 완료 상태로 전환
+# Jira 티켓 번호는 Create Jira issue 워크플로가 남긴 코멘트에서 찾는다.
+on:
+  issues:
+    types: [edited, closed]
+
+permissions:
+  issues: read
+
+jobs:
+  sync-jira-issue:
+    name: Sync Jira issue
+    if: ${{ github.event.action == 'closed' || github.event.changes.title }}
+    runs-on: ubuntu-latest
+    env:
+      JIRA_BASE_URL: ${{ vars.JIRA_BASE_URL || 'https://iamclwm.atlassian.net' }}
+      JIRA_USER_EMAIL: ${{ secrets.JIRA_USER_EMAIL }}
+      JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+      JIRA_DONE_TRANSITION: ${{ vars.JIRA_DONE_TRANSITION }} # 비우면 '완료' 카테고리 전환을 자동 선택
+      ISSUE_TITLE: ${{ github.event.issue.title }}
+      ISSUE_NUMBER: ${{ github.event.issue.number }}
+      ACTION: ${{ github.event.action }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Sync to Jira
+        run: |
+          set -euo pipefail
+          # Jira 키 찾기: 봇 코멘트 "Jira Issue Created: [SCRUM-12](...)" → 없으면 제목의 [SCRUM-12]
+          KEY=$(gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/comments" --paginate \
+                  --jq '.[] | select(.user.login == "github-actions[bot]") | .body' \
+                | grep -oE 'Jira Issue Created: \[[A-Z][A-Z0-9_]+-[0-9]+\]' | head -1 \
+                | grep -oE '[A-Z][A-Z0-9_]+-[0-9]+' || true)
+          if [ -z "$KEY" ]; then
+            KEY=$(printf '%s' "$ISSUE_TITLE" | grep -oE '^\[[A-Z][A-Z0-9_]+-[0-9]+\]' | tr -d '[]' || true)
+          fi
+          if [ -z "$KEY" ]; then
+            echo "연결된 Jira 티켓이 없어 건너뜁니다."; exit 0
+          fi
+          API="${JIRA_BASE_URL%/}/rest/api/2"
+          AUTH="$JIRA_USER_EMAIL:$JIRA_API_TOKEN"
+
+          if [ "$ACTION" = "edited" ]; then
+            curl -fsS -X PUT -u "$AUTH" -H 'Content-Type: application/json' \
+              --data "$(jq -cn --arg s "$ISSUE_TITLE" '{fields: {summary: $s}}')" \
+              "$API/issue/$KEY"
+            echo "$KEY 제목 → $ISSUE_TITLE"
+            exit 0
+          fi
+
+          TRANSITIONS=$(curl -fsS -u "$AUTH" -H 'Accept: application/json' "$API/issue/$KEY/transitions")
+          if [ -n "${JIRA_DONE_TRANSITION:-}" ]; then
+            TID=$(echo "$TRANSITIONS" | jq -r --arg n "$JIRA_DONE_TRANSITION" '[.transitions[] | select(.name == $n or .to.name == $n)] | first | .id // empty')
+          else
+            TID=$(echo "$TRANSITIONS" | jq -r '[.transitions[] | select(.to.statusCategory.key == "done")] | first | .id // empty')
+          fi
+          if [ -z "$TID" ]; then
+            echo "::warning::$KEY 에서 완료로 가는 전환을 찾지 못했습니다(이미 완료 상태일 수 있음)."
+            echo "$TRANSITIONS" | jq -c '[.transitions[] | {id, name, to: .to.name}]'
+            exit 0
+          fi
+          curl -fsS -X POST -u "$AUTH" -H 'Content-Type: application/json' \
+            --data "$(jq -cn --arg id "$TID" '{transition: {id: $id}}')" \
+            "$API/issue/$KEY/transitions"
+          echo "$KEY → Done"

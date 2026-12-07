@@ -1,0 +1,111 @@
+# 백엔드: 설정(ConfigMap) + 파드 지시서(Deployment) + 고정 주소(Service)
+# 비밀값은 여기 적지 않는다.
+# 이 파일은 그대로 적용하지 않는다. deploy.yml이 render_backend.py로 이미지 주소를 채워서 적용한다.
+# 비밀값은 쿠버네티스 Secret 두 개에서 읽는다. 둘 다 이 파일보다 먼저 클러스터에 있어야 한다.
+#   rds-credentials : 운영진이 넣어 둔 것 (DB 암호)
+#   app-secrets     : 팀이 한 번 만드는 것 (OPENAI_API_KEY, QDRANT_URL, QDRANT_API_KEY, LANGSMITH_API_KEY, SESSION_SECRET)
+#                     QDRANT_URL은 암호는 아니지만 저장소가 공개라 주소를 적지 않으려고 같이 넣는다.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: backend-config
+  namespace: p8-3
+data:
+  APP_ENV: "dev"                # 주소가 HTTPS인 것을 확인한 뒤 "prod"로 바꾼다 (prod는 HTTPS에서만 로그인 쿠키 전달)
+  LOG_FORMAT: "json"
+  POSTGRES_HOST: "database-pg2.c90c2ii6yx10.ap-northeast-2.rds.amazonaws.com"
+  POSTGRES_PORT: "5432"
+  POSTGRES_DB: "p8_3"
+  POSTGRES_USER: "p8_3"
+  POSTGRES_SSLMODE: "require"
+  LANGSMITH_TRACING: "true"
+  LANGSMITH_PROJECT: "PROD"       # 팀의 배포용 설정값. LangSmith에서 이 이름의 프로젝트에 기록이 쌓인다
+  # postgres: 대화 기억을 RDS의 agent_memory 스키마에 둔다. 파드 2개가 같은 기억을 본다.
+  # 처음 뜰 때 그 스키마와 테이블을 스스로 만든다(DB 계정에 CREATE 권한이 있어야 한다. 없으면 파드가 뜨지 못한다).
+  # memory로 바꾸면 기억이 파드마다 따로라 replicas를 1로 내려야 한다.
+  AGENT_MEMORY_BACKEND: "postgres"
+  EMBEDDING_THREADS: "2"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend
+  namespace: p8-3
+  labels: {app: backend}
+spec:
+  replicas: 2                   # 하나가 교체되거나 죽어도 나머지가 응답한다
+  strategy:
+    type: RollingUpdate
+    # 하나를 내리고 그 자리에 새 것을 올린다. 교체 중에도 나머지 하나가 응답한다.
+    # 새 것을 먼저 올리지(maxSurge) 않는 까닭: 파드 하나가 DB 연결을 최대 25개(앱 15 + 대화 기억 10) 쓴다.
+    # 3개가 되면 75개로 팀 계정 한도 50개를 넘을 수 있다. 2개까지는 50개 안이다.
+    rollingUpdate: {maxSurge: 0, maxUnavailable: 1}
+  selector:
+    matchLabels: {app: backend}
+  template:
+    metadata:
+      labels: {app: backend}
+    spec:
+      terminationGracePeriodSeconds: 30
+      # 두 파드를 되도록 서로 다른 노드에 놓는다. 노드 하나가 고장 나도 하나는 남는다.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector: {matchLabels: {app: backend}}
+      securityContext: {runAsNonRoot: true, runAsUser: 10001}
+      containers:
+        - name: backend
+          image: IMAGE_PLACEHOLDER   # deploy.yml이 방금 만든 이미지 주소로 바꿔서 적용한다
+          ports: [{containerPort: 8000}]
+          envFrom:
+            - configMapRef: {name: backend-config}
+          # 비밀값 5개는 Secret에서 읽는다. 파드 지시서에 값을 적으면 반 계정(읽기 전용)이 볼 수 있어서 Secret에만 둔다.
+          env:
+            - name: POSTGRES_PASSWORD
+              valueFrom: {secretKeyRef: {name: rds-credentials, key: PGPASSWORD}}
+            - name: OPENAI_API_KEY
+              valueFrom: {secretKeyRef: {name: app-secrets, key: OPENAI_API_KEY}}
+            - name: QDRANT_URL
+              valueFrom: {secretKeyRef: {name: app-secrets, key: QDRANT_URL}}
+            - name: QDRANT_API_KEY
+              valueFrom: {secretKeyRef: {name: app-secrets, key: QDRANT_API_KEY}}
+            - name: LANGSMITH_API_KEY
+              valueFrom: {secretKeyRef: {name: app-secrets, key: LANGSMITH_API_KEY}}
+            - name: SESSION_SECRET
+              valueFrom: {secretKeyRef: {name: app-secrets, key: SESSION_SECRET}}
+          resources:
+            # 실측(맥): 앱 322 MiB + 임베딩 모델 약 1.1 GiB = 약 1.4 GiB. 한도는 그 네 배로 잡았다.
+            # 포털 자원 크기 4 vCPU · 16 GiB 기준 (requests 합계 4 / 16 GiB, limits 합계는 그 두 배인 8 / 32 GiB).
+            # 화면 2개 + 백엔드 2개: requests 1.1 / 4.1 GiB, limits 3.6 / 12.5 GiB
+            # 둘 다 교체 중(각 1개씩 더): requests 1.65 / 6.2 GiB, limits 5.4 / 18.75 GiB
+            requests: {cpu: 500m, memory: 2Gi}
+            limits: {cpu: 1600m, memory: 6Gi}
+          lifecycle:
+            # 내려가기 전에 5초 기다린다. 인그레스가 이 파드를 목록에서 빼는 동안 들어온 요청이 끊기지 않게 한다.
+            preStop: {exec: {command: ["sleep", "5"]}}
+          # /health는 DB에 닿지 않으면 5초를 기다렸다가 답한다(실측 5.02초). 제한을 그보다 길게 둔다.
+          startupProbe:          # 임베딩 모델을 읽는 동안(최대 150초) 기다려 준다. 실측 기동 13초
+            httpGet: {path: /health, port: 8000}
+            periodSeconds: 5
+            timeoutSeconds: 8
+            failureThreshold: 30
+          readinessProbe:
+            httpGet: {path: /health, port: 8000}
+            periodSeconds: 10
+            timeoutSeconds: 8
+            failureThreshold: 3
+          livenessProbe:         # 분석으로 바쁠 때 죽이지 않도록 느슨하게: 5분 내내 답이 없을 때만 다시 띄운다
+            httpGet: {path: /health, port: 8000}
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: backend
+  namespace: p8-3
+spec:
+  selector: {app: backend}
+  ports: [{port: 80, targetPort: 8000}]

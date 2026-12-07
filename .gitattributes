@@ -1,0 +1,2 @@
+# psql 스크립트와 CSV는 Windows에서도 LF를 유지한다 (CRLF면 psql 메타 명령이 깨진다).
+data/** text eol=lf
