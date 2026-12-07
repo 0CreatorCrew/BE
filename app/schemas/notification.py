@@ -48,14 +48,17 @@ class YieldEventRequest(BaseModel):
         default=None,
         description="감지 일시 (알림 발생 시각). 시간대가 없으면 KST. 생략하면 서버 시각",
     )
-    recipient_ids: list[int] = Field(
-        min_length=1, max_length=100, description="수신자 ID (people.person_id)"
+    recipient_ids: list[int] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=100,
+        description="수신자 ID (people.person_id). 생략하면 그 배치의 담당 공정 엔지니어",
     )
 
     @field_validator("recipient_ids")
     @classmethod
-    def _dedupe(cls, ids: list[int]) -> list[int]:
-        return list(dict.fromkeys(ids))
+    def _dedupe(cls, ids: list[int] | None) -> list[int] | None:
+        return list(dict.fromkeys(ids)) if ids is not None else None
 
     @field_validator("detected_at")
     @classmethod

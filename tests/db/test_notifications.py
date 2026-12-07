@@ -17,11 +17,11 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.core.config import get_settings
 from app.db import Database
-from app.models import Notification
+from app.models import ManufacturingOrder, Notification
 from app.schemas.notification import NotificationStreamEvent, YieldEventRequest
 from app.services.notification_service import NotificationService
 from tests.db import report_seed as seed
@@ -347,3 +347,27 @@ def _id_for(result: dict, recipient_id: int) -> int:
     return next(
         n["notification_id"] for n in result["notifications"] if n["recipient_id"] == recipient_id
     )
+
+
+async def test_recipient_defaults_to_batch_engineer(
+    client: AsyncClient, database: Database
+) -> None:
+    await _prepare(database)
+    body = _event()
+    del body["recipient_ids"]
+
+    response = await client.post(f"{URL}/yield-events", json=body)
+    assert response.status_code == 422
+    assert "담당 공정 엔지니어" in response.json()["detail"]
+
+    async with database.transaction() as session:
+        await session.execute(
+            update(ManufacturingOrder)
+            .where(ManufacturingOrder.order_id == FOCUS_ORDER)
+            .values(engineer_id=A, qa_id=B)
+        )
+    created = await _notify(client, body)
+    assert [n["recipient_id"] for n in created["notifications"]] == [A]
+
+    explicit = await _notify(client, _event(recipient_ids=[B]))
+    assert [n["recipient_id"] for n in explicit["notifications"]] == [B]

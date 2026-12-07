@@ -141,6 +141,8 @@ class NotificationService:
     async def notify_yield_event(self, event: YieldEventRequest) -> YieldEventResult:
         """수율 일탈·이상 추세 한 건 → 수신자별 알림. 이미 있는 알림은 그대로 둔다.
 
+        수신자를 생략하면 그 배치의 담당 공정 엔지니어에게 보낸다.
+
         커밋한 뒤 돌려준다. SSE 구독은 커밋된 알림을 다음 폴링에서 보낸다.
         """
         async with self._database.transaction() as session:
@@ -151,7 +153,15 @@ class NotificationService:
                     "배치 공정을 찾을 수 없습니다 "
                     f"(제조 ID {event.order_id}, 공정 순서 {event.step_no})"
                 )
-            missing = set(event.recipient_ids) - await repo.existing_people(event.recipient_ids)
+            recipient_ids = event.recipient_ids
+            if recipient_ids is None:
+                if step["engineer_id"] is None:
+                    raise NotificationInputError(
+                        f"배치 {step['batch_no']}에 담당 공정 엔지니어가 없습니다. "
+                        "수신자를 지정해 주세요."
+                    )
+                recipient_ids = [step["engineer_id"]]
+            missing = set(recipient_ids) - await repo.existing_people(recipient_ids)
             if missing:
                 raise NotificationInputError(
                     f"없는 수신자입니다: {', '.join(map(str, sorted(missing)))}"
@@ -181,10 +191,10 @@ class NotificationService:
             if event.detected_at is not None:
                 common["created_at"] = event.detected_at
             created = await repo.insert_ignore_duplicates(
-                [{**common, "recipient_id": rid} for rid in event.recipient_ids]
+                [{**common, "recipient_id": rid} for rid in recipient_ids]
             )
             rows = await repo.find(
-                recipient_ids=event.recipient_ids,
+                recipient_ids=recipient_ids,
                 order_id=event.order_id,
                 step_no=event.step_no,
                 notification_type=event.notification_type,
@@ -194,7 +204,7 @@ class NotificationService:
             "notifications created",
             extra={
                 "notification_type": event.notification_type,
-                "recipients": len(event.recipient_ids),
+                "recipients": len(recipient_ids),
                 "created_count": len(created),
             },
         )
