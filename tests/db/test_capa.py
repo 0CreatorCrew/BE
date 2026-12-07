@@ -766,6 +766,65 @@ async def test_evaluation_without_later_batches_is_on_hold(database: Database) -
     assert {a.evaluation.fields.effectiveness for a in review.actions} == {"판단 보류"}
 
 
+async def test_later_batches_fall_back_to_the_manufacturing_date(database: Database) -> None:
+    """공정 종료 시각이 없으면 제조일로 일탈 배치 다음 배치를 찾는다 (없다고 보류하지 않는다)."""
+    await prepare(database, causes=(1,))
+    later = await add_later_batches(database, [98.9, 99.2])
+    async with database.transaction() as session:
+        repo = BatchAnalysisRepository(session)
+        focus = await repo.get_focus_batch(INCIDENT)
+        focus_day = focus["work_end"].date()
+        await session.execute(
+            update(BrStep)
+            .where(BrStep.order_id.in_([focus["order_id"], N_BATCHES + 1]))
+            .values(work_end=None)
+        )
+        await session.execute(
+            update(BatchRecord)
+            .where(BatchRecord.order_id == focus["order_id"])
+            .values(mfg_date=focus_day)
+        )
+        await session.execute(
+            update(BatchRecord)
+            .where(BatchRecord.order_id == N_BATCHES + 1)
+            .values(mfg_date=focus_day + timedelta(days=2))
+        )
+    async with database.transaction() as session:
+        repo = BatchAnalysisRepository(session)
+        focus = await repo.get_focus_batch(INCIDENT)
+        assert focus["work_end"] is None
+        rows = await repo.list_next_batches(focus, limit=5)
+    assert [r["batch_no"] for r in rows] == later
+
+
+async def test_evaluation_uses_the_confirmed_capa_action(database: Database) -> None:
+    """CAPA 보고서에서 고친 조치 내용·합격기준이 유효성 평가 프롬프트에 들어간다."""
+    rca_id = await prepare(database, causes=(1,))
+    await add_later_batches(database, [98.9])
+    service, runs, scripted = make_service(database)
+    await start_and_wait(service, runs, rca_id)
+    await approve_everything(service, runs, rca_id, causes=(1,))
+    one = finalize_request()
+    one.actions = [a for a in one.actions if a.cause_no == 1]
+    await service.finalize(INCIDENT, one, QA)
+    async with database.transaction() as session:
+        await session.execute(
+            update(CapaAction)
+            .where(CapaAction.action_type == "시정조치")
+            .values(action_desc="사람이 고친 조치", acceptance_criteria="수율 98.0% 이상")
+        )
+    await approve_capa_report(database, service)
+    await runs.wait(rca_id)
+
+    prompts = {
+        key[1]: "".join(str(m.content) for m in messages)
+        for key, messages in scripted.structured_calls
+        if key[2] == "유효성 평가"
+    }
+    assert "사람이 고친 조치" in prompts["시정조치"] and "수율 98.0% 이상" in prompts["시정조치"]
+    assert "사람이 고친 조치" not in prompts["예방조치"]
+
+
 async def test_finalize_needs_every_action_approved_in_both_stages(database: Database) -> None:
     rca_id = await prepare(database)
     service, runs, _ = make_service(database)
@@ -932,8 +991,6 @@ async def test_stale_check_does_not_depend_on_the_session_time_zone(database: Da
         run = await repo.insert_run(rca_id, uuid4())
         await repo.append_step(run.run_id, {"stage": 1, "text": "작성 중"})
         assert await repo.expire_stale_runs(rca_id, 60) == 0
-        marker = await repo.progress_marker(rca_id)
-        assert marker is not None and marker["idle_sec"] < 60
 
 
 async def test_step_times_use_the_database_clock(database: Database) -> None:
@@ -1188,7 +1245,7 @@ async def test_auto_flow_builds_the_capa_report_without_review(database: Databas
     rca_id = await prepare(database)
     service, runs, _ = make_service(database)
 
-    await service.start_after_rca(INCIDENT)  # RCA 보고서 승인 커밋 뒤
+    await service.start_after_approval(INCIDENT)  # RCA 보고서 승인 커밋 뒤
     await runs.wait(rca_id)
 
     async with database.transaction() as session:
@@ -1221,7 +1278,7 @@ async def test_auto_flow_builds_the_capa_report_without_review(database: Databas
     with conflict("capa_nothing_to_write"):
         await service.start_auto(INCIDENT, QA)
     # 실패는 승인 응답을 깨지 않는다
-    await service.start_after_rca(999)
+    await service.start_after_approval(999)
 
 
 async def test_auto_flow_waits_for_a_department(database: Database) -> None:
@@ -1240,7 +1297,7 @@ async def test_auto_flow_waits_for_a_department(database: Database) -> None:
     assert await count(database, CapaPlan) == 1
 
 
-async def test_done_actions_start_the_evaluation(database: Database) -> None:
+async def test_capa_report_approval_starts_the_evaluation_at_once(database: Database) -> None:
     rca_id = await prepare(database)
     later = await add_later_batches(database, [98.9, 99.2])
     service, runs, _ = make_service(database)
@@ -1248,14 +1305,10 @@ async def test_done_actions_start_the_evaluation(database: Database) -> None:
     await runs.wait(rca_id)
     async with database.transaction() as session:
         version = (await session.get(IncidentReport, INCIDENT)).updated_at
-    await CapaService(database).approve(INCIDENT, ReportApproveRequest(version=version), QA)
+    approve = CapaService(database, on_approved=service.start_after_approval).approve
+    await approve(INCIDENT, ReportApproveRequest(version=version), QA)
 
-    assert await service.evaluate_done_actions() == []  # 조치가 아직 안 끝남
-    with conflict("capa_actions_pending"):
-        await service.start_auto(INCIDENT, QA)
-
-    await finish_actions(database)
-    assert await service.evaluate_done_actions() == [INCIDENT]
+    # 조치 수행은 가정 → 승인이 커밋되면 감시 주기를 기다리지 않고 바로 평가
     await runs.wait(rca_id)
 
     async with database.transaction() as session:
@@ -1273,3 +1326,19 @@ async def test_done_actions_start_the_evaluation(database: Database) -> None:
         )
         assert list(notices) == [REVIEWER, ASSIGNEE]  # 품질 담당자, 공정 엔지니어
     assert await service.evaluate_done_actions() == []  # 한 번만
+
+
+async def test_watcher_evaluates_an_approval_that_missed_the_hook(database: Database) -> None:
+    """승인 직후 시작이 실패해도(워커 재시작 등) 감시 작업이 조치 완료 사건을 평가한다."""
+    rca_id = await prepare(database)
+    await add_later_batches(database, [98.9, 99.2])
+    service, runs, _ = make_service(database)
+    await service.start_auto(INCIDENT)
+    await runs.wait(rca_id)
+    async with database.transaction() as session:
+        version = (await session.get(IncidentReport, INCIDENT)).updated_at
+    await CapaService(database).approve(INCIDENT, ReportApproveRequest(version=version), QA)
+
+    assert await service.evaluate_done_actions() == [INCIDENT]
+    await runs.wait(rca_id)
+    assert await service.evaluate_done_actions() == []

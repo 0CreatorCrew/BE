@@ -14,12 +14,13 @@
       → [품질 담당자 작성 완료] 완료 (사건 종결)
 """
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
 from app.core.exceptions import PermissionDeniedError, ReportConflictError
+from app.models.incident import CAPA_ACTION_DONE
 from app.schemas.auth import UserProfile
 from app.schemas.incident import ReportDocument, ReportKind, StageState
 
@@ -132,6 +133,11 @@ _ACTION_PREFIX = {"시정조치": "CA", "예방조치": "PA"}
 
 
 _ACTION_TYPES = {prefix: action_type for action_type, prefix in _ACTION_PREFIX.items()}
+
+
+def pending_actions(actions: Iterable[Any]) -> list[str]:
+    """끝나지 않은 CAPA 조치(`capa_action` 행) 코드. 예: ["CA-R1-01"]."""
+    return [action_code(a.action_type, a.cause_no) for a in actions if a.status != CAPA_ACTION_DONE]
 
 
 def action_code(action_type: str, cause_no: int) -> str:

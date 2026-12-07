@@ -1,5 +1,7 @@
 """CAPA 보고서 상세·저장·작성 완료와 조치 이행 기록 — 실제 PostgreSQL 18 (testcontainers)."""
 
+from datetime import date
+
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import select, update
@@ -119,6 +121,7 @@ async def test_edit_capa_report(client: AsyncClient, database: Database) -> None
     assert forbidden.status_code == 403
 
 
+@pytest.mark.usefixtures("fake_registry")  # 승인 뒤 자동 시작: CAPA 에이전트 없음 → 로그만
 async def test_approve_capa_report(client: AsyncClient, database: Database) -> None:
     await _prepare(database)
     async with database.transaction() as session:
@@ -126,6 +129,11 @@ async def test_approve_capa_report(client: AsyncClient, database: Database) -> N
             update(CapaAction)
             .where(CapaAction.action_type == "시정조치")
             .values(acceptance_criteria="")
+        )
+        await session.execute(  # 이미 완료된 조치: 승인해도 완료일을 덮어쓰지 않는다
+            update(CapaAction)
+            .where(CapaAction.action_type != "시정조치")
+            .values(status="완료", status_updated_date=date(2021, 2, 1))
         )
     await login(client, seed.QA)
     version = (await _report(client))["version"]
@@ -150,12 +158,18 @@ async def test_approve_capa_report(client: AsyncClient, database: Database) -> N
     assert body["status_label"] == "승인 완료"
     assert body["sections"]["plan"]["approver"]["person_id"] == seed.QA
     assert body["sections"]["plan"]["approved_date"] is not None
-    assert body["sections"]["effectiveness"]["status_label"] == "조치 이행 대기"
+    assert body["sections"]["effectiveness"]["status_label"] == "평가 중"  # 조치 완료 가정
 
     async with database.transaction() as session:
         plan = await session.scalar(select(CapaPlan))
         incident = await session.get(IncidentReport, seed.INCIDENT)
+        statuses = set(await session.scalars(select(CapaAction.status)))
+        done_before = await session.scalar(
+            select(CapaAction.status_updated_date).where(CapaAction.action_type != "시정조치")
+        )
     assert plan is not None and plan.approver_id == seed.QA
+    assert statuses == {"완료"}  # 조치 수행은 가정 → 승인 때 모두 완료
+    assert done_before == date(2021, 2, 1)
     assert incident is not None and incident.status == wf.CAPA_RUNNING
 
     again = await client.post(f"{URL}/approve", json={"version": body["version"]})

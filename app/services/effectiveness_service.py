@@ -26,7 +26,6 @@ from app.core.exceptions import (
 )
 from app.db import Database
 from app.models import CapaAction, CapaPlan, IncidentReport, RcaRootCause
-from app.models.incident import CAPA_ACTION_DONE
 from app.repositories.capa_repository import CapaRepository
 from app.repositories.completion_repository import CompletionRepository
 from app.repositories.incident_repository import IncidentRepository
@@ -146,7 +145,7 @@ class EffectivenessService:
             )
             plan = await self._plan(session, incident_id)
             actions = [r["action"] for r in await capa.list_actions(plan.rca_id)]
-            pending = _pending(actions)
+            pending = wf.pending_actions(actions)
             if not actions or pending:
                 raise ReportConflictError(
                     f"All CAPA actions must be completed first (pending: {pending or 'none'})"
@@ -214,7 +213,7 @@ class EffectivenessService:
         reviewer_name = current["reviewer_name"] if current else None
 
         documents = wf.report_documents(row)
-        pending = _pending(actions)
+        pending = wf.pending_actions(actions)
         actions_done = bool(actions) and not pending
         assignees = {"engineer_id": incident.engineer_id, "qa_id": incident.qa_id}
         missing = wf.missing({f: getattr(review, f, None) for f in REQUIRED_FIELDS})
@@ -292,12 +291,6 @@ class EffectivenessService:
                 extra={"incident_id": incident_id, "error_type": type(exc).__name__},
             )
             return None
-
-
-def _pending(actions: list[CapaAction]) -> list[str]:
-    return [
-        wf.action_code(a.action_type, a.cause_no) for a in actions if a.status != CAPA_ACTION_DONE
-    ]
 
 
 def _value(context: InvestigationContext, variable: str, batch_no: str) -> float | None:

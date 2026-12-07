@@ -2,10 +2,16 @@
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from app.db import Database
-from app.models import IncidentReport, Notification, RcaReport, RcaReportFieldEdit
+from app.models import (
+    IncidentReport,
+    Notification,
+    RcaReport,
+    RcaReportFieldEdit,
+    RcaRootCause,
+)
 from app.schemas.rca_agent import CATEGORY_ORDER
 from app.services import report_workflow as wf
 from tests.db import report_seed as seed
@@ -176,6 +182,25 @@ async def test_submit_notifies_only_assigned_qa(client: AsyncClient, database: D
     assert items[0]["yield_detail"] is None
     await login(client, seed.OTHER_QA)
     assert (await client.get("/api/v1/notifications")).json()["items"] == []
+
+
+async def test_submit_without_root_causes(client: AsyncClient, database: Database) -> None:
+    """채택 원인이 없으면 발송을 막는다 → 상태는 그대로라 RCA를 다시 분석할 수 있다."""
+    await _prepare(database)
+    async with database.transaction() as session:
+        await session.execute(delete(RcaRootCause))
+    await login(client, seed.ENGINEER)
+    version = (await _report(client))["version"]
+    body = await _save(client, version, REQUIRED)
+    assert body["missing_fields"] == ["root_causes"]
+
+    response = await client.post(f"{URL}/submit", json={"version": body["version"]})
+    assert response.status_code == 422
+    assert response.json()["missing_fields"] == ["root_causes"]
+    async with database.transaction() as session:
+        incident = await session.get(IncidentReport, seed.INCIDENT)
+        assert incident is not None and incident.status == wf.RCA_WRITING
+        assert list(await session.scalars(select(Notification))) == []
 
 
 @pytest.mark.usefixtures("fake_registry")  # 승인 뒤 자동 시작: CAPA 에이전트 없음 → 로그만

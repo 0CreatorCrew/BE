@@ -271,14 +271,15 @@ IncidentReportServiceDep = Annotated[IncidentReportService, Depends(get_incident
 
 async def get_rca_report_service(db: DatabaseDep, capa: CapaAgentServiceDep) -> RcaReportService:
     """RCA 보고서 승인이 커밋되면 CAPA Agent를 자동으로 시작한다."""
-    return RcaReportService(db, on_approved=capa.start_after_rca)
+    return RcaReportService(db, on_approved=capa.start_after_approval)
 
 
 RcaReportServiceDep = Annotated[RcaReportService, Depends(get_rca_report_service)]
 
 
-async def get_capa_service(db: DatabaseDep) -> CapaService:
-    return CapaService(db)
+async def get_capa_service(db: DatabaseDep, capa: CapaAgentServiceDep) -> CapaService:
+    """CAPA 보고서 작성 완료가 커밋되면 유효성 평가를 바로 시작한다 (조치 수행은 가정)."""
+    return CapaService(db, on_approved=capa.start_after_approval)
 
 
 CapaServiceDep = Annotated[CapaService, Depends(get_capa_service)]

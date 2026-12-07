@@ -17,13 +17,19 @@
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
-from app.core.exceptions import NotificationInputError, NotificationNotFoundError
+from app.core.exceptions import (
+    NotificationInputError,
+    NotificationNotFoundError,
+    ReportNotFoundError,
+)
 from app.db import Database
+from app.models import IncidentReport
+from app.repositories.incident_repository import IncidentRepository
 from app.repositories.notification_repository import NotificationRepository, NotificationRow
 from app.schemas.notification import (
     DEVIATION,
@@ -91,6 +97,42 @@ def build_report_text(
     title = f"{TYPE_LABELS[notification_type]}, Batch {batch_no}"
     summary = f"{process_name} {document_no} 검토를 요청했습니다"
     return title[:TITLE_MAX], summary[:SUMMARY_MAX]
+
+
+async def notify_report(
+    session: AsyncSession,
+    incident: IncidentReport,
+    notification_type: NotificationType,
+    document_no: str,
+    recipients: Sequence[int | None],
+) -> set[int]:
+    """보고서 검토 요청 알림 (`RCA 보고서` 알림과 같은 모양). 담당자가 비어 있으면 건너뛰고,
+    같은 사건에 다시 보내도 수신자마다 1건 (`notification_dedup_key`). 새로 만든 알림 ID."""
+    people = [p for p in dict.fromkeys(recipients) if p is not None]
+    if not people:
+        return set()
+    row = await IncidentRepository(session).get_row(incident.incident_id)
+    if row is None:
+        raise ReportNotFoundError(incident.incident_id, "incident")
+    title, summary = build_report_text(
+        batch_no=row["batch_no"],
+        process_name=row["process_name"],
+        document_no=document_no,
+        notification_type=notification_type,
+    )
+    return await NotificationRepository(session).insert_ignore_duplicates(
+        [
+            {
+                "notification_type": notification_type,
+                "title": title,
+                "summary": summary,
+                "order_id": incident.order_id,
+                "step_no": incident.step_no,
+                "recipient_id": person_id,
+            }
+            for person_id in people
+        ]
+    )
 
 
 def to_item(row: NotificationRow) -> NotificationItem:

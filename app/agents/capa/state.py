@@ -36,6 +36,7 @@ class CapaFlowState(TypedDict, total=False):
     capa_context: Any  # InvestigationContext
     notes: list[str]  # 안을 쓸 때 참고할 사실 (조사 데이터 요약 등). 수치 검증에도 쓴다
     eval_batches: list[dict[str, Any]]  # 유효성 평가: 조치 후 배치 행 (order_id·step_no·수율·하한)
+    confirmed: dict[str, Any] | None  # 유효성 평가: 확정된 capa_action 글 칸 (사람이 고친 값)
 
 
 class WriteState(TypedDict, total=False):

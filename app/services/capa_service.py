@@ -1,15 +1,16 @@
 """CAPA 보고서 상세·편집·작성 완료(승인)와 조치 이행 기록 (화면: CAPA 보고서, 조치 이행 기록).
 
-- CAPA 초안(capa_plan·capa_action)은 아직 만드는 쪽이 없다 (CAPA Agent 범위 밖). 초안이 없으면 404.
+- CAPA 초안(capa_plan·capa_action)은 CAPA Agent(`capa_agent_service`)가 만든다. 초안이 없으면 404.
 - 편집·작성 완료: 이 배치의 품질 담당자, 'CAPA 보고서 작성 중'에서만.
   작성 완료 → 계획 승인(승인자·승인일) + 'CAPA 진행 중'.
-- 조치 수행 결과(상태·완료일·증빙)는 DB에 기록된다. 여기서는 읽기만 한다.
+- 조치 수행은 가정한다: 작성 완료(승인) 때 모든 조치를 '완료'로 기록하고, 커밋 뒤
+  `on_approved`로 CAPA Agent 유효성 평가를 바로 시작한다.
 
 version은 사건(`incident_report.updated_at`)의 것을 쓴다 (보고서 관리 공통 규칙).
 """
 
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from sqlalchemy import func
@@ -69,8 +70,11 @@ class CapaService:
         incident_repository: Factory[IncidentRepository] = IncidentRepository,
         capa_repository: Factory[CapaRepository] = CapaRepository,
         rca_repository: Factory[RcaRepository] = RcaRepository,
+        on_approved: Callable[[int], Awaitable[None]] | None = None,
     ) -> None:
+        """`on_approved(incident_id)`: 작성 완료가 커밋된 뒤 부른다 (유효성 평가 시작)."""
         self._database = database
+        self._on_approved = on_approved
         self._incidents = incident_repository
         self._capa = capa_repository
         self._rca = rca_repository
@@ -160,7 +164,7 @@ class CapaService:
     async def approve(
         self, incident_id: int, request: ReportApproveRequest, profile: UserProfile
     ) -> CapaReportResponse:
-        """작성 완료: 계획 승인(승인자·승인일) → 'CAPA 진행 중'."""
+        """작성 완료: 계획 승인(승인자·승인일) → 'CAPA 진행 중'. 커밋 뒤 `on_approved`."""
         async with self._database.transaction() as session:
             incidents = self._incidents(session)
             capa = self._capa(session)
@@ -181,6 +185,21 @@ class CapaService:
                 plan.capa_id,
                 {"approver_id": profile.person_id, "approved_date": func.current_date()},
             )
+            # ponytail: 조치 수행은 가정 — 승인 즉시 모두 완료로 기록해 유효성 평가로 넘긴다.
+            # 실제 이행 기록이 필요해지면 조치별 완료 기록 API를 추가한다.
+            for a in actions:
+                if a.status == CAPA_ACTION_DONE:  # 이미 완료된 조치의 완료일은 그대로 둔다
+                    continue
+                await capa.update_action(
+                    plan.rca_id,
+                    a.action_type,
+                    a.cause_no,
+                    {
+                        "status": CAPA_ACTION_DONE,
+                        "status_updated_date": func.current_date(),
+                        "actual_done_date": func.current_date(),
+                    },
+                )
             assert _APPROVE.next_status is not None
             await incidents.update_incident(incident_id, {"status": _APPROVE.next_status})
             await session.refresh(incident)
@@ -189,7 +208,10 @@ class CapaService:
                 "capa report approved",
                 extra={"incident_id": incident_id, "status": _APPROVE.next_status},
             )
-            return await self._response(session, incident, plan, profile)
+            response = await self._response(session, incident, plan, profile)
+        if self._on_approved is not None:
+            await self._on_approved(incident_id)
+        return response
 
     # ── 조치 이행 기록 ───────────────────────────────────────────────────────
 

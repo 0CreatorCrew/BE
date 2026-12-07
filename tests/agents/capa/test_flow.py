@@ -12,10 +12,10 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
 from app.agents.capa.graph import build_capa_graph
-from app.agents.capa.nodes import DONE, ERROR_REASON, initial_state
+from app.agents.capa.nodes import DONE, ERROR_REASON, _overlay, initial_state
 from app.agents.capa.state import CONTEXT_KEY
 from app.agents.capa.write import REJECTED_REASON
-from app.schemas.capa_agent import ActionDraft, FlowPause, ReviewAnswer
+from app.schemas.capa_agent import PLAN_FIELDS, ActionDraft, FlowPause, ReviewAnswer
 from tests.agents.capa.fake_model import ScriptedCapaModel, TaskKey
 from tests.agents.capa.test_graph import CAUSE, NOTES, action, model
 from tests.agents.tools.conftest import make_context
@@ -90,13 +90,18 @@ async def test_one_thread_carries_the_whole_review_flow(kgmp) -> None:
         {"order_id": 9, "step_no": 3, "batch_no": "901", "yield_pct": 98.4},
         {"order_id": 10, "step_no": 3, "batch_no": "902", "yield_pct": 98.9},
     ]
-    evaluation = await flow.answer("조치 완료", eval_batches=after)
+    # CAPA 보고서에서 사람이 고친 조치(확정)가 원안보다 우선한다
+    confirmed = {"action_desc": "사람이 고친 조치", "acceptance_criteria": "수율 98.0% 이상"}
+    evaluation = await flow.answer("조치 완료", eval_batches=after, confirmed=confirmed)
     assert (evaluation.kind, evaluation.stage, evaluation.revision) == ("review", "유효성 평가", 1)
     content = evaluation.content.evaluation
     assert content.effectiveness == "유효"
     assert [b.batch_no for b in content.eval_batches] == ["901", "902"]
     eval_prompt = "".join(str(m.content) for m in scripted.structured_calls[-1][1])
     assert "조치 후 배치 901" in eval_prompt and "판정: 유효" in eval_prompt
+    assert "사람이 고친 조치" in eval_prompt and "수율 98.0% 이상" in eval_prompt
+    assert draft.content.action.action_desc not in eval_prompt
+    assert (await flow.values())["confirmed"] is None  # 쓰고 나면 비운다
 
     # 유효성 평가 승인 → 흐름 끝
     assert await flow.answer("승인", 1) is None
@@ -171,3 +176,10 @@ async def test_answer_for_another_revision_is_refused(kgmp) -> None:
     await flow.start()
     with pytest.raises(ValueError, match="unexpected review answer"):
         await flow.answer("승인", 2)
+
+
+def test_overlay_fills_fields_missing_from_draft() -> None:
+    """원안에 없던 칸(None이라 빠진 eval_period)도 CAPA 보고서 확정값으로 채운다."""
+    base = {"eval_metric": "수율"}
+    confirmed = {"eval_metric": None, "eval_period": "3배치", "risk_desc": "x"}
+    assert _overlay(base, confirmed, PLAN_FIELDS) == {"eval_metric": "수율", "eval_period": "3배치"}

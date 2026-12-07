@@ -32,16 +32,15 @@ EVAL: Stage = "유효성 평가"
 STAGES: tuple[Stage, ...] = (DRAFT, PLAN, EVAL)
 """작업 순서 (초안 승인 → 평가 계획 승인 → 확정 → 유효성 평가)."""
 ACTION_CODES: dict[ActionType, Literal["CA", "PA"]] = {"시정조치": "CA", "예방조치": "PA"}
+ACTION_FIELDS = ("risk_desc", "action_desc", "scope")
+"""초안의 조치 칸 (capa_action의 같은 이름 열)."""
+PLAN_FIELDS = ("eval_metric", "eval_scope", "eval_period", "acceptance_criteria")
+"""평가 계획 칸 (capa_action의 같은 이름 열)."""
 
 
 def task_label(cause_no: int, action_type: str, stage: str) -> str:
     """진행 단계에 보이는 안 이름. 예: R1 시정조치 초안."""
     return f"R{cause_no} {action_type} {stage}"
-
-
-def task_order(cause_no: int, action_type: ActionType, stage: Stage) -> tuple[int, int, int]:
-    """원인 → 조치 유형(CA·PA) → 단계 순 정렬 키."""
-    return cause_no, ACTION_TYPES.index(action_type), STAGES.index(stage)
 
 
 NonEmptyText = Annotated[str, Field(min_length=1)]

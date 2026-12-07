@@ -63,8 +63,6 @@ class Settings(BaseSettings):
     # 진행 기록 없이 이만큼 지난 running 실행을 실패로 본다(워커가 죽은 경우).
     # 전체 경과 시간이 아니다.
     CAPA_RUN_TIMEOUT_SECONDS: int = Field(default=600, ge=60)
-    # 진행 SSE(GET /capa/{id}/events)가 DB의 진행 기록을 확인하는 간격(초).
-    CAPA_PROGRESS_POLL_SECONDS: float = Field(default=1.0, gt=0, le=10)
 
     # 물어보기(Chat). 질문 하나의 툴 호출 한도, 배치 비교 표에 넣을 같은 제품·공정 최근 배치 수.
     CHAT_MAX_TOOL_CALLS: int = Field(default=8, ge=1, le=20)

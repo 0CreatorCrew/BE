@@ -194,9 +194,17 @@ class BatchAnalysisRepository:
 
     async def list_next_batches(self, focus: Row, *, limit: int) -> list[Row]:
         """일탈 배치(`get_focus_batch` 행) 다음에 같은 제품·공정에서 만든 배치를 만든 순으로
-        `limit`개. 수율이 기록된(끝난) 공정만. CAPA 유효성 평가의 조치 후 배치."""
-        if focus.get("work_end") is None:
-            return []
+        `limit`개. 수율이 기록된(끝난) 공정만. CAPA 유효성 평가의 조치 후 배치.
+        만든 시각 = 공정 종료 시각, 없으면 제조일 (최근 배치 조회와 같은 기준)."""
+        made_at = func.coalesce(bs.c.work_end, cast(br.c.mfg_date, bs.c.work_end.type))
+        focus_br = br.alias("focus_br")
+        focus_at = (
+            focus["work_end"]
+            if focus.get("work_end") is not None
+            else select(cast(focus_br.c.mfg_date, bs.c.work_end.type))
+            .where(focus_br.c.order_id == focus["order_id"])
+            .scalar_subquery()
+        )
         stmt = (
             select(
                 mo.c.order_id,
@@ -210,14 +218,15 @@ class BatchAnalysisRepository:
             .join(ms, and_(ms.c.step_no == bs.c.step_no, ms.c.order_id == bs.c.order_id))
             .join(mo, mo.c.order_id == bs.c.order_id)
             .join(pstd, pstd.c.ps_id == mo.c.ps_id)
+            .outerjoin(br, br.c.order_id == mo.c.order_id)
             .where(
                 pstd.c.product_id == focus["product_id"],
                 ms.c.process_id == focus["process_id"],
                 mo.c.order_id != focus["order_id"],
                 bs.c.yield_pct.is_not(None),
-                bs.c.work_end > focus["work_end"],
+                made_at > focus_at,
             )
-            .order_by(bs.c.work_end, mo.c.order_id)
+            .order_by(made_at, mo.c.order_id)
             .limit(limit)
         )
         return [dict(r) for r in (await self._session.execute(stmt)).mappings()]

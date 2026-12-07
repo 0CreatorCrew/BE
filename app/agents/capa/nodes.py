@@ -18,9 +18,11 @@ from app.agents.capa.state import CONTEXT_KEY, CapaFlowState
 from app.agents.capa.write import MAX_ATTEMPTS, max_tool_calls
 from app.agents.progress import emit_step
 from app.schemas.capa_agent import (
+    ACTION_FIELDS,
     DRAFT,
     EVAL,
     PLAN,
+    PLAN_FIELDS,
     CapaCause,
     CapaItemResult,
     CapaTask,
@@ -37,8 +39,6 @@ WRITE_STAGE = 1
 ERROR_REASON = "작성 중 오류"
 DONE = "완료"
 WRITING, WAITING, HOLD, EXECUTION = "작성 중", "검토 대기", "재시도 대기", "조치 대기"
-APPROVED_ACTION_FIELDS = ("risk_desc", "action_desc", "scope")
-"""평가 계획을 쓸 때 LLM에 넘기는 승인된 조치 내용."""
 
 
 def content_fields(item: dict[str, Any]) -> dict[str, str]:
@@ -107,9 +107,13 @@ def _task(state: CapaFlowState) -> CapaTask:
     approved_action = approved_plan = facts = None
     if stage in (PLAN, EVAL):
         fields = content_fields(state["approved"][DRAFT])
-        approved_action = {k: v for k, v in fields.items() if k in APPROVED_ACTION_FIELDS}
+        approved_action = {k: v for k, v in fields.items() if k in ACTION_FIELDS}
     if stage == EVAL:
         approved_plan = content_fields(state["approved"][PLAN])
+        # CAPA 보고서에서 사람이 고친 값(확정 조치)이 원안보다 우선한다. 키는 원안 그대로
+        if confirmed := state.get("confirmed"):
+            approved_action = _overlay(approved_action, confirmed, ACTION_FIELDS)
+            approved_plan = _overlay(approved_plan, confirmed, PLAN_FIELDS)
         focus = state[CONTEXT_KEY].focus
         facts = evaluation.assess(focus, state.get("eval_batches") or [])
     rejected = state.get("rejected")
@@ -122,6 +126,11 @@ def _task(state: CapaFlowState) -> CapaTask:
         evaluation=facts,
         rejected=RejectedRevision.model_validate(rejected) if rejected else None,
     )
+
+
+def _overlay(base: dict[str, Any], values: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
+    """`keys` 칸을 `values`의 값(None 제외)으로 바꾼다. 원안에 없던 칸도 채운다."""
+    return base | {k: values[k] for k in keys if values.get(k) is not None}
 
 
 def make_write(write_graph):
@@ -162,7 +171,7 @@ def make_write(write_graph):
             failure = ERROR_REASON
         emit_step(WRITE_STAGE, label, event="done", ok=item is not None, **data)
         # 큰 컨텍스트는 checkpoint에 남기지 않는다 (재개 때 서비스가 다시 넣는다)
-        cleared: dict[str, Any] = {CONTEXT_KEY: None, "eval_batches": None}
+        cleared: dict[str, Any] = {CONTEXT_KEY: None, "eval_batches": None, "confirmed": None}
         if item is None:
             return {**cleared, "status": HOLD, "error": failure}
         revisions = state.get("revision") or {}
