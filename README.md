@@ -232,6 +232,44 @@ data: {"type":"notification","content":{"notification_id":3,"recipient_id":7,"ty
 - RCA 보고서를 품질 담당자에게 보내면 담당 QA에게 `RCA 보고서`(화면 이름 `RCA 보고서 검토 요청`) 알림이 같은 목록·SSE로 갑니다.
 - 이미 데이터가 있는 DB에는 `data/alter/2026-12-04_notification.sql`을 적용합니다.
 
+## Campaigns API (수율 대시보드)
+
+수율 대시보드 상단 그래프에 필요한 값을 한 번에 돌려줍니다. 로그인이 필요합니다.
+
+| Method | Path | 설명 |
+|---|---|---|
+| GET | `/api/v1/campaigns/active?product_code=13` | 제품의 운영 중인 캠페인과 그 안의 모든 배치 (타정 수율·하한·상한·상태) |
+
+```json
+{
+  "product_code": "13",
+  "product_name": "...",
+  "campaigns": [
+    {
+      "campaign_id": 1, "campaign_no": "920013", "status": "운영 중",
+      "started_at": "2026-11-24T08:54:00+09:00",
+      "yield_lower_limit": "95.000", "yield_upper_limit": "100.000",
+      "batch_count": 2, "measured_count": 2, "below_limit_count": 1, "needs_action": true,
+      "batches": [
+        {
+          "order_id": 5, "batch_no": "851", "process_name": "타정",
+          "work_start": "2026-11-25T08:53:00+09:00", "work_end": "2026-11-25T15:26:00+09:00",
+          "yield_pct": "94.002", "yield_lower_limit": "95.000", "yield_upper_limit": "100.000",
+          "state": "조치 필요", "incident_id": 2
+        }
+      ]
+    }
+  ]
+}
+```
+
+- `state`: `조치 필요`(완료되지 않은 사건이 있음, 또는 상하한을 벗어났는데 사건이 없음), `종결`(사건이 모두 완료), `정상`,
+  `현재 공정`(시작했고 수율 기록 전), `예정`(시작 전).
+- 배치는 작업 시작순이고 시작 전 배치는 뒤에 옵니다. 기록되지 않은 수율은 `null`입니다.
+- 운영 중인 캠페인이 없으면 `campaigns`가 빈 목록입니다. 없는 제품 코드는 404입니다.
+- 운영 여부는 `campaign.status`(`운영 중` / `종료`)입니다. 이 열이 없는 로컬 DB는 `docker compose down -v`(**데이터 삭제**) 후
+  다시 만듭니다.
+
 ## Reports API (보고서 관리)
 
 배치(사건)별 발생보고서 → RCA → CAPA → 유효성 평가 → 완료보고서의 상세·편집·승인입니다. 모두 로그인이 필요하고,
@@ -294,6 +332,7 @@ app/
 │   └── v1/
 │       ├── router.py # /api/v1 하위 도메인 라우터 등록
 │       ├── agents.py # /api/v1/agents
+│       ├── campaigns.py # /api/v1/campaigns (수율 대시보드 상단 그래프)
 │       ├── chat.py   # /api/v1/chat/threads (대화, 질문 SSE)
 │       ├── notifications.py # /api/v1/notifications (알림 생성·목록·읽음·SSE)
 │       ├── rca.py    # /api/v1/rca (실행·진행·결과, RCA 보고서)
