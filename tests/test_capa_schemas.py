@@ -13,7 +13,7 @@ from app.core.exceptions import (
     CapaNotFoundError,
     ProductNotFoundError,
 )
-from app.models.incident import CAPA_ACTION_TYPES, CAPA_REVISION_STAGES, CAPA_REVISION_STATUSES
+from app.models.incident import CAPA_ACTION_TYPES, CAPA_REVISION_STAGES
 from app.schemas import capa_agent, capa_review
 
 
@@ -32,24 +32,10 @@ def test_literals_match_orm_constants() -> None:
     # schema.sql CHECK와 같은 값이어야 저장이 거부되지 않는다
     assert get_args(capa_agent.ActionType.__value__) == CAPA_ACTION_TYPES
     assert get_args(capa_agent.Stage.__value__) == CAPA_REVISION_STAGES
-    assert get_args(capa_review.RevisionStatus.__value__) == CAPA_REVISION_STATUSES
 
 
 def test_every_action_type_has_a_code() -> None:
     assert capa_agent.ACTION_CODES == {"시정조치": "CA", "예방조치": "PA"}
-
-
-def test_reject_requires_reason() -> None:
-    with pytest.raises(ValidationError):
-        capa_review.RejectRequest(expected_revision=1, reason="   ")
-    request = capa_review.RejectRequest(expected_revision=1, reason=" 범위 명시 ")
-    assert request.reason == "범위 명시"
-
-
-@pytest.mark.parametrize("revision", [0, -1])
-def test_expected_revision_starts_at_one(revision: int) -> None:
-    with pytest.raises(ValidationError):
-        capa_review.ApproveRequest(expected_revision=revision)
 
 
 def test_finalize_requires_acceptance_criteria_and_people() -> None:

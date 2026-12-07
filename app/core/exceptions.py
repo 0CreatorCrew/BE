@@ -82,9 +82,6 @@ type CapaConflictCode = Literal[
     "capa_invalid_status",
     "capa_running",
     "capa_nothing_to_write",
-    "capa_not_waiting",
-    "capa_stale_revision",
-    "capa_flow_mismatch",
     "capa_not_approved",
     "capa_finalized",
 ]
@@ -94,8 +91,6 @@ class CapaConflictError(AppError):
     """지금 상태에서 CAPA 요청을 처리할 수 없음. 화면은 문구가 아니라 `code`로 원인을 구별한다.
 
     `capa_invalid_status`(사건 상태), `capa_running`(작성 중), `capa_nothing_to_write`(할 일 없음),
-    `capa_not_waiting`(검토 대기 아님),
-    `capa_stale_revision`(다른 버전·이미 결정), `capa_flow_mismatch`(흐름과 이력이 어긋남),
     `capa_not_approved`(앞 단계 미승인), `capa_finalized`(CAPA 보고서가 이미 있음).
     """
 

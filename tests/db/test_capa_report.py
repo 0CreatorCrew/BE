@@ -140,7 +140,7 @@ async def test_approve_capa_report(client: AsyncClient, database: Database) -> N
     assert body["status_label"] == "승인 완료"
     assert body["sections"]["plan"]["approver"]["person_id"] == seed.QA
     assert body["sections"]["plan"]["approved_date"] is not None
-    assert body["sections"]["effectiveness"]["status_label"] == "평가 중"  # 승인 = 조치 완료
+    assert body["sections"]["effectiveness"]["status_label"] == "조치 수행 후 평가"  # 조치 대기
 
     async with database.transaction() as session:
         plan = await session.scalar(select(CapaPlan))
@@ -148,8 +148,8 @@ async def test_approve_capa_report(client: AsyncClient, database: Database) -> N
         statuses = set(await session.scalars(select(CapaAction.status)))
         done_dates = set(await session.scalars(select(CapaAction.actual_done_date)))
     assert plan is not None and plan.approver_id == seed.QA
-    assert statuses == {"완료"}  # 승인 = 조치 완료
-    assert done_dates == {plan.approved_date}  # 완료일 = 승인일
+    assert statuses == {"진행 중", "미착수"}  # 승인 뒤 조치 수행 대기 (조치는 그대로)
+    assert done_dates == {None}  # 수행 기록은 현장에서 넣는다
     assert incident is not None and incident.status == wf.CAPA_RUNNING
 
     again = await client.post(f"{URL}/approve")

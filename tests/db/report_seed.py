@@ -262,6 +262,12 @@ async def add_eval_batch(
                 order_id=order_id,
             )
         )
+        # 평가 배치 = Agent 유효성 평가가 승인됨 → 조치마다 평가 결과
+        await session.execute(
+            update(CapaAction)
+            .where(CapaAction.rca_id == rca_id)
+            .values(eval_result="조치 후 수율 회복", effectiveness="유효")
+        )
 
 
 async def add_data_source(db: Database, *, rca_id: int = RCA) -> None:

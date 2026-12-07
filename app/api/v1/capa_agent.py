@@ -18,10 +18,6 @@ router = APIRouter(
     tags=["capa"],
     dependencies=[Depends(get_person_id)],
     responses={
-        status.HTTP_400_BAD_REQUEST: {
-            "model": ErrorResponse,
-            "description": "이 서버에서 쓸 수 없는 모델 (키 미설정)",
-        },
         status.HTTP_401_UNAUTHORIZED: {"model": ErrorResponse, "description": "로그인이 필요함"},
         status.HTTP_403_FORBIDDEN: {
             "model": ErrorResponse,
@@ -37,7 +33,7 @@ router = APIRouter(
         },
         status.HTTP_422_UNPROCESSABLE_CONTENT: {
             "model": ErrorResponse,
-            "description": "채택 원인이 없음 / 필드 검증 오류 (목록에 없는 모델 등)",
+            "description": "채택 원인이 없음",
         },
         status.HTTP_503_SERVICE_UNAVAILABLE: {
             "model": ErrorResponse,

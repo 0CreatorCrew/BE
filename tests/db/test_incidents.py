@@ -160,7 +160,7 @@ async def test_lifecycle_with_capa_actions(client: AsyncClient, database: Databa
         ("CA-R1-01", "진행 중"),
         ("PA-R1-01", "미착수"),
     ]
-    assert body["documents"][3]["status_label"] == "평가 중"
+    assert body["documents"][3]["status_label"] == "조치 수행 후 평가"
 
     assert (await client.get(f"{URL}/999/lifecycle")).status_code == 404
 

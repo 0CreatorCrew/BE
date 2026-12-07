@@ -63,6 +63,5 @@ async def test_restart_builds_the_capa_report(client: AsyncClient, rca_id: int) 
     assert [a["action_id"] for a in report["sections"]["plan"]["actions"]] == [
         "CA-R1-01", "PA-R1-01", "CA-R2-01", "PA-R2-01",
     ]  # fmt: skip
-    assert (await client.post(REPORT, json={})).status_code == 409  # 할 일 없음 (본문 {}도 됨)
-    assert (await client.post(REPORT, json={"model": "gpt-x"})).status_code == 409  # model은 무시
+    assert (await client.post(REPORT)).status_code == 409  # 할 일 없음
     assert (await client.post("/api/v1/capa/999")).status_code == 404

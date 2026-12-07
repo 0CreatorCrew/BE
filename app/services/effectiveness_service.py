@@ -1,12 +1,10 @@
-"""유효성 평가 보고서 조회·임시 저장·평가 완료 (화면: 유효성 평가, 품질 담당자).
+"""유효성 평가 보고서 조회 (화면: 유효성 평가, 읽기 전용).
 
-- 'CAPA 진행 중'에서 이 배치의 품질 담당자가 평가 칸을 임시 저장한다.
-- 평가 완료: 평가 의견·종합 판정이
-  있어야 한다. 완료하면 '완료보고서 작성 중'이 되고 완료보고서 초안을 만든다.
+- 평가(조치별 판정·종합 판정·근거 요약)는 조치 수행이 끝나면 CAPA Agent가 쓴다
+  (`capa_agent_service`). 끝나면 '완료보고서 작성 중'이 되고, 사람의 최종 판단은
+  완료보고서 승인이다.
 - 차트·지표 카드·근거 자료는 기록에서 계산한다 (저장하지 않음). 지표의 합격 여부는 자동 판정하지
   않는다.
-
-`AI 초안 다시 생성`·`보완 요청`은 범위 밖이다.
 """
 
 import logging
@@ -14,30 +12,24 @@ import statistics
 from collections.abc import Callable
 from typing import Any
 
-from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import (
     BatchDataNotFoundError,
-    CapaConflictError,
     IncidentNotFoundError,
-    ReportIncompleteError,
     ReportNotFoundError,
 )
 from app.db import Database
 from app.models import CapaAction, CapaPlan, IncidentReport, RcaRootCause
 from app.repositories.capa_agent_repository import CapaAgentRepository
 from app.repositories.capa_repository import CapaRepository
-from app.repositories.completion_repository import CompletionRepository
 from app.repositories.incident_repository import IncidentRepository
 from app.repositories.rca_repository import RcaRepository
-from app.schemas.auth import UserProfile
 from app.schemas.effectiveness import (
     AppliedAction,
     BatchValue,
     EffectivenessResponse,
     EffectivenessReview,
-    EffectivenessUpdate,
     EvidenceItem,
     MetricCard,
     YieldPoint,
@@ -46,27 +38,14 @@ from app.schemas.incident import PersonRef
 from app.schemas.investigation import InvestigationContext
 from app.services import report_workflow as wf
 from app.services.investigation_context_service import InvestigationContextService
-from app.services.report_access import lock_for
 
 logger = logging.getLogger(__name__)
 
-REQUIRED_FIELDS = ("review_opinion", "overall_judgment")
-"""평가 완료 전에 채워야 하는 칸."""
-
-REVIEW_FIELDS = ("evidence_summary", "review_opinion", "overall_judgment")
 CHART_BEFORE = 3
 """차트에 넣는 일탈 전 배치 수 (같은 제품·공정, 가까운 순)."""
 CORRECTIVE = "시정조치"
 
-_EDIT = wf.EDIT_STEPS["effectiveness"]
-_APPROVE = wf.APPROVE_STEPS["effectiveness.approve"]
-
 type Factory[T] = Callable[[AsyncSession], T]
-
-
-def completion_no(incident_no: str) -> str:
-    """완료보고서 문서 번호: INC-2021-0122-851 → CR-2021-0122-851."""
-    return "CR-" + incident_no.removeprefix("INC-")
 
 
 class EffectivenessService:
@@ -78,7 +57,6 @@ class EffectivenessService:
         incident_repository: Factory[IncidentRepository] = IncidentRepository,
         capa_repository: Factory[CapaRepository] = CapaRepository,
         rca_repository: Factory[RcaRepository] = RcaRepository,
-        completion_repository: Factory[CompletionRepository] = CompletionRepository,
         capa_agent_repository: Factory[CapaAgentRepository] = CapaAgentRepository,
         capa_run_timeout_seconds: int = 600,
     ) -> None:
@@ -87,83 +65,16 @@ class EffectivenessService:
         self._incidents = incident_repository
         self._capa = capa_repository
         self._rca = rca_repository
-        self._completion = completion_repository
         self._capa_agent = capa_agent_repository
         self._capa_run_timeout = capa_run_timeout_seconds
 
-    async def get(self, incident_id: int, profile: UserProfile) -> EffectivenessResponse:
+    async def get(self, incident_id: int) -> EffectivenessResponse:
         async with self._database.transaction() as session:
             incident = await self._incidents(session).get(incident_id)
             if incident is None:
                 raise ReportNotFoundError(incident_id, "사건")
             plan = await self._plan(session, incident_id)
-            return await self._response(session, incident, plan, profile)
-
-    async def update(
-        self, incident_id: int, request: EffectivenessUpdate, profile: UserProfile
-    ) -> EffectivenessResponse:
-        """임시 저장. 조치가 끝나기 전에도 저장할 수 있다."""
-        async with self._database.transaction() as session:
-            incidents = self._incidents(session)
-            capa = self._capa(session)
-            incident = await lock_for(incidents, incident_id, profile, _EDIT, "유효성 평가 저장")
-            plan = await self._plan(session, incident_id)
-            current = await capa.get_review(plan.capa_id)
-            review = current["review"] if current else None
-            changes = {
-                f: getattr(request, f)
-                for f in REVIEW_FIELDS
-                if f in request.model_fields_set
-                and getattr(request, f) != (getattr(review, f) if review else None)
-            }
-            if changes:
-                await capa.upsert_review(plan.capa_id, changes)
-                await incidents.update_incident(incident_id, {})
-                await session.refresh(incident)
-                logger.info(
-                    "effectiveness review saved",
-                    extra={"incident_id": incident_id, "fields": len(changes)},
-                )
-            return await self._response(session, incident, plan, profile)
-
-    async def approve(self, incident_id: int, profile: UserProfile) -> EffectivenessResponse:
-        """평가 완료 → '완료보고서 작성 중' + 완료보고서 초안."""
-        async with self._database.transaction() as session:
-            incidents = self._incidents(session)
-            capa = self._capa(session)
-            incident = await lock_for(incidents, incident_id, profile, _APPROVE, "유효성 평가 완료")
-            plan = await self._plan(session, incident_id)
-            current = await capa.get_review(plan.capa_id)
-            review = current["review"] if current else None
-            missing = wf.missing({f: getattr(review, f, None) for f in REQUIRED_FIELDS})
-            if missing:
-                raise ReportIncompleteError(missing)
-            # Agent 평가가 끝나기 전에 완료하면 그 결과(조치 후 배치·평가)가 버려진다
-            if await self._capa_running(session, plan.rca_id):
-                raise CapaConflictError(
-                    "CAPA Agent가 유효성 평가를 작성 중입니다. 끝난 뒤 완료해 주세요.",
-                    code="capa_running",
-                )
-
-            await capa.upsert_review(
-                plan.capa_id,
-                {"reviewer_id": profile.person_id, "approved_at": func.localtimestamp()},
-            )
-            completion = self._completion(session)
-            if await completion.get(incident_id) is None:
-                await completion.insert_draft(
-                    incident_id=incident_id,
-                    completion_no=completion_no(incident.incident_no),
-                    writer_id=profile.person_id,
-                )
-            assert _APPROVE.next_status is not None
-            await incidents.update_incident(incident_id, {"status": _APPROVE.next_status})
-            await session.refresh(incident)
-            logger.info(
-                "effectiveness review approved",
-                extra={"incident_id": incident_id, "status": _APPROVE.next_status},
-            )
-            return await self._response(session, incident, plan, profile)
+            return await self._response(session, incident, plan)
 
     # ── 내부 ─────────────────────────────────────────────────────────────────
 
@@ -184,7 +95,6 @@ class EffectivenessService:
         session: AsyncSession,
         incident: IncidentReport,
         plan: CapaPlan,
-        profile: UserProfile,
     ) -> EffectivenessResponse:
         incidents = self._incidents(session)
         capa = self._capa(session)
@@ -208,8 +118,6 @@ class EffectivenessService:
         reviewer_name = current["reviewer_name"] if current else None
 
         documents = wf.report_documents(row)
-        assignees = {"engineer_id": incident.engineer_id, "qa_id": incident.qa_id}
-        missing = wf.missing({f: getattr(review, f, None) for f in REQUIRED_FIELDS})
         eval_batch_nos = [p["batch_no"] for p in points if p["order_id"] in eval_orders]
         capa_running = await self._capa_running(session, plan.rca_id)
 
@@ -227,11 +135,7 @@ class EffectivenessService:
             status=incident.status,
             status_label=documents[3].status_label,
             updated_at=incident.updated_at,
-            can_edit=wf.can_do(profile, _EDIT, incident.status, **assignees),
-            can_approve=not capa_running
-            and wf.can_do(profile, _APPROVE, incident.status, **assignees),
             capa_running=capa_running,
-            missing_fields=missing,
             documents=documents,
             yield_chart=[
                 YieldPoint(

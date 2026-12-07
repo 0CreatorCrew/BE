@@ -29,7 +29,6 @@ def test_approve_steps_follow_lifecycle_in_order() -> None:
         "rca.submit",
         "rca.approve",
         "capa.approve",
-        "effectiveness.approve",
         "completion.approve",
     ]
     assert list(wf.APPROVE_STEPS) == order
@@ -130,7 +129,7 @@ def test_document_states_through_closure() -> None:
     assert _labels(wf.CAPA_WRITING, rca_no="RCA-1")["capa"] == ("초안 생성 대기", False)
     running = _labels(wf.CAPA_RUNNING, rca_no="RCA-1", capa_no="CAPA-1")
     assert running["capa"] == ("승인 완료", True)
-    assert running["effectiveness"] == ("평가 중", True)
+    assert running["effectiveness"] == ("조치 수행 후 평가", True)
     closed = _labels(wf.CLOSED, rca_no="RCA-1", capa_no="CAPA-1", completion_no="CR-1")
     assert closed == {
         "incident": ("공정 엔지니어 확인 완료", True),
@@ -177,7 +176,6 @@ APPROVALS = (
     "/api/v1/rca/{incident_id}/report/submit",
     "/api/v1/rca/{incident_id}/report/approve",
     "/api/v1/capa/{incident_id}/approve",
-    "/api/v1/capa/{incident_id}/effectiveness/approve",
     "/api/v1/completion/{incident_id}/approve",
 )
 

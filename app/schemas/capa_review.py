@@ -1,27 +1,20 @@
-"""CAPA API 요청·응답 DTO (`/api/v1/capa`).
+"""CAPA Agent 실행·검토 이력 DTO.
 
-흐름: 초안 시작 → 조치별 승인·반려(초안, 평가 계획 각각) → 확정(담당자·부서·기한·합격기준,
-승인 = 조치 완료) → 유효성 평가(조치 후 배치로 판정) 승인·반려.
+흐름: 초안 → 평가 계획 → 확정(CAPA 보고서, 담당자·부서·기한·합격기준은 기본값)
+→ (조치 수행) → 유효성 평가. 단계마다 Agent가 쓴 안은 자동 승인되어 검토 이력에 남는다.
 그래프 내부 모델은 `app.schemas.capa_agent`.
 """
 
-from datetime import date, datetime
-from typing import Annotated, Literal, Self
-from uuid import UUID
+from datetime import date
+from typing import Annotated, Self
 
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
-from app.schemas.capa_agent import ActionType, Effectiveness, EvalBatch, Stage
-from app.schemas.investigation import Category6M, EvidenceRef
+from app.schemas.capa_agent import ActionType, Effectiveness, EvalBatch
+from app.schemas.investigation import EvidenceRef
 from app.schemas.rca import RcaRun
 
-type RevisionStatus = Literal["검토 대기", "승인", "반려"]
-
 TrimmedText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
-
-
-class CapaStartRequest(BaseModel):
-    """CAPA 실행 시작 (지금은 칸 없음 — 모델은 서버 설정)."""
 
 
 class CapaRun(RcaRun):
@@ -63,63 +56,6 @@ class RevisionFields(BaseModel):
     evidence: list[EvidenceRef] = Field(default_factory=list, description="문서 근거")
 
 
-class RevisionEvent(BaseModel):
-    """이력 한 건. 검토 대기·승인·반려가 순서대로 쌓인다."""
-
-    seq: int
-    revision: int
-    status: RevisionStatus
-    reason: str | None = Field(default=None, description="반려 사유")
-    fields: RevisionFields = Field(description="검토 대기 행에만 값이 있다")
-    run_id: UUID | None = Field(default=None, description="Agent가 만든 행의 실행 ID")
-    reviewer_id: int | None = Field(default=None, description="승인·반려한 사람. Agent 행은 null")
-    recorded_at: datetime
-
-
-class StageReview(BaseModel):
-    """한 단계(초안·평가 계획·유효성 평가)의 현재 상태."""
-
-    stage: Stage
-    revision: int | None = Field(default=None, description="가장 최근 버전. 아직 없으면 null")
-    status: RevisionStatus | None = Field(default=None, description="가장 최근 상태")
-    fields: RevisionFields | None = Field(default=None, description="가장 최근 검토 대기 버전")
-    history: list[RevisionEvent] = Field(default_factory=list)
-
-
-class ActionReview(BaseModel):
-    """원인 × 조치 유형 하나의 검토 화면."""
-
-    action_type: ActionType
-    code: Literal["CA", "PA"]
-    cause_no: int
-    cause_label: str = Field(description="R1·R2 …")
-    category_6m: Category6M
-    cause_desc: str
-    draft: StageReview
-    plan: StageReview
-    evaluation: StageReview = Field(description="확정 뒤 조치 후 배치로 한 유효성 평가")
-    confirmed: bool = Field(description="capa_action으로 확정됐는가")
-
-
-class CapaReviewResponse(BaseModel):
-    incident_id: int
-    rca_id: int
-    run: CapaRun | None = Field(default=None, description="가장 최근 초안 작성 실행")
-    actions: list[ActionReview]
-    capa_no: str | None = Field(default=None, description="확정된 CAPA 계획 번호")
-
-
-class ApproveRequest(BaseModel):
-    expected_revision: int = Field(
-        ge=1,
-        description="사용자가 본 버전. 그새 바뀌었으면 409 (같은 버전을 두 화면에서 처리 방지)",
-    )
-
-
-class RejectRequest(ApproveRequest):
-    reason: TrimmedText = Field(description="반려 사유. 다시 쓸 때 Agent에 넘긴다")
-
-
 class FinalizeActionRequest(BaseModel):
     action_type: ActionType
     cause_no: int = Field(ge=1)
@@ -141,12 +77,3 @@ class FinalizeRequest(BaseModel):
         if len(keys) != len(set(keys)):
             raise ValueError("같은 원인·조치 유형이 두 번 들어 있습니다")
         return self
-
-
-class CapaPlanResponse(BaseModel):
-    capa_id: int
-    capa_no: str
-    plan_version: str
-    written_date: date
-    owner_id: int
-    action_count: int
