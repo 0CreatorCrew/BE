@@ -38,6 +38,7 @@ from app.repositories.incident_repository import IncidentRepository
 from app.repositories.rca_repository import RcaRepository
 from app.schemas.agent import EndUser
 from app.schemas.investigation import AgentStep, Category6M, InvestigationContext
+from app.schemas.notification import RCA_DONE
 from app.schemas.rca import (
     STAGE_LABELS,
     CauseCandidate,
@@ -69,6 +70,7 @@ from app.services.background import (
     watch_snapshots,
 )
 from app.services.investigation_context_service import InvestigationContextService
+from app.services.notification_service import notify_report
 
 logger = logging.getLogger(__name__)
 
@@ -209,19 +211,24 @@ class RcaService:
             async with self._database.transaction() as session:
                 # 잠금 순서: 발생보고서 → 실행 (start와 같다)
                 repo = self._repository(session)
-                await IncidentRepository(session).lock(incident_id)
-                if not await repo.lock_running_run(run_id):
+                incident = await IncidentRepository(session).lock(incident_id)
+                if incident is None or not await repo.lock_running_run(run_id):
                     logger.warning("rca result discarded", extra={"reason": "run already ended"})
                     return
+                rca_no = rca_number(discovered_at, ctx.focus.batch_no)
                 await self._save(
                     repo,
                     incident_id=incident_id,
-                    rca_no=rca_number(discovered_at, ctx.focus.batch_no),
+                    rca_no=rca_no,
                     investigator_id=investigator_id,
                     started_at=started_at,
                     result=result,
                 )
                 await repo.finish_run(run_id, "done")
+                # 다시 분석해도 수신자마다 1건 (notification_dedup_key)
+                await notify_report(
+                    session, incident, RCA_DONE, rca_no, [incident.engineer_id, incident.qa_id]
+                )
         except asyncio.CancelledError:
             await self._finish_safely(run_id, "cancelled", "분석이 취소됨")
             raise

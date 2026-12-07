@@ -12,30 +12,62 @@ from pydantic import BaseModel, Field, field_validator
 
 from app.core.timezone import to_naive_kst
 from app.schemas.base import CustomModel
+from app.schemas.incident import ReportKind
 
 type YieldNotificationType = Literal["수율 일탈", "수율 이상"]
 """수율 감지 알림 저장값 (incident_report.incident_type과 같은 값)."""
 
 type NotificationType = Literal[
-    "수율 일탈", "수율 이상", "RCA 보고서", "CAPA 보고서", "유효성 평가 보고서"
+    "수율 일탈",
+    "수율 이상",
+    "RCA 완료",
+    "RCA 보고서",
+    "CAPA 보고서",
+    "CAPA 수행 완료",
+    "완료 보고서",
 ]
-"""알림 저장값. 수율 감지 2종 + 보고서 검토 요청 3종 (저장값 = 보고서 이름):
-`RCA 보고서`(공정 엔지니어가 발송 → 품질 담당자), `CAPA 보고서`(CAPA Agent가 만듦 → 품질 담당자),
-`유효성 평가 보고서`(조치 완료 뒤 CAPA Agent가 평가 → 공정 엔지니어·품질 담당자)."""
+"""알림 저장값. 수율 감지 2종(→ 공정 엔지니어·품질 담당자) + 진행 알림 5종:
+`RCA 완료`(RCA Agent 분석 끝 → 공정 엔지니어·품질 담당자), `RCA 보고서`(공정 엔지니어가 작성 완료
+→ 품질 담당자), `CAPA 보고서`(CAPA Agent가 만듦 → 품질 담당자), `CAPA 수행 완료`(조치 수행 기록이
+모두 들어옴 → 품질 담당자), `완료 보고서`(CAPA Agent 유효성 평가 끝 → 품질 담당자)."""
 
 TYPE_LABELS: dict[str, str] = {
     "수율 일탈": "수율 일탈",
     "수율 이상": "이상 추세",
-    "RCA 보고서": "RCA 보고서 검토 요청",
-    "CAPA 보고서": "CAPA 보고서 검토 요청",
-    "유효성 평가 보고서": "유효성 평가 보고서 검토 요청",
+    "RCA 완료": "RCA 분석 완료",
+    "RCA 보고서": "RCA 보고서 작성 완료",
+    "CAPA 보고서": "CAPA 보고서 작성 완료",
+    "CAPA 수행 완료": "CAPA 수행 완료",
+    "완료 보고서": "유효성 평가 완료",
 }
 """화면 이름. 저장값 `수율 이상`은 화면에서 `이상 추세`로 보인다."""
 
+REPORT_SUMMARIES: dict[str, str] = {
+    "RCA 완료": "{process} {doc} 분석이 끝났습니다. RCA 보고서를 확인해 주세요",
+    "RCA 보고서": "{process} {doc} 작성이 끝났습니다. 검토·승인해 주세요",
+    "CAPA 보고서": "{process} {doc} 작성이 끝났습니다. 검토·승인해 주세요",
+    "CAPA 수행 완료": "{process} {doc} 조치 수행이 모두 끝났습니다. 유효성 평가를 시작합니다",
+    "완료 보고서": "{process} {doc} 유효성 평가가 끝났습니다. 완료 보고서를 승인해 주세요",
+}
+"""진행 알림 한 줄 요약 ({process} 공정 이름, {doc} 문서 번호)."""
+
+TARGET_REPORTS: dict[str, ReportKind] = {
+    "수율 일탈": "incident",
+    "수율 이상": "incident",
+    "RCA 완료": "rca",
+    "RCA 보고서": "rca",
+    "CAPA 보고서": "capa",
+    "CAPA 수행 완료": "capa",
+    "완료 보고서": "completion",
+}
+"""알림 버튼이 여는 보고서."""
+
 DEVIATION: NotificationType = "수율 일탈"
+RCA_DONE: NotificationType = "RCA 완료"
 RCA_REPORT: NotificationType = "RCA 보고서"
 CAPA_REPORT: NotificationType = "CAPA 보고서"
-EFFECTIVENESS_REPORT: NotificationType = "유효성 평가 보고서"
+CAPA_EXECUTED: NotificationType = "CAPA 수행 완료"
+COMPLETION_REPORT: NotificationType = "완료 보고서"
 
 
 class YieldEventRequest(BaseModel):
@@ -60,7 +92,8 @@ class YieldEventRequest(BaseModel):
         default=None,
         min_length=1,
         max_length=100,
-        description="수신자 ID (people.person_id). 생략하면 그 배치의 담당 공정 엔지니어",
+        description="수신자 ID (people.person_id). "
+        "생략하면 그 배치의 담당 공정 엔지니어·품질 담당자",
     )
 
     @field_validator("recipient_ids")
@@ -87,6 +120,10 @@ class NotificationTarget(BaseModel):
             "그 전에는 null이다. 배치를 열 때 부르는 읽음 응답에서 다시 확인한다"
         )
     )
+    report: ReportKind | None = Field(
+        description="알림 버튼이 여는 보고서 (incident | rca | capa | completion). "
+        "경로는 incident_id로 만든다"
+    )
 
 
 class YieldDetail(BaseModel):
@@ -105,7 +142,7 @@ class NotificationItem(CustomModel):
     notification_id: int
     recipient_id: int
     notification_type: NotificationType
-    type_label: str = Field(description="화면 이름 (수율 일탈 | 이상 추세 | RCA 보고서 검토 요청)")
+    type_label: str = Field(description="화면 이름 (수율 일탈 | 이상 추세 | RCA 분석 완료 …)")
     title: str = Field(description="알림 센터 제목 (예: 수율 일탈, Batch 851)")
     popup_title: str = Field(description="알림 창 제목 (예: Batch 851 수율 일탈)")
     summary: str = Field(description="한 줄 요약")

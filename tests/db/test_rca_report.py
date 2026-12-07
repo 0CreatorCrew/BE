@@ -161,7 +161,7 @@ async def test_submit_notifies_only_assigned_qa(client: AsyncClient, database: D
     await login(client, seed.QA)
     [item] = (await client.get("/api/v1/notifications")).json()["items"]
     assert item["target"]["incident_id"] == seed.INCIDENT
-    assert item["popup_title"] == f"Batch {item['target']['batch_no']} RCA 보고서 검토 요청"
+    assert item["popup_title"] == f"Batch {item['target']['batch_no']} RCA 보고서 작성 완료"
     await login(client, seed.ENGINEER)
 
     again = await client.post(f"{URL}/submit")
@@ -173,7 +173,7 @@ async def test_submit_notifies_only_assigned_qa(client: AsyncClient, database: D
     await login(client, seed.QA)
     items = (await client.get("/api/v1/notifications")).json()["items"]
     assert [(i["type_label"], i["target"]["batch_no"]) for i in items] == [
-        ("RCA 보고서 검토 요청", "B8")
+        ("RCA 보고서 작성 완료", "B8")
     ]
     assert items[0]["yield_detail"] is None
     await login(client, seed.OTHER_QA)
