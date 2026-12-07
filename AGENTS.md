@@ -98,6 +98,7 @@ app/
 │       ├── router.py    # api_router — 도메인 라우터를 여기서 include (prefix /api/v1)
 │       ├── rca.py       # RCA 시작(202)·진행·결과·근거 자료, RCA 보고서 편집·발송·승인 (/rca/{id}/report)
 │       ├── incidents.py # 보고서 목록·처리 대기 카드·라이프사이클, 발생보고서 상세·편집·승인(→ RCA 자동 시작)
+│       ├── batches.py   # 수율 대시보드 배치 카드: 공정 진행 상태·수율·양품 수·같은 주성분 로트 평균
 │       ├── campaigns.py # 수율 대시보드 상단 그래프: 제품 코드별 운영 중인 캠페인·배치 수율
 │       ├── capa.py      # CAPA 보고서 편집·승인, 조치 이행 기록, 유효성 평가 (/capa/{id}…)
 │       ├── completion.py # 완료보고서 편집·작성 완료(사건 종결)
@@ -115,6 +116,7 @@ app/
 │   ├── incident_service.py # 보고서 목록·카드·라이프사이클 (요청 단위 세션)
 │   ├── incident_report_service.py # 발생보고서 상세·편집·승인 → 커밋 뒤 RcaService.start
 │   ├── rca_report_service.py # RCA 보고서 편집(편집 기록)·품질 담당자 발송(알림)·승인
+│   ├── batch_service.py # 배치 카드: 공정 상태·지금 볼 공정·양품 수(순수 함수), 로트 평균 비교
 │   ├── campaign_service.py # 운영 중인 캠페인 묶기·집계, 배치 상태 판정(batch_state)
 │   ├── capa_service.py  # CAPA 보고서 편집·승인, 조치 이행 기록
 │   ├── effectiveness_service.py # 유효성 평가 조회·임시 저장·완료(→ 완료보고서 초안)
@@ -157,6 +159,7 @@ app/
 │   ├── notification_repository.py # notification (중복 무시 insert, 수신자별 목록·새 알림·미읽음, 읽음 최초 1번)
 │   ├── chat_thread_repository.py # 물어보기 대화 목록 chat_thread (소유자·제목·최근 질문 일시)
 │   ├── incident_repository.py # 보고서 목록(담당 범위·필터·검색·정렬)·상태별 건수, 발생보고서 잠금·갱신(updated_at)
+│   ├── batch_repository.py # 배치·공정 단계(mo_step + br_step)·사건, 같은 주성분 로트를 쓴 배치
 │   ├── campaign_repository.py # 캠페인 × 배치 × 타정 수율·상하한·사건 (배치마다 한 행)
 │   ├── capa_repository.py # capa_plan·capa_action·평가 배치·유효성 평가(capa_effectiveness_review)
 │   ├── completion_repository.py # completion_report (초안·갱신)
@@ -178,6 +181,7 @@ app/
 │   ├── notification.py  # 알림 DTO (YieldEventRequest, NotificationItem·YieldDetail·NotificationTarget, SSE NotificationStreamEvent)
 │   ├── incident.py      # 보고서 목록·카드·라이프사이클, 발생보고서, 공용 ReportUpdate(저장 요청)
 │   ├── rca_report.py    # RCA 보고서 (ReportField: editable | edited | locked)
+│   ├── batch.py         # 배치 카드 (BatchStep, CurrentStep, LotComparison)
 │   ├── campaign.py      # 운영 중인 캠페인 (CampaignBatch, ActiveCampaign)
 │   ├── capa.py          # CAPA 보고서·조치 이행 기록
 │   ├── effectiveness.py # 유효성 평가 (수율 차트, 지표 카드, 근거, 평가)
@@ -198,6 +202,7 @@ tests/
 ├── conftest.py          # anyio_backend, client, fake_registry(echo 에이전트) fixture
 ├── test_{domain}.py     # DB 불필요한 테스트
 ├── test_chat_turns.py  # 물어보기 턴 태스크 — done 뒤 압축·저장, 연결 끊김, 409·대기 (DB 불필요)
+├── test_batch_card.py  # 배치 카드 규칙 — 공정 상태·현재 공정·양품 수·평균 (DB 불필요)
 ├── test_campaign_state.py # 수율 대시보드 배치 상태 규칙 (DB 불필요)
 ├── test_errors.py       # 오류 응답 본문 (DB 불필요)
 ├── test_response_time.py # 응답 시각 +09:00, CustomModel 누락 검사 (DB 불필요)
@@ -214,6 +219,7 @@ tests/
     ├── test_schema.py   # schema.sql ↔ ORM 일치 검사
     ├── test_rca.py      # RCA API — 대본 RCA 그래프로 시작·진행·저장·다시 분석
     ├── test_agent_memory.py # Postgres checkpointer — 새 풀에서도 이어지는 thread, agent_memory 스키마
+    ├── test_batches.py  # 배치 카드 API — 공정 상태·보류·양품 수, 로트 평균 대상·결측, 401·404
     ├── test_campaigns.py # 운영 중인 캠페인 API — 종료·다른 제품 제외, 배치 전부·순서·상태
     ├── test_notifications.py # 알림 API — 부족분·ID 일치, 이상 추세+일탈 2건·재감지 무시, 읽음 1번, 수신자 분리·재연결
     ├── test_chat.py     # 물어보기 API — 대화 소유·409·제목, SSE 순서·종료, seed 값 비교, 후속 질문, 재시작 뒤 맥락
@@ -1362,6 +1368,7 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | 알림 목록·배지·읽음·실시간                   | `GET /api/v1/notifications` · `…/unread-count` · `POST …/{id}/read` · `GET …/events`(SSE) |
 | SSE 응답 만들기                            | `app.api.sse` (`sse_response`, `event`, `data`) |
 | 수율 대시보드 상단 그래프                   | `GET /api/v1/campaigns/active?product_code=` (수율 상하한은 `mo_step`, 운영 여부는 `campaign.status`) |
+| 수율 대시보드 배치 카드 | `GET /api/v1/batches/{batch_no}/card` (공정 상태는 `mo_step` + `br_step` + 열린 사건, 비교는 같은 주성분 로트 배치 평균) |
 | 보고서 목록·처리 대기 카드                   | `GET /api/v1/incidents` · `…/summary` · `…/{id}/lifecycle` |
 | 보고서 저장·승인 권한·상태 검사               | `report_access.lock_for(...)` (역할 + 배치 담당자 + 진행 상태) |
 | 보고서 상태 전이 규칙                        | `report_workflow.EDIT_STEPS` / `APPROVE_STEPS` |

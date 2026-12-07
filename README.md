@@ -270,6 +270,22 @@ data: {"type":"notification","content":{"notification_id":3,"recipient_id":7,"ty
 - 운영 여부는 `campaign.status`(`운영 중` / `종료`)입니다. 이 열이 없는 로컬 DB는 `docker compose down -v`(**데이터 삭제**) 후
   다시 만듭니다.
 
+## Batches API (수율 대시보드 배치 카드)
+
+그래프에서 배치를 눌렀을 때 열리는 카드의 값을 한 번에 돌려줍니다. 로그인이 필요하고 없는 배치는 404입니다.
+
+| Method | Path | 설명 |
+|---|---|---|
+| GET | `/api/v1/batches/851/card` | 공정별 진행 상태, 지금 볼 공정의 수율·상하한·양품 수, 같은 주성분 로트 배치 평균과의 비교 |
+
+- `steps[].state`: `진행 중`(시작했고 끝나지 않음, 또는 완료되지 않은 사건이 있음), `완료`, `수행 전`.
+  사건이 열린 공정 바로 다음의 `수행 전` 공정은 `on_hold: true`(화면의 "보류")입니다.
+- `current`: 사건이 열린 공정 → 진행 중인 공정 → 수율이 기록된 마지막 공정 → 끝난 마지막 공정 순서로 고릅니다. 시작 전 배치는 `null`입니다.
+- `min_good_qty` = 수율 기준 수량 × 하한 (올림), `short_qty` = 최소 양품 수 − 실제 양품 수 (0 이상). 기록이 없으면 `null`입니다.
+- `lot_comparison`: 같은 제품·공정에서 **같은 주성분 로트**를 쓰고 수율이 기록된 다른 배치들의 평균입니다. 일탈 배치도 포함하며
+  대상은 `batch_nos`, 항목별로 평균에 쓴 배치 수는 `n_used`입니다. 기록이 전혀 없는 항목은 빠지고, 대상 배치가 없으면 빈 목록입니다.
+- 발생보고서 초안 보기·승인은 `incident.incident_id`로 `/api/v1/incidents/{incident_id}/report`, `…/approve`를 부릅니다.
+
 ## Reports API (보고서 관리)
 
 배치(사건)별 발생보고서 → RCA → CAPA → 유효성 평가 → 완료보고서의 상세·편집·승인입니다. 모두 로그인이 필요하고,
@@ -332,6 +348,7 @@ app/
 │   └── v1/
 │       ├── router.py # /api/v1 하위 도메인 라우터 등록
 │       ├── agents.py # /api/v1/agents
+│       ├── batches.py   # /api/v1/batches (수율 대시보드 배치 카드)
 │       ├── campaigns.py # /api/v1/campaigns (수율 대시보드 상단 그래프)
 │       ├── chat.py   # /api/v1/chat/threads (대화, 질문 SSE)
 │       ├── notifications.py # /api/v1/notifications (알림 생성·목록·읽음·SSE)
