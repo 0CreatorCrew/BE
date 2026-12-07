@@ -285,6 +285,81 @@
         }
       }
     },
+    "/api/v1/campaigns/active": {
+      "get": {
+        "tags": ["campaigns"],
+        "summary": "제품 코드별 운영 중인 캠페인과 배치별 타정 수율 (수율 대시보드 상단 그래프)",
+        "description": "운영 중인 캠페인마다 시작 일시, 수율 하한·상한, 하한 아래 배치 수와 그 제품의 모든 배치를 돌려준다 (페이지 없음). 배치는 작업 시작순이고 시작 전 배치는 뒤에 온다. 운영 중인 캠페인이 없으면 `campaigns`가 빈 목록이다.",
+        "operationId": "list_active_campaigns_api_v1_campaigns_active_get",
+        "parameters": [
+          {
+            "name": "product_code",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 20,
+              "description": "제품 코드 (예: 13)",
+              "title": "Product Code"
+            },
+            "description": "제품 코드 (예: 13)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActiveCampaignResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "입력값이 올바르지 않음",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "로그인 필요",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "제품 코드 없음",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "DB 미설정·접속 실패",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/capa/{incident_id}": {
       "get": {
         "tags": ["capa"],
@@ -2733,6 +2808,127 @@
   },
   "components": {
     "schemas": {
+      "ActiveCampaign": {
+        "properties": {
+          "campaign_id": {
+            "type": "integer",
+            "title": "Campaign Id"
+          },
+          "campaign_no": {
+            "type": "string",
+            "title": "Campaign No"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "description": "운영 중"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At",
+            "description": "첫 배치의 작업 시작. 아직 시작한 배치가 없으면 null"
+          },
+          "yield_lower_limit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Yield Lower Limit",
+            "description": "하한선(%). 배치마다 다르면 가장 최근에 시작한 배치의 기준"
+          },
+          "yield_upper_limit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Yield Upper Limit",
+            "description": "상한선(%). 기준이 없으면 null"
+          },
+          "batch_count": {
+            "type": "integer",
+            "title": "Batch Count",
+            "description": "전체 배치 수 (예정 포함)"
+          },
+          "measured_count": {
+            "type": "integer",
+            "title": "Measured Count",
+            "description": "수율이 기록된 배치 수 ('하한 아래 1 / 2'의 2)"
+          },
+          "below_limit_count": {
+            "type": "integer",
+            "title": "Below Limit Count",
+            "description": "하한보다 낮은 배치 수 ('하한 아래 1 / 2'의 1)"
+          },
+          "needs_action": {
+            "type": "boolean",
+            "title": "Needs Action",
+            "description": "조치 필요 배치가 하나라도 있는지"
+          },
+          "batches": {
+            "items": {
+              "$ref": "#/components/schemas/CampaignBatch"
+            },
+            "type": "array",
+            "title": "Batches",
+            "description": "작업 시작순. 시작 전 배치는 뒤에"
+          }
+        },
+        "type": "object",
+        "required": [
+          "campaign_id",
+          "campaign_no",
+          "status",
+          "started_at",
+          "yield_lower_limit",
+          "yield_upper_limit",
+          "batch_count",
+          "measured_count",
+          "below_limit_count",
+          "needs_action",
+          "batches"
+        ],
+        "title": "ActiveCampaign",
+        "description": "그래프 카드 하나."
+      },
+      "ActiveCampaignResponse": {
+        "properties": {
+          "product_code": {
+            "type": "string",
+            "title": "Product Code"
+          },
+          "product_name": {
+            "type": "string",
+            "title": "Product Name"
+          },
+          "campaigns": {
+            "items": {
+              "$ref": "#/components/schemas/ActiveCampaign"
+            },
+            "type": "array",
+            "title": "Campaigns",
+            "description": "운영 중인 캠페인. 없으면 빈 목록"
+          }
+        },
+        "type": "object",
+        "required": ["product_code", "product_name", "campaigns"],
+        "title": "ActiveCampaignResponse"
+      },
       "AgentInfo": {
         "properties": {
           "key": {
@@ -2871,6 +3067,10 @@
         "title": "Assignee",
         "description": "지금 단계를 맡은 담당자 (RCA 보고서 작성까지 공정 엔지니어, 이후 품질 담당자)."
       },
+      "BatchState": {
+        "type": "string",
+        "enum": ["조치 필요", "종결", "정상", "현재 공정", "예정"]
+      },
       "BatchValue": {
         "properties": {
           "batch_no": {
@@ -2892,6 +3092,121 @@
         "type": "object",
         "required": ["batch_no", "value"],
         "title": "BatchValue"
+      },
+      "CampaignBatch": {
+        "properties": {
+          "order_id": {
+            "type": "integer",
+            "title": "Order Id"
+          },
+          "batch_no": {
+            "type": "string",
+            "title": "Batch No"
+          },
+          "process_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Process Name",
+            "description": "수율을 보는 공정 (타정). 제조지시에 없으면 null"
+          },
+          "work_start": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Work Start"
+          },
+          "work_end": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Work End"
+          },
+          "yield_pct": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Yield Pct",
+            "description": "실제 수율(%). 기록 전이면 null (0이 아님)"
+          },
+          "yield_lower_limit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Yield Lower Limit",
+            "description": "이 배치의 제조지시에 적용된 하한(%)"
+          },
+          "yield_upper_limit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Yield Upper Limit",
+            "description": "상한(%). 기준이 없으면 null"
+          },
+          "state": {
+            "$ref": "#/components/schemas/BatchState",
+            "description": "조치 필요: 완료되지 않은 사건이 있거나, 상하한을 벗어났는데 사건이 없음. 종결: 사건이 모두 완료. 정상: 상하한 이내. 현재 공정: 시작했고 수율 기록 전. 예정: 시작 전"
+          },
+          "incident_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Incident Id",
+            "description": "이 배치의 사건 (완료되지 않은 것 먼저, 그다음 최신). 없으면 null"
+          }
+        },
+        "type": "object",
+        "required": [
+          "order_id",
+          "batch_no",
+          "process_name",
+          "work_start",
+          "work_end",
+          "yield_pct",
+          "yield_lower_limit",
+          "yield_upper_limit",
+          "state",
+          "incident_id"
+        ],
+        "title": "CampaignBatch",
+        "description": "그래프의 점 하나."
       },
       "CapaActionListResponse": {
         "properties": {

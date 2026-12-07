@@ -10,6 +10,7 @@ from app.core.exceptions import AuthenticationError
 from app.core.tracing import tracing
 from app.db import Database, database
 from app.repositories.batch_analysis_repository import BatchAnalysisRepository
+from app.repositories.campaign_repository import CampaignRepository
 from app.repositories.chat_thread_repository import ChatThreadRepository
 from app.repositories.health_repository import HealthRepository
 from app.repositories.incident_repository import IncidentRepository
@@ -20,6 +21,7 @@ from app.repositories.rca_repository import RcaRepository
 from app.schemas.auth import UserProfile
 from app.services.agent_service import AgentService
 from app.services.auth_service import AuthService
+from app.services.campaign_service import CampaignService
 from app.services.capa_service import CapaService
 from app.services.chat_service import ChatService
 from app.services.completion_service import CompletionService
@@ -89,6 +91,16 @@ async def get_product_service(session: DbSessionDep) -> ProductService:
 
 
 ProductServiceDep = Annotated[ProductService, Depends(get_product_service)]
+
+
+# --- Campaigns (수율 대시보드) ------------------------------------------------
+
+
+async def get_campaign_service(session: DbSessionDep) -> CampaignService:
+    return CampaignService(CampaignRepository(session))
+
+
+CampaignServiceDep = Annotated[CampaignService, Depends(get_campaign_service)]
 
 
 # --- Investigation (RCA·CAPA 분석 컨텍스트) -------------------------------
