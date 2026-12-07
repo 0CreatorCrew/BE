@@ -76,7 +76,7 @@ async def test_get_capa_report(client: AsyncClient, database: Database) -> None:
 async def test_edit_capa_report(client: AsyncClient, database: Database) -> None:
     await _prepare(database)
     await login(client, seed.QA)
-    version = (await _report(client))["version"]
+    before = (await _report(client))["updated_at"]
 
     response = await client.patch(
         URL,
@@ -94,7 +94,7 @@ async def test_edit_capa_report(client: AsyncClient, database: Database) -> None
     )
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body["version"] != version
+    assert body["updated_at"] > before
     assert body["sections"]["plan"]["plan_version"] == "v1.1"
     corrective = body["sections"]["plan"]["actions"][0]
     assert corrective["action_desc"] == "펀치 셋업 SOP 개정"

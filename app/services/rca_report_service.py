@@ -5,7 +5,7 @@
 - 보내기: 필수 칸 확인 → 'RCA 보고서 검토 중' + 이 배치의 품질 담당자에게 알림 1건 (같은 트랜잭션).
 - 승인: 이 배치의 품질 담당자 → 'CAPA 보고서 작성 중'.
 
-version은 사건(`incident_report.updated_at`)의 것을 쓴다 (보고서 관리 공통 규칙).
+응답의 updated_at은 사건(`incident_report.updated_at`)의 것이다 (보고서 관리 공통 규칙).
 """
 
 import logging
@@ -282,7 +282,7 @@ class RcaReportService:
             process_name=row["process_name"],
             status=incident.status,
             status_label=documents[1].status_label,
-            version=incident.updated_at,
+            updated_at=incident.updated_at,
             can_edit=wf.can_do(profile, _EDIT, incident.status, **assignees),
             can_submit=wf.can_do(profile, _SUBMIT, incident.status, **assignees),
             can_approve=wf.can_do(profile, _APPROVE, incident.status, **assignees),

@@ -87,7 +87,7 @@ async def test_rca_report_not_found_before_analysis(
 async def test_edit_marks_fields_as_edited(client: AsyncClient, database: Database) -> None:
     await _prepare(database)
     await login(client, seed.ENGINEER)
-    version = (await _report(client))["version"]
+    before = (await _report(client))["updated_at"]
 
     body = await _save(
         client,
@@ -97,7 +97,7 @@ async def test_edit_marks_fields_as_edited(client: AsyncClient, database: Databa
             "five_why": "R1 셋업 장기화",  # 같은 값 → 기록 안 함
         },
     )
-    assert body["version"] != version
+    assert body["updated_at"] > before
     observed = body["sections"]["observed_problem"]["observed_problem"]
     assert observed["state"] == "edited"
     assert observed["edited_by"] == {"person_id": seed.ENGINEER, "person_name": "사람11"}

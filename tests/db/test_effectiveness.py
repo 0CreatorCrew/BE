@@ -84,6 +84,7 @@ async def test_effectiveness_not_found_without_capa(
 async def test_save_and_complete_review(client: AsyncClient, database: Database) -> None:
     await _prepare(database)
     await login(client, seed.QA)
+    before = (await _view(client))["updated_at"]
 
     response = await client.patch(
         URL,
@@ -94,6 +95,7 @@ async def test_save_and_complete_review(client: AsyncClient, database: Database)
     )
     assert response.status_code == 200, response.text
     body = response.json()
+    assert body["updated_at"] > before
     assert body["review"]["overall_judgment"] == "효과적"
     assert body["missing_fields"] == ["review_opinion"]
 

@@ -95,7 +95,7 @@ class CapaReportResponse(CustomModel):
     capa_no: str
     status: str
     status_label: str = Field(description="CAPA 보고서 상태 문구 (품질 담당자 작성 중 …)")
-    version: datetime
+    updated_at: datetime = Field(description="사건의 최근 갱신 일시 (목록의 updated_at과 같은 값)")
     can_edit: bool
     can_approve: bool = Field(description="작성 완료(승인) — 담당 품질 담당자")
     missing_fields: list[str] = Field(description="작성 완료 전에 채워야 하는 칸 중 빈 칸")

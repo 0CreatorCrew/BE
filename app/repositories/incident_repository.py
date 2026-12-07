@@ -299,9 +299,9 @@ class IncidentRepository:
             )
 
     async def update_incident(self, incident_id: int, values: dict[str, Any]) -> datetime:
-        """칸을 바꾸고 version(updated_at)을 올린다. 새 version을 돌려준다.
+        """칸을 바꾸고 최근 갱신 일시(updated_at)를 지금으로 올린다. 새 값을 돌려준다.
 
-        `clock_timestamp()`: 같은 트랜잭션 안에서도 호출마다 다른 값이라 version이 겹치지 않는다.
+        다른 표(RCA·CAPA·완료 보고서)만 바뀐 저장은 빈 `values`로 불러 갱신 일시만 올린다.
         """
         stmt = (
             update(IncidentReport)

@@ -95,7 +95,7 @@ class IncidentReportService:
     async def update(
         self, incident_id: int, request: IncidentReportUpdate, profile: UserProfile
     ) -> IncidentReportResponse:
-        """보낸 칸 중 실제로 바뀐 칸만 저장한다. 바뀐 칸이 있으면 version이 올라간다."""
+        """보낸 칸 중 실제로 바뀐 칸만 저장한다. 바뀐 칸이 있으면 updated_at을 갱신한다."""
         fields = request.model_fields_set - {"losses"}
         nulls = sorted(f for f in fields if f in NOT_NULL_FIELDS and getattr(request, f) is None)
         if nulls:
@@ -157,7 +157,7 @@ class IncidentReportService:
             if missing:
                 raise ReportIncompleteError(missing)
             assert _APPROVE.next_status is not None
-            version = await repo.update_incident(
+            updated_at = await repo.update_incident(
                 incident_id,
                 {
                     "status": _APPROVE.next_status,
@@ -186,7 +186,7 @@ class IncidentReportService:
         return IncidentApproveResponse(
             incident_id=incident_id,
             status=_APPROVE.next_status,
-            version=version,
+            updated_at=updated_at,
             approved_at=approved_at,
             approver=PersonRef(person_id=profile.person_id, person_name=profile.person_name),
             rca=rca,
@@ -209,7 +209,7 @@ class IncidentReportService:
             return IncidentApproveResponse(
                 incident_id=incident_id,
                 status=incident.status,
-                version=incident.updated_at,
+                updated_at=incident.updated_at,
                 approved_at=incident.approved_at,
                 approver=PersonRef(
                     person_id=incident.approver_id,
@@ -287,7 +287,7 @@ async def _response(
         incident_no=incident.incident_no,
         status=incident.status,
         status_label=documents[0].status_label,
-        version=incident.updated_at,
+        updated_at=incident.updated_at,
         can_edit=can_edit,
         can_approve=can_approve,
         missing_fields=wf.missing({f: getattr(incident, f) for f in REQUIRED_FIELDS}),

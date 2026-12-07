@@ -5,7 +5,7 @@
   작성 완료 → 계획 승인(승인자·승인일) + 'CAPA 진행 중'.
 - 조치 수행 결과(상태·완료일·증빙)는 DB에 기록된다. 여기서는 읽기만 한다.
 
-version은 사건(`incident_report.updated_at`)의 것을 쓴다 (보고서 관리 공통 규칙).
+응답의 updated_at은 사건(`incident_report.updated_at`)의 것이다 (보고서 관리 공통 규칙).
 """
 
 import logging
@@ -275,7 +275,7 @@ class CapaService:
             capa_no=plan.capa_no,
             status=incident.status,
             status_label=documents[2].status_label,
-            version=incident.updated_at,
+            updated_at=incident.updated_at,
             can_edit=wf.can_do(profile, _EDIT, incident.status, **assignees),
             can_approve=wf.can_do(profile, _APPROVE, incident.status, **assignees),
             missing_fields=missing,

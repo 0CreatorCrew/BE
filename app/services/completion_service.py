@@ -165,7 +165,7 @@ class CompletionService:
             completion_no=report.completion_no,
             status=incident.status,
             status_label=documents[4].status_label,
-            version=incident.updated_at,
+            updated_at=incident.updated_at,
             can_edit=wf.can_do(profile, _EDIT, incident.status, **assignees),
             can_approve=wf.can_do(profile, _APPROVE, incident.status, **assignees),
             missing_fields=missing,

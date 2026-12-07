@@ -82,12 +82,14 @@ async def test_completion_report_closes_incident(client: AsyncClient, database: 
     assert forbidden.status_code == 403
 
     await login(client, seed.QA)
+    before = body["updated_at"]
     body = await _ok(
         client,
         "PATCH",
         URL,
         {"final_disposition": "출하 승인", "qa_review_comment": "조치 유효"},
     )
+    assert body["updated_at"] > before
     assert body["missing_fields"] == []
     assert body["sections"]["qa_review"]["filled"] is True
 

@@ -218,7 +218,7 @@ class EffectivenessService:
             batch_no=row["batch_no"],
             status=incident.status,
             status_label=documents[3].status_label,
-            version=incident.updated_at,
+            updated_at=incident.updated_at,
             can_edit=wf.can_do(profile, _EDIT, incident.status, **assignees),
             can_approve=actions_done and wf.can_do(profile, _APPROVE, incident.status, **assignees),
             actions_done=actions_done,

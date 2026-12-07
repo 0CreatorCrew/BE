@@ -208,7 +208,7 @@ class IncidentReportResponse(CustomModel):
     incident_no: str
     status: str
     status_label: str = Field(description="발생보고서 상태 문구 (공정 엔지니어 확인 중 …)")
-    version: datetime = Field(description="저장·승인 요청에 그대로 돌려보낸다 (낙관적 잠금)")
+    updated_at: datetime = Field(description="사건의 최근 갱신 일시 (목록의 updated_at과 같은 값)")
     can_edit: bool
     can_approve: bool
     missing_fields: list[str] = Field(description="승인 전에 채워야 하는 칸 중 빈 칸")
@@ -265,7 +265,7 @@ class IncidentApproveResponse(CustomModel):
 
     incident_id: int
     status: str
-    version: datetime
+    updated_at: datetime = Field(description="사건의 최근 갱신 일시 (목록의 updated_at과 같은 값)")
     approved_at: datetime
     approver: PersonRef
     rca: RcaRunAccepted | None = Field(description="자동으로 시작한 RCA 실행")

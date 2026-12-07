@@ -90,7 +90,7 @@ async def test_get_report_sections(client: AsyncClient, database: Database) -> N
 async def test_times_are_saved_in_kst(client: AsyncClient, database: Database) -> None:
     await seed.prepare_incident(database, department="품질팀")
     await login(client, seed.ENGINEER)
-    assert (await _report(client))["version"].endswith("+09:00")
+    assert (await _report(client))["updated_at"].endswith("+09:00")
 
     # 브라우저의 toISOString()처럼 UTC로 보내도 KST 시각으로 저장한다
     response = await client.patch(f"{URL}/report", json={"reported_at": "2021-01-22T01:00:00Z"})
@@ -116,7 +116,9 @@ async def test_save_writes_only_changed_fields(client: AsyncClient, database: Da
     )
     assert response.status_code == 200, response.text
     saved = response.json()
-    assert saved["version"] != before["version"]
+    assert saved["updated_at"] > before["updated_at"]
+    [item] = (await client.get("/api/v1/incidents")).json()["items"]
+    assert item["updated_at"] == saved["updated_at"]  # 목록의 최근 갱신과 같은 값
     occurrence = saved["sections"]["occurrence"]
     assert occurrence["filled"] is True
     assert occurrence["actual_yield_pct"] == "96.500"
@@ -128,9 +130,9 @@ async def test_save_writes_only_changed_fields(client: AsyncClient, database: Da
     assert incident.occurrence_detail == "-"  # 보내지 않은 칸은 그대로
     assert incident.field_check_result == "펀치 마모 확인"
 
-    # 바뀐 칸이 없으면 version도 그대로
+    # 바뀐 칸이 없으면 updated_at도 그대로
     same = await client.patch(f"{URL}/report", json={"department": "품질팀"})
-    assert same.json()["version"] == saved["version"]
+    assert same.json()["updated_at"] == saved["updated_at"]
 
 
 async def test_save_rejects_wrong_person_and_bad_input(
@@ -138,7 +140,7 @@ async def test_save_rejects_wrong_person_and_bad_input(
 ) -> None:
     await seed.prepare_incident(database)
     await login(client, seed.ENGINEER)
-    version = (await _report(client))["version"]
+    before = (await _report(client))["updated_at"]
 
     for person in (seed.OTHER_ENGINEER, seed.QA):
         await login(client, person)
@@ -153,7 +155,7 @@ async def test_save_rejects_wrong_person_and_bad_input(
     ):
         response = await client.patch(f"{URL}/report", json=body)
         assert response.status_code == 422, body
-    assert (await _report(client))["version"] == version
+    assert (await _report(client))["updated_at"] == before
 
     assert (await client.patch("/api/v1/incidents/999/report", json={})).status_code == 404
 
@@ -259,7 +261,7 @@ async def test_approve_again_after_rca_failure_restarts_rca(
     assert again.status_code == 202, again.text
     assert again.json()["rca"]["run"]["run_no"] == 2
     assert again.json()["rca_error"] is None
-    for key in ("approved_at", "approver", "version"):
+    for key in ("approved_at", "approver", "updated_at"):
         assert again.json()[key] == first.json()[key]
     await rca_runs.wait(seed.INCIDENT)
 
