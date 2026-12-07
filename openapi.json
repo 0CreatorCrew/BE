@@ -285,6 +285,80 @@
         }
       }
     },
+    "/api/v1/batches/{batch_no}/card": {
+      "get": {
+        "tags": ["batches"],
+        "summary": "배치 카드: 공정 진행 상태, 수율·양품 수, 같은 주성분 로트 평균 비교",
+        "description": "수율 대시보드 그래프에서 배치를 눌렀을 때 열리는 카드. 공정마다 완료·진행 중·수행 전, 지금 볼 공정의 수율·하한·상한·양품 수·설비·로트, 같은 주성분 로트를 쓴 다른 배치들의 평균과 비교한 값을 돌려준다. 발생보고서 초안과 승인은 `incident.incident_id`로 `/incidents/{incident_id}` API를 부른다.",
+        "operationId": "get_batch_card_api_v1_batches__batch_no__card_get",
+        "parameters": [
+          {
+            "name": "batch_no",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 50,
+              "description": "배치 번호 (예: 851)",
+              "title": "Batch No"
+            },
+            "description": "배치 번호 (예: 851)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchCardResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "입력값이 올바르지 않음",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "로그인 필요",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "배치 없음",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "DB 미설정·접속 실패",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/campaigns/active": {
       "get": {
         "tags": ["campaigns"],
@@ -3067,9 +3141,213 @@
         "title": "Assignee",
         "description": "지금 단계를 맡은 담당자 (RCA 보고서 작성까지 공정 엔지니어, 이후 품질 담당자)."
       },
+      "BatchCardResponse": {
+        "properties": {
+          "order_id": {
+            "type": "integer",
+            "title": "Order Id"
+          },
+          "batch_no": {
+            "type": "string",
+            "title": "Batch No"
+          },
+          "product_code": {
+            "type": "string",
+            "title": "Product Code"
+          },
+          "product_name": {
+            "type": "string",
+            "title": "Product Name"
+          },
+          "incident": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BatchIncident"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "이 배치의 사건 (완료되지 않은 것 먼저, 그다음 최신). 없으면 null"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/BatchStep"
+            },
+            "type": "array",
+            "title": "Steps",
+            "description": "공정 순서대로"
+          },
+          "current": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CurrentStep"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "지금 볼 공정: 열린 사건의 공정 → 진행 중인 공정 → 수율이 기록된 마지막 공정 → 끝난 마지막 공정. 시작 전 배치는 null"
+          },
+          "lot_comparison": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LotComparison"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`current`가 없으면 null"
+          }
+        },
+        "type": "object",
+        "required": [
+          "order_id",
+          "batch_no",
+          "product_code",
+          "product_name",
+          "incident",
+          "steps",
+          "current",
+          "lot_comparison"
+        ],
+        "title": "BatchCardResponse"
+      },
+      "BatchIncident": {
+        "properties": {
+          "incident_id": {
+            "type": "integer",
+            "title": "Incident Id"
+          },
+          "incident_no": {
+            "type": "string",
+            "title": "Incident No"
+          },
+          "incident_type": {
+            "type": "string",
+            "title": "Incident Type",
+            "description": "수율 이상 | 수율 일탈"
+          },
+          "type_label": {
+            "type": "string",
+            "title": "Type Label",
+            "description": "화면 이름 (수율 이상 → 이상 추세)"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "incident_id",
+          "incident_no",
+          "incident_type",
+          "type_label",
+          "status"
+        ],
+        "title": "BatchIncident",
+        "description": "카드 제목 옆 배지와 발생보고서 버튼이 가리키는 사건."
+      },
       "BatchState": {
         "type": "string",
         "enum": ["조치 필요", "종결", "정상", "현재 공정", "예정"]
+      },
+      "BatchStep": {
+        "properties": {
+          "step_no": {
+            "type": "integer",
+            "title": "Step No"
+          },
+          "process_name": {
+            "type": "string",
+            "title": "Process Name"
+          },
+          "state": {
+            "$ref": "#/components/schemas/StepState",
+            "description": "진행 중: 끝나지 않았거나, 이 공정에 완료되지 않은 사건이 있음"
+          },
+          "on_hold": {
+            "type": "boolean",
+            "title": "On Hold",
+            "description": "앞 공정의 사건 때문에 시작하지 못함 (화면의 '보류')"
+          },
+          "is_current": {
+            "type": "boolean",
+            "title": "Is Current",
+            "description": "`current`가 보여 주는 공정"
+          },
+          "work_start": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Work Start"
+          },
+          "work_end": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Work End"
+          },
+          "yield_pct": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Yield Pct"
+          },
+          "yield_lower_limit": {
+            "type": "string",
+            "title": "Yield Lower Limit"
+          },
+          "yield_upper_limit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Yield Upper Limit"
+          },
+          "judgment": {
+            "$ref": "#/components/schemas/YieldJudgment"
+          }
+        },
+        "type": "object",
+        "required": [
+          "step_no",
+          "process_name",
+          "state",
+          "on_hold",
+          "is_current",
+          "work_start",
+          "work_end",
+          "yield_pct",
+          "yield_lower_limit",
+          "yield_upper_limit",
+          "judgment"
+        ],
+        "title": "BatchStep",
+        "description": "공정 단계 한 칸."
       },
       "BatchValue": {
         "properties": {
@@ -4859,6 +5137,182 @@
       "Confirmation": {
         "type": "string",
         "enum": ["확인", "추정"]
+      },
+      "CurrentStep": {
+        "properties": {
+          "step_no": {
+            "type": "integer",
+            "title": "Step No"
+          },
+          "process_name": {
+            "type": "string",
+            "title": "Process Name"
+          },
+          "yield_pct": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Yield Pct",
+            "description": "실제 수율(%). 기록 전이면 null (0이 아님)"
+          },
+          "yield_lower_limit": {
+            "type": "string",
+            "title": "Yield Lower Limit",
+            "description": "이 배치의 제조지시에 적용된 하한(%)"
+          },
+          "yield_upper_limit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Yield Upper Limit",
+            "description": "상한(%). 기준이 없으면 null"
+          },
+          "judgment": {
+            "$ref": "#/components/schemas/YieldJudgment"
+          },
+          "shortfall_pct": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shortfall Pct",
+            "description": "하한 − 수율(%p). 하한 미달일 때만, 아니면 null"
+          },
+          "excess_pct": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Excess Pct",
+            "description": "수율 − 상한(%p). 상한 초과일 때만, 아니면 null"
+          },
+          "min_good_qty": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Good Qty",
+            "description": "최소 양품 수 = 수율 분모 × 하한. 분모가 없으면 null"
+          },
+          "good_qty": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Good Qty",
+            "description": "실제 양품 수. 기록이 없으면 null"
+          },
+          "short_qty": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Short Qty",
+            "description": "부족한 양품 수. 부족하지 않으면 0, 계산할 수 없으면 null"
+          },
+          "qty_unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Qty Unit",
+            "description": "양품 수의 단위 (예: 정)"
+          },
+          "equipment": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Equipment"
+          },
+          "material_lots": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Material Lots",
+            "description": "원료 번호 = 주성분 로트"
+          },
+          "work_start": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Work Start"
+          },
+          "work_end": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Work End"
+          }
+        },
+        "type": "object",
+        "required": [
+          "step_no",
+          "process_name",
+          "yield_pct",
+          "yield_lower_limit",
+          "yield_upper_limit",
+          "judgment",
+          "shortfall_pct",
+          "excess_pct",
+          "min_good_qty",
+          "good_qty",
+          "short_qty",
+          "qty_unit",
+          "equipment",
+          "material_lots",
+          "work_start",
+          "work_end"
+        ],
+        "title": "CurrentStep",
+        "description": "지금 볼 공정의 수율과 배치 정보."
       },
       "DatabaseStatus": {
         "type": "string",
@@ -7150,6 +7604,113 @@
         "required": ["authenticated"],
         "title": "LoginStatus"
       },
+      "LotComparison": {
+        "properties": {
+          "material_lots": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Material Lots"
+          },
+          "batch_nos": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Batch Nos",
+            "description": "평균에 들어간 배치 (이번 배치 제외, 같은 제품·공정, 작업 시작순)"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/LotComparisonRow"
+            },
+            "type": "array",
+            "title": "Rows",
+            "description": "기록이 있는 항목만. 비교할 배치가 없으면 빈 목록"
+          }
+        },
+        "type": "object",
+        "required": ["material_lots", "batch_nos", "rows"],
+        "title": "LotComparison",
+        "description": "같은 주성분 로트를 쓴 다른 배치들의 평균과 비교."
+      },
+      "LotComparisonRow": {
+        "properties": {
+          "variable": {
+            "type": "string",
+            "title": "Variable"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label",
+            "description": "예: 타정 수율, 최대 배출력"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value",
+            "description": "이번 배치 값. 기록이 없으면 null"
+          },
+          "average": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Average",
+            "description": "같은 로트 배치들의 평균. 기록이 없으면 null"
+          },
+          "diff": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Diff",
+            "description": "이번 − 평균. 둘 중 하나라도 없으면 null"
+          },
+          "n_used": {
+            "type": "integer",
+            "title": "N Used",
+            "description": "평균에 쓴 배치 수 (기록이 없는 배치는 뺀다)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "variable",
+          "label",
+          "unit",
+          "value",
+          "average",
+          "diff",
+          "n_used"
+        ],
+        "title": "LotComparisonRow"
+      },
       "MetricCard": {
         "properties": {
           "variable": {
@@ -8552,6 +9113,10 @@
       "StageState": {
         "type": "string",
         "enum": ["done", "current", "waiting"]
+      },
+      "StepState": {
+        "type": "string",
+        "enum": ["완료", "진행 중", "수행 전"]
       },
       "StreamInput": {
         "properties": {
