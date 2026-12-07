@@ -12,6 +12,7 @@ DB 조회는 서비스가 미리 해서 넘긴다.
 툴은 `app.core.stats`, `app.schemas`, `vector_search_repository`만 쓴다.
 
 툴 오류는 `[code] 설명` 형식 (`format_tool_error` / `parse_tool_error`).
+ToolNode의 예상 못한 툴 예외는 `tool_error_message`(`[tool_failed]`)로 LLM에 돌려준다.
 """
 
 from langchain_core.tools import BaseTool
@@ -21,6 +22,7 @@ from app.agents.tools._tooling import (
     as_context,
     format_tool_error,
     parse_tool_error,
+    tool_error_message,
 )
 from app.agents.tools.context_tools import build_context_tools, build_cross_scope_tools
 from app.agents.tools.document_tools import search_regulation
@@ -42,4 +44,5 @@ __all__ = [
     "format_tool_error",
     "parse_tool_error",
     "search_regulation",
+    "tool_error_message",
 ]

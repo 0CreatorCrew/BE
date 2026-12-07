@@ -12,8 +12,8 @@
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Callable, Coroutine, Sequence
-from datetime import UTC, datetime
+from collections.abc import AsyncIterator, Callable, Sequence
+from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -58,6 +58,13 @@ from app.schemas.rca import (
 )
 from app.schemas.rca_agent import CATEGORY_ORDER, RcaResult, WhyStep
 from app.services.agent_service import ANONYMOUS_USER_ID, AgentService
+from app.services.background import (
+    RunManager,
+    finish_safely,
+    run_fields,
+    step_saver,
+    watch_snapshots,
+)
 from app.services.investigation_context_service import InvestigationContextService
 
 logger = logging.getLogger(__name__)
@@ -68,10 +75,6 @@ START_STATUSES = ("RCA 진행 중", "RCA 보고서 작성 중")
 RUNNING_STATUS = "RCA 진행 중"
 DONE_STATUS = "RCA 보고서 작성 중"
 MAX_CAUSE_CANDIDATES = 3
-HEARTBEAT_SECONDS = 15.0
-"""진행 SSE에서 변화가 없을 때 연결 유지 신호를 보내는 간격 (프록시·ALB idle 끊김 방지)."""
-MAX_STREAM_SECONDS = 600.0
-"""진행 SSE 한 연결의 최대 길이. 지나면 닫고 EventSource 자동 재연결 → 스냅샷부터 다시."""
 
 type ProgressKey = tuple[UUID, str, int]
 """(run_id, status, steps 수). 진행 스냅샷이 바뀌었는지 판단한다."""
@@ -80,36 +83,8 @@ type RepositoryFactory = Callable[[AsyncSession], RcaRepository]
 type ContextServiceFactory = Callable[[AsyncSession], InvestigationContextService]
 
 
-class RcaRunManager:
-    """워커 프로세스 안에서 도는 RCA 실행 태스크. incident당 1개."""
-
-    def __init__(self) -> None:
-        self._tasks: dict[int, asyncio.Task[None]] = {}
-
-    def spawn(self, incident_id: int, coro: Coroutine[Any, Any, None]) -> None:
-        task = asyncio.create_task(coro, name=f"rca:{incident_id}")
-        self._tasks[incident_id] = task
-        task.add_done_callback(lambda t: self._forget(incident_id, t))
-
-    def _forget(self, incident_id: int, task: asyncio.Task[None]) -> None:
-        if self._tasks.get(incident_id) is task:
-            del self._tasks[incident_id]
-
-    async def wait(self, incident_id: int) -> None:
-        """테스트용. 실행이 끝날 때까지 기다린다 (예외는 실행 기록에 남으므로 삼킨다)."""
-        task = self._tasks.get(incident_id)
-        if task is not None:
-            await asyncio.gather(task, return_exceptions=True)
-
-    async def cancel_all(self) -> None:
-        """종료 시 남은 실행을 취소한다. 각 실행은 cancelled로 기록하고 끝난다."""
-        tasks = list(self._tasks.values())
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-
-
-rca_runs = RcaRunManager()
+rca_runs = RunManager("rca")
+"""워커 프로세스 안에서 도는 RCA 실행 태스크."""
 
 
 class RcaService:
@@ -121,7 +96,7 @@ class RcaService:
         *,
         repository_factory: RepositoryFactory,
         context_service_factory: ContextServiceFactory,
-        runs: RcaRunManager = rca_runs,
+        runs: RunManager = rca_runs,
     ) -> None:
         self._database = database
         self._agent_service = agent_service
@@ -159,10 +134,8 @@ class RcaService:
                 if await repo.get_running_run(incident_id) is not None:
                     raise RcaConflictError(f"RCA for incident {incident_id} is already running")
                 report = await repo.get_report(incident_id)
-                if report is not None and await repo.has_capa_plan(report.rca_id):
-                    raise RcaConflictError(
-                        f"RCA for incident {incident_id} is locked by a CAPA plan"
-                    )
+                if report is not None and await repo.has_capa_work(report.rca_id):
+                    raise RcaConflictError(f"RCA for incident {incident_id} is locked by CAPA work")
                 investigator_id = (
                     request.investigator_id
                     or (report.investigator_id if report is not None else None)
@@ -211,12 +184,6 @@ class RcaService:
             async with self._database.transaction() as session:
                 ctx = await self._context_service(session).build_context(incident_id)
 
-            async def on_custom(event: Any) -> None:
-                step = _step_from_event(event)
-                if step is not None:
-                    async with self._database.transaction() as session:
-                        await self._repository(session).append_step(run_id, step)
-
             state = await self._agent_service.run_state(
                 AGENT_ID,
                 {CONTEXT_KEY: ctx},
@@ -224,21 +191,27 @@ class RcaService:
                 model=model,
                 thread_id=f"rca:{incident_id}:{run_no}",
                 run_id=run_id,
-                on_custom=on_custom,
+                on_custom=step_saver(self._database, self._repository, run_id),
                 max_concurrency=self._settings.RCA_MAX_CONCURRENCY,
                 agent_config={MAX_TOOL_CALLS_KEY: self._settings.RCA_MAX_TOOL_CALLS_PER_HYPOTHESIS},
             )
             result: RcaResult = state["result"]
             async with self._database.transaction() as session:
+                # 잠금 순서: 발생보고서 → 실행 (start와 같다)
+                repo = self._repository(session)
+                await repo.lock_incident(incident_id)
+                if not await repo.lock_running_run(run_id):
+                    logger.warning("rca result discarded", extra={"reason": "run already ended"})
+                    return
                 await self._save(
-                    self._repository(session),
+                    repo,
                     incident_id=incident_id,
                     rca_no=rca_number(discovered_at, ctx.focus.batch_no),
                     investigator_id=investigator_id,
                     started_at=started_at,
                     result=result,
                 )
-                await self._repository(session).finish_run(run_id, "done")
+                await repo.finish_run(run_id, "done")
         except asyncio.CancelledError:
             await self._finish_safely(run_id, "cancelled", "분석이 취소됨")
             raise
@@ -276,14 +249,7 @@ class RcaService:
         await repo.set_incident_status(incident_id, DONE_STATUS)
 
     async def _finish_safely(self, run_id: UUID, status: str, text: str) -> None:
-        step = AgentStep(stage=0, text=text, at=datetime.now(UTC), data={"event": status})
-        try:
-            async with self._database.transaction() as session:
-                await self._repository(session).finish_run(
-                    run_id, status, step.model_dump(mode="json")
-                )
-        except Exception:
-            logger.exception("rca run status not saved", extra={"status": status})
+        await finish_safely(self._database, self._repository, run_id, status, text)
 
     # ── 진행 ─────────────────────────────────────────────────────────────────
 
@@ -299,7 +265,13 @@ class RcaService:
         구독이 끊겨도 분석(`rca_runs`)에는 영향이 없다.
         """
         key, first = await self._read_progress(incident_id)
-        return self._watch(incident_id, key, first)
+        return watch_snapshots(
+            key,
+            first,
+            lambda k: self._poll_progress(incident_id, k),
+            interval=self._settings.RCA_PROGRESS_POLL_SECONDS,
+            active=lambda p: p.run.status == "running",
+        )
 
     async def _read_progress(self, incident_id: int) -> tuple[ProgressKey, RcaProgressResponse]:
         async with self._database.transaction() as session:
@@ -312,28 +284,6 @@ class RcaService:
                 raise RcaNotFoundError(incident_id, "RCA run")
             run = await repo.get_run(marker["run_id"])
             return _progress_key(run), fold_progress(incident_id, run, marker["elapsed_sec"])
-
-    async def _watch(
-        self, incident_id: int, key: ProgressKey, first: RcaProgressResponse
-    ) -> AsyncIterator[RcaProgressResponse | None]:
-        yield first
-        if first.run.status != "running":
-            return
-        loop = asyncio.get_running_loop()
-        opened = last_sent = loop.time()
-        while loop.time() - opened < MAX_STREAM_SECONDS:
-            await asyncio.sleep(self._settings.RCA_PROGRESS_POLL_SECONDS)
-            changed = await self._poll_progress(incident_id, key)
-            if changed is None:
-                if loop.time() - last_sent >= HEARTBEAT_SECONDS:
-                    last_sent = loop.time()
-                    yield None
-                continue
-            key, progress = changed
-            last_sent = loop.time()
-            yield progress
-            if progress.run.status != "running":
-                return
 
     async def _poll_progress(
         self, incident_id: int, key: ProgressKey
@@ -475,27 +425,7 @@ def _progress_key(run: RcaAgentRun) -> ProgressKey:
 
 
 def _run(run: RcaAgentRun, elapsed_sec: float | None = None) -> RcaRun:
-    duration = None
-    if run.finished_at is not None:
-        duration = round((run.finished_at - run.started_at).total_seconds(), 1)
-    return RcaRun(
-        run_id=run.run_id,
-        run_no=run.run_no,
-        status=run.status,
-        started_at=run.started_at,
-        finished_at=run.finished_at,
-        duration_sec=duration,
-        elapsed_sec=round(elapsed_sec, 1) if elapsed_sec is not None else None,
-    )
-
-
-def _step_from_event(event: Any) -> dict[str, Any] | None:
-    """custom 스트림 이벤트(ChatMessage, content=[{type: agent_step, …}]) → steps 원소."""
-    content = getattr(event, "content", None)
-    if not isinstance(content, list) or not content or not isinstance(content[0], dict):
-        return None
-    step = {k: v for k, v in content[0].items() if k != "type"}
-    return AgentStep.model_validate(step).model_dump(mode="json")
+    return RcaRun(**run_fields(run, elapsed_sec))
 
 
 def fold_progress(

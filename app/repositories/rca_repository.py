@@ -4,17 +4,17 @@ rca_root_cause, rca_data_source).
 비즈니스 판단(시작 가능 상태, 조사자 결정 등)은 서비스가 한다. commit은 하지 않는다.
 """
 
-import json
 import uuid
 from collections.abc import Iterable, Sequence
-from datetime import UTC, datetime
+from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import delete, func, insert, select, text, update
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
+    CapaActionRevision,
+    CapaAgentRun,
     CapaPlan,
     IncidentReport,
     RcaAgentRun,
@@ -25,14 +25,16 @@ from app.models import (
     RcaReportFieldEdit,
     RcaRootCause,
 )
+from app.repositories.agent_run import STARTED, AgentRunRepository
 from app.schemas.rca_agent import EvidenceRow, HypothesisOutcome, RootCauseResult
 
-STALE_TEXT = "분석이 시간 안에 끝나지 않아 멈춤"
 
-
-class RcaRepository:
-    def __init__(self, session: AsyncSession) -> None:
-        self._session = session
+class RcaRepository(AgentRunRepository):
+    model = RcaAgentRun
+    table = "rca_agent_run"
+    owner = "incident_id"
+    stale_text = "분석이 시간 안에 끝나지 않아 멈춤"
+    stale_since = STARTED  # 시작부터 RCA_RUN_TIMEOUT_SECONDS
 
     # ── 발생보고서 ───────────────────────────────────────────────────────────
 
@@ -57,24 +59,6 @@ class RcaRepository:
 
     # ── 실행 기록 ────────────────────────────────────────────────────────────
 
-    async def expire_stale_runs(self, incident_id: int, timeout_seconds: int) -> int:
-        """시간 안에 끝나지 않은 running 실행을 failed로 (워커가 죽어 남은 기록)."""
-        result = await self._session.execute(
-            text(
-                "UPDATE rca_agent_run "
-                "SET status = 'failed', finished_at = LOCALTIMESTAMP, "
-                "steps = steps || CAST(:step AS jsonb) "
-                "WHERE incident_id = :incident_id AND status = 'running' "
-                "AND started_at < LOCALTIMESTAMP - make_interval(secs => :timeout)"
-            ),
-            {
-                "step": json.dumps([_error_step(STALE_TEXT)], ensure_ascii=False),
-                "incident_id": incident_id,
-                "timeout": timeout_seconds,
-            },
-        )
-        return result.rowcount or 0
-
     async def get_run(self, run_id: uuid.UUID) -> RcaAgentRun | None:
         return await self._session.get(RcaAgentRun, run_id)
 
@@ -84,12 +68,6 @@ class RcaRepository:
             .where(RcaAgentRun.incident_id == incident_id, RcaAgentRun.status == "done")
             .order_by(RcaAgentRun.run_no.desc())
             .limit(1)
-        )
-        return await self._session.scalar(stmt)
-
-    async def get_running_run(self, incident_id: int) -> RcaAgentRun | None:
-        stmt = select(RcaAgentRun).where(
-            RcaAgentRun.incident_id == incident_id, RcaAgentRun.status == "running"
         )
         return await self._session.scalar(stmt)
 
@@ -110,46 +88,6 @@ class RcaRepository:
             return None
         return {**row, "elapsed_sec": max(0.0, float(row["elapsed_sec"]))}
 
-    async def get_latest_run(self, incident_id: int) -> RcaAgentRun | None:
-        stmt = (
-            select(RcaAgentRun)
-            .where(RcaAgentRun.incident_id == incident_id)
-            .order_by(RcaAgentRun.run_no.desc())
-            .limit(1)
-        )
-        return await self._session.scalar(stmt)
-
-    async def insert_run(self, incident_id: int, run_id: uuid.UUID) -> RcaAgentRun:
-        next_no = select(func.coalesce(func.max(RcaAgentRun.run_no), 0) + 1).where(
-            RcaAgentRun.incident_id == incident_id
-        )
-        run_no = await self._session.scalar(next_no)
-        run = RcaAgentRun(run_id=run_id, incident_id=incident_id, run_no=run_no, status="running")
-        self._session.add(run)
-        await self._session.flush()
-        await self._session.refresh(run)
-        return run
-
-    async def append_step(self, run_id: uuid.UUID, step: dict[str, Any]) -> None:
-        await self._session.execute(
-            text(
-                "UPDATE rca_agent_run SET steps = steps || CAST(:step AS jsonb) "
-                "WHERE run_id = :run_id"
-            ),
-            {"step": json.dumps([step], ensure_ascii=False, default=str), "run_id": run_id},
-        )
-
-    async def finish_run(
-        self, run_id: uuid.UUID, status: str, step: dict[str, Any] | None = None
-    ) -> None:
-        if step is not None:
-            await self.append_step(run_id, step)
-        await self._session.execute(
-            update(RcaAgentRun)
-            .where(RcaAgentRun.run_id == run_id)
-            .values(status=status, finished_at=func.localtimestamp())
-        )
-
     # ── 보고서·분석 결과 ─────────────────────────────────────────────────────
 
     async def get_report(self, incident_id: int) -> RcaReport | None:
@@ -157,8 +95,16 @@ class RcaRepository:
             select(RcaReport).where(RcaReport.incident_id == incident_id)
         )
 
-    async def has_capa_plan(self, rca_id: int) -> bool:
-        stmt = select(func.count()).select_from(CapaPlan).where(CapaPlan.rca_id == rca_id)
+    async def has_capa_work(self, rca_id: int) -> bool:
+        """CAPA 계획·검토 이력·작성 중 실행이 있는지. 검토 이력은 근본원인을 참조하므로
+        이게 있으면 근본원인을 교체(다시 분석)할 수 없다."""
+        stmt = select(
+            select(CapaPlan.rca_id).where(CapaPlan.rca_id == rca_id).exists()
+            | select(CapaActionRevision.rca_id).where(CapaActionRevision.rca_id == rca_id).exists()
+            | select(CapaAgentRun.rca_id)
+            .where(CapaAgentRun.rca_id == rca_id, CapaAgentRun.status == "running")
+            .exists()
+        )
         return bool(await self._session.scalar(stmt))
 
     async def edited_field_keys(self, rca_id: int) -> set[str]:
@@ -307,12 +253,3 @@ class RcaRepository:
             RcaDataSource.factor_order.asc().nulls_last(), RcaDataSource.data_source_id
         )
         return list(await self._session.scalars(stmt))
-
-
-def _error_step(text_: str) -> dict[str, Any]:
-    return {
-        "stage": 0,
-        "text": text_,
-        "at": datetime.now(UTC).isoformat(),
-        "data": {"event": "error"},
-    }

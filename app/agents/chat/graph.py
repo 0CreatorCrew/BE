@@ -15,12 +15,13 @@ START → understand → resolve ─┬→ answer_directly ───────
 from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import ToolNode
 
-from app.agents.chat.nodes import ChatNodes, ModelFactory, tool_error_message
+from app.agents.chat.nodes import ChatNodes, ModelFactory
 from app.agents.chat.state import CONTEXT_KEY, CONTEXTS_KEY, ChatState
 from app.agents.tools import (
     build_cross_scope_tools,
     build_investigation_tools,
     search_regulation,
+    tool_error_message,
 )
 from app.core.llm import get_model
 

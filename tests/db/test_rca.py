@@ -52,7 +52,7 @@ from app.schemas.rca_agent import (
     WhyEvidence,
     WhyStep,
 )
-from app.services import rca_service
+from app.services import background
 from app.services.agent_service import AgentService
 from app.services.investigation_context_service import InvestigationContextService
 from app.services.rca_service import RcaService, rca_runs
@@ -564,7 +564,7 @@ async def test_rca_events_leave_and_return_match_live_progress(
         repository_factory=RcaRepository,
         context_service_factory=lambda s: InvestigationContextService(BatchAnalysisRepository(s)),
     )
-    monkeypatch.setattr(rca_service, "HEARTBEAT_SECONDS", 0.1)
+    monkeypatch.setattr(background, "HEARTBEAT_SECONDS", 0.1)
 
     await service.start(INCIDENT, RcaStartRequest(), EndUser(id="anonymous", source="anonymous"))
     try:
@@ -611,3 +611,41 @@ async def test_rca_events_leave_and_return_match_live_progress(
     assert final == await service.get_progress(INCIDENT)  # 끝난 뒤에는 경과 시간까지 같다
     # A가 끊긴 뒤에도 분석은 끝까지 돌아 결과가 저장됐다
     assert await _count(database, RcaHypothesis) == 3
+
+
+async def test_rca_late_result_after_expiry_is_discarded(database: Database) -> None:
+    """시작부터 타임아웃이 지난 실행은 진행 기록이 최근이어도 정리한다 (시작 시각 기준).
+    정리된 뒤 끝난 결과는 저장하지 않는다."""
+    await _prepare(database)
+    gates = [asyncio.Event(), asyncio.Event()]
+    registry = AgentRegistry()
+    registry.register(
+        "rca", Agent(description="paused", graph_like=_paused_rca_graph(gates), chat=False)
+    )
+    settings = get_settings()
+    service = RcaService(
+        database,
+        AgentService(registry, settings),
+        settings,
+        repository_factory=RcaRepository,
+        context_service_factory=lambda s: InvestigationContextService(BatchAnalysisRepository(s)),
+    )
+    await service.start(INCIDENT, RcaStartRequest(), EndUser(id="anonymous", source="anonymous"))
+    try:
+        await _wait_until(service, lambda p: p.stage == 3)
+        async with database.transaction() as session:
+            await session.execute(
+                text("UPDATE rca_agent_run SET started_at = LOCALTIMESTAMP - interval '2 hours'")
+            )
+            assert await RcaRepository(session).expire_stale_runs(INCIDENT, 60) == 1
+    finally:
+        for gate in gates:
+            gate.set()
+        await rca_runs.wait(INCIDENT)
+
+    assert await _count(database, RcaHypothesis) == 0
+    async with database.transaction() as session:
+        run = (await session.scalars(select(RcaAgentRun))).one()
+        assert run.status == "failed"
+        incident = await session.get(IncidentReport, INCIDENT)
+        assert incident.status == "RCA 진행 중"

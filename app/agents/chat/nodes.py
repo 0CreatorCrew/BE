@@ -117,11 +117,6 @@ def messages_to_fold(messages: list[AnyMessage], *, max_tokens: int, keep_turns:
     return messages[: max(len(messages) - keep_turns * 2, 0)]
 
 
-def tool_error_message(exc: Exception) -> str:
-    """ToolNode의 예상 못한 툴 예외 → LLM에 돌려줄 오류. 내부 메시지는 넣지 않는다."""
-    return f"[tool_failed] 도구 실행 중 오류가 났습니다 ({type(exc).__name__}). 다시 부르지 마세요."
-
-
 def _model(factory: ModelFactory, config: RunnableConfig) -> BaseChatModel:
     return factory(config["configurable"]["model"])
 

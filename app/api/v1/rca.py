@@ -1,4 +1,3 @@
-from collections.abc import AsyncIterator
 from typing import Annotated
 
 from fastapi import APIRouter, Body, Query, status
@@ -66,18 +65,13 @@ async def get_rca_progress(incident_id: int, service: RcaServiceDep) -> RcaProgr
 )
 async def stream_rca_progress(incident_id: int, service: RcaServiceDep) -> StreamingResponse:
     events = await service.watch_progress(incident_id)
-    return sse.sse_response(_progress_sse(events))
-
-
-async def _progress_sse(events: AsyncIterator[RcaProgressResponse | None]) -> AsyncIterator[str]:
-    yield sse.retry()
-    async for progress in events:
-        if progress is None:
-            yield sse.PING
-            continue
-        yield sse.data(RcaProgressEvent(content=progress))
-        if progress.run.status != "running":
-            yield sse.DONE
+    return sse.sse_response(
+        sse.snapshots(
+            events,
+            lambda p: RcaProgressEvent(content=p),
+            finished=lambda p: p.run.status != "running",
+        )
+    )
 
 
 @router.get("/{incident_id}", summary="RCA 결과 (원인 후보, 영향을 준 인자, 6M, 5 Why)")
