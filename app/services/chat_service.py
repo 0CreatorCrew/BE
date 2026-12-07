@@ -223,7 +223,7 @@ class ChatService:
         """스트림 전에 끝낼 일: 검증(404/503) → 소유 확인(404) → 대화 차지(409) → 세션 읽기
         → 배치 데이터 적재 → 최근 질문 일시·제목 → 턴 태스크 시작.
         이벤트는 태스크가 큐에 쌓고 `stream`이 읽는다."""
-        self._agent_service.check_runnable(AGENT_ID, None)
+        self._agent_service.check_runnable(AGENT_ID)
         thread = await self._owned_thread(thread_id, person_id)
         turn = await self._turns.claim(str(thread_id))
         try:
