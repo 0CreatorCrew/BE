@@ -63,10 +63,11 @@ FROM mode
     \endif
 \endif
 -- 예전 볼륨에는 schema.sql의 최근 변경이 없다. ALTER를 실행하지 않고 볼륨을 다시 만들게 한다.
-SELECT count(*) < 5 AS outdated_schema FROM information_schema.columns
+SELECT count(*) < 6 AS outdated_schema FROM information_schema.columns
 WHERE table_schema = 'public' AND (table_name, column_name) IN (
     ('manufacturing_order','engineer_id'), ('manufacturing_order','qa_id'), ('people','department'),
-    ('incident_report','qa_id'), ('capa_effectiveness_review','overall_judgment'))
+    ('incident_report','qa_id'), ('capa_effectiveness_review','overall_judgment'),
+    ('campaign','status'))
 \gset
 \if :outdated_schema
     DO $$ BEGIN RAISE EXCEPTION 'DB 스키마가 현재 data/schema.sql과 다릅니다. docker compose down -v 후 docker compose up -d로 DB를 다시 만들고 1단계부터 실행하세요 (기존 데이터는 삭제됩니다)'; END $$;
@@ -752,7 +753,10 @@ FROM import_batches b JOIN product p ON p.product_code = b.code
 WHERE NOT EXISTS (SELECT FROM product_standard ps WHERE ps.product_id = p.product_id
                   AND ps.standard_batch_size = b.batch_size AND ps.batch_size_unit = '정'
                   AND ps.written_date = DATE '2020-01-01');
-INSERT INTO campaign (campaign_no) SELECT DISTINCT campaign FROM import_batches ON CONFLICT DO NOTHING;
+-- 제품 17의 144는 끝난 캠페인, 제품 13의 920013은 운영 중인 캠페인이다 (수율 대시보드는 운영 중만 보여 준다).
+INSERT INTO campaign (campaign_no, status)
+SELECT DISTINCT campaign, CASE campaign WHEN '144' THEN '종료' ELSE '운영 중' END
+FROM import_batches ON CONFLICT DO NOTHING;
 
 WITH orders AS (
     INSERT INTO manufacturing_order

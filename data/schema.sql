@@ -106,12 +106,15 @@ COMMENT ON COLUMN people.department IS '부서. 화면 사용자 칸에 표시. 
 CREATE TABLE campaign (
     campaign_id SERIAL NOT NULL,
     campaign_no VARCHAR(50) NOT NULL,
+    status VARCHAR(10) DEFAULT '운영 중' NOT NULL,
     CONSTRAINT campaign_pkey PRIMARY KEY (campaign_id),
-    CONSTRAINT campaign_campaign_no_key UNIQUE (campaign_no)
+    CONSTRAINT campaign_campaign_no_key UNIQUE (campaign_no),
+    CONSTRAINT campaign_status_check CHECK (status IN ('운영 중', '종료'))
 );
 COMMENT ON TABLE campaign IS '캠페인';
 COMMENT ON COLUMN campaign.campaign_id IS '캠페인 ID';
 COMMENT ON COLUMN campaign.campaign_no IS '캠페인 번호. UNIQUE. Lek campaign 번호. 시작·종료일, 배치 수, 순번은 저장 안 함 (소속 배치의 작업 시간으로 계산)';
+COMMENT ON COLUMN campaign.status IS '운영 상태. 배치 사이 공백에도 운영 중일 수 있어 작업 시간으로 계산하지 않고 저장한다. 수율 대시보드는 운영 중인 캠페인만 보여 준다. CHECK IN (운영 중, 종료)';
 
 -- 제조지시서
 CREATE TABLE manufacturing_order (
