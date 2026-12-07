@@ -90,7 +90,7 @@ class CapaAgentRepository(AgentRunRepository, CapaRepository):
         return row
 
     async def list_ready_for_evaluation(self, status: str) -> list[int]:
-        """`status`(CAPA 진행 중)이고 조치가 1건 이상·모두 완료인데 유효성 평가 이력이 없고
+        """`status`(CAPA 진행 중)(승인 = 조치 완료)인데 유효성 평가 이력이 없고
         마지막 실행이 실패하지 않은 사건 ID."""
         rows = await self._session.execute(
             text(
@@ -98,7 +98,6 @@ class CapaAgentRepository(AgentRunRepository, CapaRepository):
                 SELECT i.incident_id
                 FROM incident_report i
                 JOIN rca_report r ON r.incident_id = i.incident_id
-                JOIN capa_action a ON a.rca_id = r.rca_id
                 WHERE i.status = :status
                   AND NOT EXISTS (
                       SELECT 1 FROM capa_action_revision v
@@ -106,12 +105,10 @@ class CapaAgentRepository(AgentRunRepository, CapaRepository):
                   AND coalesce((
                       SELECT g.status FROM capa_agent_run g
                       WHERE g.rca_id = r.rca_id ORDER BY g.run_no DESC LIMIT 1), '') <> 'failed'
-                GROUP BY i.incident_id
-                HAVING bool_and(a.status = :done)
                 ORDER BY i.incident_id
                 """
             ),
-            {"status": status, "eval_stage": "유효성 평가", "done": "완료"},
+            {"status": status, "eval_stage": "유효성 평가"},
         )
         return list(rows.scalars())
 

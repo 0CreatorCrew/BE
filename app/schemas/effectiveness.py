@@ -81,12 +81,10 @@ class EffectivenessResponse(CustomModel):
     product_code: str
     batch_no: str
     status: str
-    status_label: str = Field(description="유효성 평가 상태 문구 (조치 이행 대기, 평가 중 …)")
+    status_label: str = Field(description="유효성 평가 상태 문구 (평가 중, 평가 완료 …)")
     version: datetime
     can_edit: bool = Field(description="임시 저장 (담당 품질 담당자, 'CAPA 진행 중')")
-    can_approve: bool = Field(description="유효성 평가 완료 (조치가 모두 완료된 뒤)")
-    actions_done: bool
-    pending_actions: list[str] = Field(description="아직 완료되지 않은 조치 ID")
+    can_approve: bool = Field(description="유효성 평가 완료 (담당 품질 담당자, 'CAPA 진행 중')")
     missing_fields: list[str] = Field(description="평가 완료 전에 채워야 하는 칸 중 빈 칸")
     documents: list[ReportDocument]
     yield_chart: list[YieldPoint]

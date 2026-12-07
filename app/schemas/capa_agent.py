@@ -19,7 +19,7 @@ type ActionType = Literal["시정조치", "예방조치"]
 """capa_action.action_type 저장값. 화면의 CA·PA는 `ACTION_CODES`로 바꾼다."""
 type Stage = Literal["초안", "평가 계획", "유효성 평가"]
 """capa_action_revision.stage 값. 단계마다 승인을 따로 받는다.
-초안(조치 내용) → 평가 계획(사전 합격기준) → [확정·조치 완료 가정]
+초안(조치 내용) → 평가 계획(사전 합격기준) → [CAPA 보고서 승인 = 조치 완료]
 → 유효성 평가(조치 후 배치로 판정)."""
 type Effectiveness = Literal["유효", "미흡", "판단 보류"]
 """capa_action.effectiveness 값."""
@@ -216,8 +216,8 @@ class CapaItemResult(BaseModel):
 # ── 사람 검토 (interrupt ⇄ resume) ───────────────────────────────────────────
 
 type Decision = Literal["승인", "반려", "재시도", "조치 완료"]
-"""승인·반려는 검토 대기 버전에, 재시도는 작성에 실패해 멈춘 안에, 조치 완료는 확정 뒤
-조치 대기로 멈춘 안에 (조치가 끝났다고 가정하고 유효성 평가로)."""
+"""승인·반려는 검토 대기 버전에, 재시도는 작성에 실패해 멈춘 안에, 조치 완료는 CAPA 보고서
+승인 뒤 조치 대기로 멈춘 안에 (승인 = 조치 완료, 유효성 평가로)."""
 
 
 class FlowPause(BaseModel):
@@ -225,7 +225,7 @@ class FlowPause(BaseModel):
 
     - review: 검토 대기. `revision`·`content`가 있다.
     - retry: 작성 실패 (검증 거부·오류). `reason`은 정해진 문구라 내용을 담지 않는다.
-    - execution: 평가 계획 승인 뒤 조치 대기. CAPA 확정이 조치 완료(가정)로 잇는다.
+    - execution: 평가 계획 승인 뒤 조치 대기. CAPA 보고서 승인(= 조치 완료)이 잇는다.
     """
 
     kind: Literal["review", "retry", "execution"]

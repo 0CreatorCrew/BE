@@ -691,7 +691,7 @@ GET  /notifications/events      SSE (DB 폴링, Last-Event-ID → after_id → �
 | RCA 발송 | `POST /rca/{id}/report/submit` | 공정 엔지니어 | → `RCA 보고서 검토 중` | `ended_at`, `qa_id`에게 `RCA 보고서` 알림 |
 | RCA 승인 | `POST /rca/{id}/report/approve` | 품질 담당자 (`qa_id`) | → `CAPA 보고서 작성 중` | CAPA 초안은 범위 밖 (없으면 CAPA API 404) |
 | CAPA 작성 완료 | `POST /capa/{id}/approve` | 품질 담당자 | → `CAPA 진행 중` | `capa_plan.approver_id`·`approved_date` |
-| (조치 완료) | — | — | — | `capa_action.status = '완료'`는 DB에 기록된다 |
+| (조치 완료) | — | — | — | CAPA 작성 완료(승인) 때 모든 `capa_action.status = '완료'` (승인 = 조치 완료) |
 | 유효성 평가 완료 | `POST /capa/{id}/effectiveness/approve` | 품질 담당자 | → `완료보고서 작성 중` | 평가자·승인 일시, `completion_report` 초안 (`CR-` + 사건 번호) |
 | 완료보고서 작성 완료 | `POST /completion/{id}/approve` | 품질 담당자 | → `완료` (종결) | QA 승인자·승인 일시. 이후 모든 보고서 읽기 전용 |
 

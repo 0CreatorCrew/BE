@@ -1,7 +1,7 @@
 """유효성 평가 보고서 조회·임시 저장·평가 완료 (화면: 유효성 평가, 품질 담당자).
 
 - 'CAPA 진행 중'에서 이 배치의 품질 담당자가 평가 칸을 임시 저장한다.
-- 평가 완료: 모든 CAPA 조치가 '완료'(조치 수행 결과는 DB에 기록됨)이고 평가 의견·종합 판정이
+- 평가 완료: 평가 의견·종합 판정이
   있어야 한다. 완료하면 '완료보고서 작성 중'이 되고 완료보고서 초안을 만든다.
 - 차트·지표 카드·근거 자료는 기록에서 계산한다 (저장하지 않음). 지표의 합격 여부는 자동 판정하지
   않는다.
@@ -20,7 +20,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.exceptions import (
     BatchDataNotFoundError,
     IncidentNotFoundError,
-    ReportConflictError,
     ReportIncompleteError,
     ReportNotFoundError,
 )
@@ -144,13 +143,6 @@ class EffectivenessService:
                 version=request.version,
             )
             plan = await self._plan(session, incident_id)
-            actions = [r["action"] for r in await capa.list_actions(plan.rca_id)]
-            pending = wf.pending_actions(actions)
-            if not actions or pending:
-                raise ReportConflictError(
-                    "CAPA 조치가 모두 끝나야 합니다 "
-                    f"(남은 조치: {', '.join(pending) or '등록된 조치 없음'})"
-                )
             current = await capa.get_review(plan.capa_id)
             review = current["review"] if current else None
             missing = wf.missing({f: getattr(review, f, None) for f in REQUIRED_FIELDS})
@@ -214,8 +206,6 @@ class EffectivenessService:
         reviewer_name = current["reviewer_name"] if current else None
 
         documents = wf.report_documents(row)
-        pending = wf.pending_actions(actions)
-        actions_done = bool(actions) and not pending
         assignees = {"engineer_id": incident.engineer_id, "qa_id": incident.qa_id}
         missing = wf.missing({f: getattr(review, f, None) for f in REQUIRED_FIELDS})
         eval_batch_nos = [p["batch_no"] for p in points if p["order_id"] in eval_orders]
@@ -235,9 +225,7 @@ class EffectivenessService:
             status_label=documents[3].status_label,
             version=incident.updated_at,
             can_edit=wf.can_do(profile, _EDIT, incident.status, **assignees),
-            can_approve=actions_done and wf.can_do(profile, _APPROVE, incident.status, **assignees),
-            actions_done=actions_done,
-            pending_actions=pending,
+            can_approve=wf.can_do(profile, _APPROVE, incident.status, **assignees),
             missing_fields=missing,
             documents=documents,
             yield_chart=[

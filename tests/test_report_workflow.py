@@ -113,7 +113,6 @@ def _labels(status: str, **numbers: object) -> dict[str, tuple[str, bool]]:
         rca_no=numbers.get("rca_no"),  # type: ignore[arg-type]
         capa_no=numbers.get("capa_no"),  # type: ignore[arg-type]
         completion_no=numbers.get("completion_no"),  # type: ignore[arg-type]
-        actions_done=bool(numbers.get("actions_done", False)),
     )
     return {d.kind: (d.status_label, d.available) for d in docs}
 
@@ -133,9 +132,7 @@ def test_document_states_through_closure() -> None:
     assert _labels(wf.CAPA_WRITING, rca_no="RCA-1")["capa"] == ("초안 생성 대기", False)
     running = _labels(wf.CAPA_RUNNING, rca_no="RCA-1", capa_no="CAPA-1")
     assert running["capa"] == ("승인 완료", True)
-    assert running["effectiveness"] == ("조치 이행 대기", True)
-    done = _labels(wf.CAPA_RUNNING, rca_no="RCA-1", capa_no="CAPA-1", actions_done=True)
-    assert done["effectiveness"] == ("평가 중", True)
+    assert running["effectiveness"] == ("평가 중", True)
     closed = _labels(wf.CLOSED, rca_no="RCA-1", capa_no="CAPA-1", completion_no="CR-1")
     assert closed == {
         "incident": ("공정 엔지니어 확인 완료", True),

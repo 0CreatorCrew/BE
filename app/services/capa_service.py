@@ -3,7 +3,7 @@
 - CAPA 초안(capa_plan·capa_action)은 CAPA Agent(`capa_agent_service`)가 만든다. 초안이 없으면 404.
 - 편집·작성 완료: 이 배치의 품질 담당자, 'CAPA 보고서 작성 중'에서만.
   작성 완료 → 계획 승인(승인자·승인일) + 'CAPA 진행 중'.
-- 조치 수행은 가정한다: 작성 완료(승인) 때 모든 조치를 '완료'로 기록하고, 커밋 뒤
+- 작성 완료(승인) = 조치 완료: 승인 때 모든 조치를 '완료'로 기록하고, 커밋 뒤
   `on_approved`로 CAPA Agent 유효성 평가를 바로 시작한다.
 
 version은 사건(`incident_report.updated_at`)의 것을 쓴다 (보고서 관리 공통 규칙).
@@ -187,11 +187,8 @@ class CapaService:
                 plan.capa_id,
                 {"approver_id": profile.person_id, "approved_date": func.current_date()},
             )
-            # ponytail: 조치 수행은 가정 — 승인 즉시 모두 완료로 기록해 유효성 평가로 넘긴다.
-            # 실제 이행 기록이 필요해지면 조치별 완료 기록 API를 추가한다.
+            # 승인 = 조치 완료: 모든 조치를 승인일로 완료 기록하고 유효성 평가로 넘긴다.
             for a in actions:
-                if a.status == CAPA_ACTION_DONE:  # 이미 완료된 조치의 완료일은 그대로 둔다
-                    continue
                 await capa.update_action(
                     plan.rca_id,
                     a.action_type,

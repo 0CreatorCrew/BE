@@ -11,6 +11,7 @@ from fastapi import APIRouter, Body, Depends, status
 
 from app.api.deps import CapaAgentServiceDep, CurrentProfileDep, get_person_id
 from app.schemas.capa_review import CapaRunAccepted, CapaStartRequest
+from app.schemas.error import ErrorResponse
 
 # 로그인이 필요하고, 이 배치의 품질 담당자(incident_report.qa_id)만 할 수 있다 (보고서 화면과
 # 같은 규칙).
@@ -19,17 +20,31 @@ router = APIRouter(
     tags=["capa"],
     dependencies=[Depends(get_person_id)],
     responses={
-        status.HTTP_400_BAD_REQUEST: {"description": "이 서버에서 쓸 수 없는 모델 (키 미설정)"},
-        status.HTTP_401_UNAUTHORIZED: {"description": "로그인이 필요함"},
-        status.HTTP_403_FORBIDDEN: {"description": "이 배치의 품질 담당자가 아님"},
-        status.HTTP_404_NOT_FOUND: {"description": "발생보고서·RCA 보고서가 없음"},
+        status.HTTP_400_BAD_REQUEST: {
+            "model": ErrorResponse,
+            "description": "이 서버에서 쓸 수 없는 모델 (키 미설정)",
+        },
+        status.HTTP_401_UNAUTHORIZED: {"model": ErrorResponse, "description": "로그인이 필요함"},
+        status.HTTP_403_FORBIDDEN: {
+            "model": ErrorResponse,
+            "description": "이 배치의 품질 담당자가 아님",
+        },
+        status.HTTP_404_NOT_FOUND: {
+            "model": ErrorResponse,
+            "description": "발생보고서·RCA 보고서가 없음",
+        },
         status.HTTP_409_CONFLICT: {
-            "description": "지금 할 수 없음 (상태가 다름, 조치 미완료, 이미 실행 중, 할 일 없음)"
+            "model": ErrorResponse,
+            "description": "지금 할 수 없음 (상태가 다름, 이미 실행 중, 할 일 없음)",
         },
         status.HTTP_422_UNPROCESSABLE_CONTENT: {
-            "description": "채택 원인이 없음 / 필드 검증 오류 (목록에 없는 모델 등)"
+            "model": ErrorResponse,
+            "description": "채택 원인이 없음 / 필드 검증 오류 (목록에 없는 모델 등)",
         },
-        status.HTTP_503_SERVICE_UNAVAILABLE: {"description": "DB 미설정·장애"},
+        status.HTTP_503_SERVICE_UNAVAILABLE: {
+            "model": ErrorResponse,
+            "description": "DB 미설정·장애",
+        },
     },
 )
 

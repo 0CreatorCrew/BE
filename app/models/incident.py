@@ -72,7 +72,7 @@ CAPA_EFFECTIVENESS = ("유효", "미흡", "판단 보류")
 """capa_action_revision.effectiveness 값 (capa_action.effectiveness와 같다)."""
 
 CAPA_ACTION_DONE = "완료"
-"""capa_action.status 완료 값 (미착수 / 진행 중 / 완료 / 보류). 조치 수행 결과는 DB에 기록된다."""
+"""capa_action.status 완료 값 (미착수·진행 중·완료·보류). CAPA 보고서 승인 = 모든 조치 완료."""
 
 OVERALL_JUDGMENTS = ("효과적", "미흡", "추가 관찰")
 """capa_effectiveness_review.overall_judgment 값 (유효성 평가 종합 판정)."""

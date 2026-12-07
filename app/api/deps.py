@@ -278,7 +278,7 @@ RcaReportServiceDep = Annotated[RcaReportService, Depends(get_rca_report_service
 
 
 async def get_capa_service(db: DatabaseDep, capa: CapaAgentServiceDep) -> CapaService:
-    """CAPA 보고서 작성 완료가 커밋되면 유효성 평가를 바로 시작한다 (조치 수행은 가정)."""
+    """CAPA 보고서 작성 완료가 커밋되면 유효성 평가를 바로 시작한다 (승인 = 조치 완료)."""
     return CapaService(db, on_approved=capa.start_after_approval)
 
 

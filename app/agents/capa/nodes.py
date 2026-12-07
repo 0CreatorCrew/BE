@@ -214,7 +214,7 @@ def review(state: CapaFlowState) -> dict:
     approved = {**state.get("approved", {}), stage: current}
     if stage == DRAFT:
         return {"stage": PLAN, "status": WRITING, "approved": approved, "current": None}
-    if stage == PLAN:  # 확정·조치 완료(가정)를 기다린다
+    if stage == PLAN:  # CAPA 보고서 승인(= 조치 완료)을 기다린다
         return {"stage": EVAL, "status": EXECUTION, "approved": approved, "current": None}
     return {"stage": DONE, "status": DONE, "approved": approved, "current": None}
 
@@ -229,7 +229,7 @@ def hold(state: CapaFlowState) -> dict:
 
 
 def execute(state: CapaFlowState) -> dict:
-    """조치 대기. CAPA 확정 뒤 서비스가 조치 완료(가정)로 이으면 유효성 평가를 쓴다."""
+    """조치 대기. CAPA 보고서가 승인되면(= 조치 완료) 서비스가 이어 유효성 평가를 쓴다."""
     answer = _wait_for_person(FlowPause(kind="execution", stage=EVAL))
     if answer.decision != "조치 완료":
         raise ValueError(f"unexpected execution answer {answer.decision}")

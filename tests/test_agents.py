@@ -121,6 +121,8 @@ async def test_lifespan_loads_lazy_agents_and_attaches_memory(
     lazy = LazyEcho()
     registry.register("lazy-echo", Agent(description="lazy", graph_like=lazy))
     monkeypatch.setattr("app.main.agent_registry", registry)
+    # .env(Postgres 메모리·DB) 없이: 인메모리 checkpointer/store로만 검사한다.
+    monkeypatch.setattr("app.main.get_settings", lambda: Settings(_env_file=None))
     original_checkpointer = echo_graph.checkpointer
 
     # ASGITransport는 lifespan을 실행하지 않으므로 직접 실행한다.

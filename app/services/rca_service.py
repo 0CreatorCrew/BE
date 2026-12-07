@@ -145,10 +145,8 @@ class RcaService:
                     raise RcaConflictError(ALREADY_RUNNING, code="rca_running")
                 report = await repo.get_report(incident_id)
                 if report is not None and await repo.has_capa_work(report.rca_id):
-                    raise RcaConflictError(f"RCA for incident {incident_id} is locked by CAPA work")
-                if report is not None and await repo.has_capa_plan(report.rca_id):
                     raise RcaConflictError(
-                        "CAPA 계획이 있어 RCA를 다시 분석할 수 없습니다.", code="rca_locked"
+                        "CAPA 작업이 있어 RCA를 다시 분석할 수 없습니다.", code="rca_locked"
                     )
                 investigator_id = (
                     request.investigator_id

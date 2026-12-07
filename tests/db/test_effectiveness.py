@@ -2,10 +2,10 @@
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import select, update
+from sqlalchemy import select
 
 from app.db import Database
-from app.models import CapaAction, CapaEffectivenessReview, CompletionReport
+from app.models import CapaEffectivenessReview, CompletionReport
 from app.services import report_workflow as wf
 from tests.db import report_seed as seed
 from tests.db.accounts import login
@@ -24,11 +24,6 @@ async def _prepare(db: Database) -> None:
     await seed.add_eval_batch(db)
 
 
-async def _finish_actions(db: Database) -> None:
-    async with db.transaction() as session:
-        await session.execute(update(CapaAction).values(status="완료"))
-
-
 async def _view(client: AsyncClient) -> dict:
     response = await client.get(URL)
     assert response.status_code == 200, response.text
@@ -40,9 +35,8 @@ async def test_effectiveness_view(client: AsyncClient, database: Database) -> No
     await login(client, seed.QA)
 
     body = await _view(client)
-    assert body["status_label"] == "조치 이행 대기"
-    assert (body["actions_done"], body["pending_actions"]) == (False, ["CA-R1-01", "PA-R1-01"])
-    assert (body["can_edit"], body["can_approve"]) == (True, False)
+    assert body["status_label"] == "평가 중"
+    assert (body["can_edit"], body["can_approve"]) == (True, True)
     assert [(p["batch_no"], p["phase"]) for p in body["yield_chart"]] == [
         ("B5", "조치 전"),
         ("B6", "조치 전"),
@@ -64,10 +58,6 @@ async def test_effectiveness_view(client: AsyncClient, database: Database) -> No
     kinds = [e["kind"] for e in body["evidence"]]
     assert kinds == ["batch_record", "loss_record", "batch_record", "loss_record", "rca_report"]
     assert body["review"]["overall_judgment"] is None
-
-    await _finish_actions(database)
-    body = await _view(client)
-    assert (body["status_label"], body["can_approve"]) == ("평가 중", True)
 
     await login(client, seed.ENGINEER)
     assert (await _view(client))["can_edit"] is False
@@ -104,10 +94,6 @@ async def test_save_and_complete_review(client: AsyncClient, database: Database)
         await client.patch(URL, json={"version": version, "overall_judgment": "좋음"})
     ).status_code == 422
 
-    pending = await client.post(f"{URL}/approve", json={"version": version})
-    assert pending.status_code == 409  # 조치가 아직 끝나지 않음
-
-    await _finish_actions(database)
     incomplete = await client.post(f"{URL}/approve", json={"version": version})
     assert incomplete.status_code == 422
     assert incomplete.json()["missing_fields"] == ["review_opinion"]

@@ -22,9 +22,9 @@ from app.core.embeddings import get_embedder
 from app.core.logging_config import configure_logging
 from app.core.tracing import tracing
 from app.db import database, vector_database
+from app.schemas.error import ErrorResponse
 from app.services.agent_service import AgentService
 from app.services.capa_agent_service import capa_runs, watch_capa_actions
-from app.schemas.error import ErrorResponse
 from app.services.chat_service import chat_turns
 from app.services.rca_service import rca_runs
 

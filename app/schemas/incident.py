@@ -105,9 +105,6 @@ class IncidentLifecycleResponse(BaseModel):
     stages: list[LifecycleStage]
     documents: list[ReportDocument]
     capa_actions: list[CapaActionSummary]
-    effectiveness_ready: bool = Field(
-        description="CAPA 조치가 모두 완료되어 유효성 평가를 할 수 있는지"
-    )
 
 
 # ── 발생보고서 상세·편집·승인 ──────────────────────────────────────────────────

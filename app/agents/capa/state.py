@@ -1,7 +1,7 @@
 """CAPA 그래프 state.
 
 안 하나(원인 × 조치 유형)의 흐름이 thread 하나다. 초안 → 사람 검토 → 평가 계획 → 사람 검토 →
-조치 대기(확정·조치 완료 가정) → 유효성 평가 → 사람 검토 → 완료.
+조치 대기(CAPA 보고서 승인 = 조치 완료) → 유효성 평가 → 사람 검토 → 완료.
 state는 checkpointer에 남으므로 값은 dict·문자열만 둔다 (pydantic 객체는 msgpack 경고).
 `capa_context`(큰 배치 컨텍스트)는 쓰는 동안만 있고 `write`가 비운다 — 서비스가 실행·재개 때마다
 다시 넣는다. 공용 툴은 `InjectedState(CONTEXT_KEY)`로 컨텍스트만 읽는다.

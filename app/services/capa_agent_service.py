@@ -9,8 +9,8 @@
 안 하나(원인 × CA/PA) = 흐름 그래프 thread 하나 (app/agents/capa/graph.py)
   초안 → 검토 대기 ─ 자동 승인 → 평가 계획 → 검토 대기 ─ 자동 승인 → 조치 대기
   → capa_plan + capa_action (= CAPA 보고서, 담당자·부서·기한은 기본값, PATCH로 고친다)
-[CAPA 보고서 승인] → CAPA 진행 중 → 조치 수행 결과가 DB에 기록됨
-  CAPA 보고서 승인 = 조치 완료(가정) → start_after_approval → start_auto
+[CAPA 보고서 승인] → CAPA 진행 중, 모든 조치 완료 (승인 = 조치 완료)
+  → start_after_approval → start_auto
   (watch_capa_actions: 놓친 사건을 주기적으로 → evaluate_done_actions → start_auto)
   조치 대기 → 유효성 평가(조치 후 배치) → 자동 승인 → 끝
   안 승인: capa_action 평가 결과·판정 + capa_eval_batch
@@ -126,7 +126,7 @@ SKIPPED_REASON = "이미 검토 대기·승인된 안이 있어 저장하지 않
 WRITING_STATUSES = (wf.CAPA_WRITING,)
 """초안·평가 계획 작성·결정, 확정을 받는 사건 상태 (RCA 보고서 승인 뒤, CAPA 보고서 승인 전)."""
 EVAL_STATUSES = (wf.CAPA_RUNNING,)
-"""유효성 평가 작성·결정을 받는 사건 상태 (CAPA 보고서 승인 = 조치 완료로 가정한 뒤)."""
+"""유효성 평가 작성·결정을 받는 사건 상태 (CAPA 보고서 승인 = 조치 완료 뒤)."""
 START_STATUSES = WRITING_STATUSES + EVAL_STATUSES
 WAITING, APPROVED, REJECTED = "검토 대기", "승인", "반려"
 AUTO_ROUNDS = 4
@@ -251,7 +251,7 @@ def plan_flow(
 
     흐름이 어디까지 왔는지는 thread가, 사람의 결정은 검토 이력이 정본이다. 둘이 어긋난 경우
     (결정을 저장한 뒤 이어 가기 전에 멈춤, 멈춘 뒤 이력을 저장하기 전에 멈춤)를 여기서 맞춘다.
-    `executed`: CAPA 보고서가 승인돼 조치 완료로 가정하는가 (조치 대기 → 유효성 평가).
+    `executed`: CAPA 보고서가 승인됐는가 (승인 = 조치 완료) (조치 대기 → 유효성 평가).
     그때는 유효성 평가만 한다: 초안·평가 계획은 확정돼 더 쓰거나 결정할 수 없다.
     """
     task = _plan_flow(cause, action_type, thread, states, executed=executed)
@@ -450,7 +450,7 @@ class CapaAgentService:
         self, incident_id: int, profile: UserProfile | None
     ) -> tuple[int, CapaRunAccepted | None, list[FlowTask]]:
         """발생보고서를 잠그고 안마다 할 일을 정해(`plan_flow`) 실행 기록을 만든다. 새 안은
-        초안부터, 작성에 실패해 멈춘 안은 다시 쓰고, `CAPA 진행 중`이면 조치가 모두 완료됐을 때만
+        초안부터, 작성에 실패해 멈춘 안은 다시 쓰고, `CAPA 진행 중`이면
         유효성 평가를 쓴다. 할 일이 없으면 실행 없이 `(rca_id, None, [])`."""
         try:
             async with self._database.transaction() as session:
@@ -460,15 +460,6 @@ class CapaAgentService:
                 executed = incident.status in EVAL_STATUSES
                 if not causes:
                     raise CapaInputError("RCA에 채택된 근본원인이 없습니다.")
-                if executed:
-                    actions = await repo.list_actions(report.rca_id)
-                    pending = wf.pending_actions([r["action"] for r in actions])
-                    if not actions or pending:
-                        raise CapaConflictError(
-                            "CAPA 조치가 모두 끝나야 유효성 평가를 쓸 수 있습니다 "
-                            f"(남은 조치: {', '.join(pending) or '없음'})",
-                            code="capa_actions_pending",
-                        )
                 await repo.expire_stale_runs(report.rca_id, self._settings.CAPA_RUN_TIMEOUT_SECONDS)
                 if await repo.get_running_run(report.rca_id) is not None:
                     raise CapaConflictError(ALREADY_RUNNING, code="capa_running")
@@ -678,7 +669,7 @@ class CapaAgentService:
             cause_no, action_type = task.cause.cause_no, task.action_type
             pause = _pause(thread)
             if error is None and pause is not None and pause.kind == "execution":
-                finished += 1  # 평가 계획까지 승인, 확정(조치 완료 가정)을 기다린다
+                finished += 1  # 평가 계획까지 승인, CAPA 보고서 승인(= 조치 완료)을 기다린다
             elif error is None and pause is not None and pause.kind == "review":
                 state = states.get((cause_no, action_type, pause.stage), StageState())
                 if state.revision == pause.revision and _same_content(pause, state.content):

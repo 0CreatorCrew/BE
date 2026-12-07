@@ -28,7 +28,6 @@ from app.models import (
     ProductStandard,
     RcaReport,
 )
-from app.models.incident import CAPA_ACTION_DONE
 from app.schemas.incident import IncidentSortKey
 
 type Row = dict[str, Any]
@@ -70,24 +69,11 @@ def _sort_column(
             return ir.c.updated_at
 
 
-def _actions_subquery():
-    return (
-        select(
-            ca.c.rca_id,
-            func.count().label("n_actions"),
-            func.count().filter(ca.c.status == CAPA_ACTION_DONE).label("n_actions_done"),
-        )
-        .group_by(ca.c.rca_id)
-        .subquery("actions")
-    )
-
-
 class IncidentRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
     def _rows(self) -> Select[Any]:
-        actions = _actions_subquery()
         return (
             select(
                 ir.c.incident_id,
@@ -110,8 +96,6 @@ class IncidentRepository:
                 cp.c.capa_id,
                 cp.c.capa_no,
                 cr.c.completion_no,
-                func.coalesce(actions.c.n_actions, 0).label("n_actions"),
-                func.coalesce(actions.c.n_actions_done, 0).label("n_actions_done"),
             )
             .select_from(ir)
             .join(mo, mo.c.order_id == ir.c.order_id)
@@ -124,7 +108,6 @@ class IncidentRepository:
             .outerjoin(cr, cr.c.incident_id == ir.c.incident_id)
             .outerjoin(eng, eng.c.person_id == ir.c.engineer_id)
             .outerjoin(qa, qa.c.person_id == ir.c.qa_id)
-            .outerjoin(actions, actions.c.rca_id == rr.c.rca_id)
         )
 
     async def list_incidents(

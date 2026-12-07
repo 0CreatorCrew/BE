@@ -1,17 +1,17 @@
 """완료보고서 편집·작성 완료(사건 종결)와 사건 전체 흐름 — 실제 PostgreSQL 18 + 대본 RCA 그래프.
 
 `test_full_lifecycle`: 발생보고서 승인 → RCA(대본 그래프) → 품질 담당자에게 보내기 → RCA 승인
-→ CAPA 초안(시드) 작성 완료 → 조치 완료(DB 기록) → 유효성 평가 완료 → 완료보고서 작성 완료 → 종결.
+→ CAPA 초안(시드) 작성 완료 → 조치 완료(승인) → 유효성 평가 완료 → 완료보고서 작성 완료 → 종결.
 """
 
 from datetime import datetime
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import select, update
+from sqlalchemy import select
 
 from app.db import Database
-from app.models import CapaAction, CompletionReport, IncidentReport, RcaReport
+from app.models import CompletionReport, IncidentReport, RcaReport
 from app.services import report_workflow as wf
 from app.services.rca_service import rca_runs
 from tests.db import report_seed as seed
@@ -163,11 +163,8 @@ async def test_full_lifecycle(client: AsyncClient, database: Database) -> None:
     plan = await _ok(client, "POST", f"{capa}/approve", {"version": plan["version"]})
     assert plan["status"] == wf.CAPA_RUNNING
 
-    # 5. 조치 수행 결과가 DB에 기록됨 → 유효성 평가 완료
-    async with database.transaction() as session:
-        await session.execute(update(CapaAction).values(status="완료"))
+    # 5. 승인 = 모든 조치 완료 → 유효성 평가 완료
     review = await _get(client, f"{capa}/effectiveness")
-    assert review["actions_done"] is True
     assert [p["phase"] for p in review["yield_chart"]][-2:] == ["일탈", "조치 후"]
     review = await _ok(
         client,

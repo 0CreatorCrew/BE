@@ -684,23 +684,14 @@ async def test_finalize_creates_the_plan_and_actions_from_approved_versions(
         assert await RcaRepository(session).has_capa_work(rca_id)
 
 
-async def finish_actions(database: Database) -> None:
-    """조치 수행 결과가 DB에 기록됨 (시나리오: SQL로 넣는다)."""
-    async with database.transaction() as session:
-        await session.execute(
-            update(CapaAction).values(status="완료", actual_done_date=date(2026, 12, 7))
-        )
-
-
 async def approve_capa_report(database: Database, service: CapaAgentService):
-    """보고서 화면의 CAPA 보고서 승인 (→ CAPA 진행 중) → 조치 수행 결과가 DB에 기록됨(완료)
+    """보고서 화면의 CAPA 보고서 승인 (→ CAPA 진행 중, 모든 조치 완료)
     → CAPA Agent가 유효성 평가를 시작한다."""
     async with database.transaction() as session:
         version = (await session.get(IncidentReport, INCIDENT)).updated_at
     approved = await CapaService(database).approve(
         INCIDENT, ReportApproveRequest(version=version), QA
     )
-    await finish_actions(database)
     await service.start(INCIDENT, CapaStartRequest(), QA)
     return approved
 
@@ -715,7 +706,7 @@ async def test_capa_report_approval_evaluates_every_action_with_later_batches(
     await approve_everything(service, runs, rca_id)
     await service.finalize(INCIDENT, finalize_request(), QA)
 
-    # CAPA 보고서 승인 = 조치 완료로 가정 → 시작하면 유효성 평가를 쓴다
+    # CAPA 보고서 승인 = 조치 완료 → 시작하면 유효성 평가를 쓴다
     approved = await approve_capa_report(database, service)
     assert approved.status == "CAPA 진행 중"
     await runs.wait(rca_id)
@@ -1308,7 +1299,7 @@ async def test_capa_report_approval_starts_the_evaluation_at_once(database: Data
     approve = CapaService(database, on_approved=service.start_after_approval).approve
     await approve(INCIDENT, ReportApproveRequest(version=version), QA)
 
-    # 조치 수행은 가정 → 승인이 커밋되면 감시 주기를 기다리지 않고 바로 평가
+    # 승인 = 조치 완료 → 승인이 커밋되면 감시 주기를 기다리지 않고 바로 평가
     await runs.wait(rca_id)
 
     async with database.transaction() as session:

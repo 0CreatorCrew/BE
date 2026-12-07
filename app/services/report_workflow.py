@@ -9,12 +9,12 @@
       → [공정 엔지니어 승인] RCA 진행 중 (RCA Agent 자동 실행) → RCA 보고서 작성 중
       → [공정 엔지니어 발송] RCA 보고서 검토 중 (품질 담당자에게 알림)
       → [품질 담당자 승인] CAPA 보고서 작성 중
-      → [품질 담당자 승인] CAPA 진행 중 (조치 수행, 완료는 DB에 기록됨)
+      → [품질 담당자 승인] CAPA 진행 중 (승인 = 모든 조치 완료)
       → [품질 담당자 유효성 평가 완료] 완료보고서 작성 중
       → [품질 담당자 작성 완료] 완료 (사건 종결)
 """
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
@@ -135,11 +135,6 @@ _ACTION_PREFIX = {"시정조치": "CA", "예방조치": "PA"}
 _ACTION_TYPES = {prefix: action_type for action_type, prefix in _ACTION_PREFIX.items()}
 
 
-def pending_actions(actions: Iterable[Any]) -> list[str]:
-    """끝나지 않은 CAPA 조치(`capa_action` 행) 코드. 예: ["CA-R1-01"]."""
-    return [action_code(a.action_type, a.cause_no) for a in actions if a.status != CAPA_ACTION_DONE]
-
-
 def action_code(action_type: str, cause_no: int) -> str:
     """조치 ID (CA-R1-01). 원인 1개당 유형별 조치는 1건이다."""
     return f"{_ACTION_PREFIX.get(action_type, 'XA')}-R{cause_no}-01"
@@ -241,7 +236,6 @@ def document_states(
     rca_no: str | None,
     capa_no: str | None,
     completion_no: str | None,
-    actions_done: bool = False,
 ) -> list[DocumentState]:
     """사건 진행 상태로 보고서 5종의 상태 문구를 만든다."""
     i = stage_of(status)
@@ -280,7 +274,7 @@ def document_states(
     if i < stage_of(CAPA_RUNNING):
         effectiveness = NOT_STARTED
     elif at(CAPA_RUNNING):
-        effectiveness = "평가 중" if actions_done else "조치 이행 대기"
+        effectiveness = "평가 중"  # CAPA 보고서 승인 = 모든 조치 완료
     else:
         effectiveness = "평가 완료"
 
@@ -324,7 +318,6 @@ def report_documents(row: Mapping[str, Any]) -> list[ReportDocument]:
             rca_no=row["rca_no"],
             capa_no=row["capa_no"],
             completion_no=row["completion_no"],
-            actions_done=row["n_actions"] > 0 and row["n_actions_done"] == row["n_actions"],
         )
     ]
 
