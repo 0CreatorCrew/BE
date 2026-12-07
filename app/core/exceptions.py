@@ -44,6 +44,12 @@ class ProductNotFoundError(NotFoundError):
         self.product_id = product_id
 
 
+class ProductCodeNotFoundError(NotFoundError):
+    def __init__(self, product_code: str) -> None:
+        super().__init__(f"제품을 찾을 수 없습니다 (제품 코드 {product_code})")
+        self.product_code = product_code
+
+
 class IncidentNotFoundError(NotFoundError):
     def __init__(self, incident_id: int) -> None:
         super().__init__(f"사건을 찾을 수 없습니다 (사건 ID {incident_id})")
