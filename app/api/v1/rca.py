@@ -11,7 +11,6 @@ from app.api.deps import (
     RcaServiceDep,
 )
 from app.schemas.error import ErrorResponse
-from app.schemas.incident import ReportApproveRequest
 from app.schemas.investigation import Category6M
 from app.schemas.rca import (
     RcaEvidenceResponse,
@@ -154,12 +153,9 @@ async def update_rca_report(
     responses=report_docs.responses(report_docs.WRITE),
 )
 async def submit_rca_report(
-    incident_id: int,
-    request: ReportApproveRequest,
-    profile: CurrentProfileDep,
-    service: RcaReportServiceDep,
+    incident_id: int, profile: CurrentProfileDep, service: RcaReportServiceDep
 ) -> RcaReportResponse:
-    return await service.submit(incident_id, request, profile)
+    return await service.submit(incident_id, profile)
 
 
 @router.post(
@@ -172,9 +168,6 @@ async def submit_rca_report(
     responses=report_docs.responses(report_docs.WRITE),
 )
 async def approve_rca_report(
-    incident_id: int,
-    request: ReportApproveRequest,
-    profile: CurrentProfileDep,
-    service: RcaReportServiceDep,
+    incident_id: int, profile: CurrentProfileDep, service: RcaReportServiceDep
 ) -> RcaReportResponse:
-    return await service.approve(incident_id, request, profile)
+    return await service.approve(incident_id, profile)

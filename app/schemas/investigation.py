@@ -45,6 +45,7 @@ class FocusBatch(BaseModel):
     incident_id: int | None = None
     incident_no: str | None = None
     incident_type: str | None = Field(default=None, description="수율 이상 | 수율 일탈")
+    department: str | None = Field(default=None, description="발생보고서의 관할 부서")
     order_id: int
     batch_no: str
     product_id: int

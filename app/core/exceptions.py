@@ -205,14 +205,7 @@ class ReportNotFoundError(NotFoundError):
 
 
 class ReportConflictError(AppError):
-    """지금 상태에서 할 수 없는 저장·승인 (상태가 다름, 이미 승인됨, version 불일치).
-
-    `code`: `version_mismatch`(보낸 version이 최신이 아님 → 다시 읽고 재시도). 그 밖에는 없음.
-    """
-
-    def __init__(self, message: str, *, code: Literal["version_mismatch"] | None = None) -> None:
-        super().__init__(message)
-        self.code = code
+    """지금 상태에서 할 수 없는 저장·승인 (상태가 다름, 이미 승인됨)."""
 
 
 class ReportIncompleteError(AppError):

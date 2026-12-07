@@ -93,18 +93,6 @@ async def get_product_service(session: DbSessionDep) -> ProductService:
 ProductServiceDep = Annotated[ProductService, Depends(get_product_service)]
 
 
-# --- Investigation (RCA·CAPA 분석 컨텍스트) -------------------------------
-
-
-async def get_investigation_context_service(session: DbSessionDep) -> InvestigationContextService:
-    return _investigation_context_service(session)
-
-
-InvestigationContextServiceDep = Annotated[
-    InvestigationContextService, Depends(get_investigation_context_service)
-]
-
-
 # --- Auth -------------------------------------------------------------------
 
 

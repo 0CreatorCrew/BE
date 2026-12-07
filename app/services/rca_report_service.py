@@ -5,7 +5,7 @@
 - 보내기: 필수 칸 확인 → 'RCA 보고서 검토 중' + 이 배치의 품질 담당자에게 알림 1건 (같은 트랜잭션).
 - 승인: 이 배치의 품질 담당자 → 'CAPA 보고서 작성 중'.
 
-version은 사건(`incident_report.updated_at`)의 것을 쓴다 (보고서 관리 공통 규칙).
+응답의 updated_at은 사건(`incident_report.updated_at`)의 것이다 (보고서 관리 공통 규칙).
 """
 
 import logging
@@ -22,7 +22,7 @@ from app.models import IncidentReport, RcaReport
 from app.repositories.incident_repository import IncidentRepository
 from app.repositories.rca_repository import RcaRepository
 from app.schemas.auth import UserProfile
-from app.schemas.incident import PersonRef, ReportApproveRequest
+from app.schemas.incident import PersonRef
 from app.schemas.notification import RCA_REPORT
 from app.schemas.rca_agent import CATEGORY_ORDER
 from app.schemas.rca_report import (
@@ -102,14 +102,7 @@ class RcaReportService:
         async with self._database.transaction() as session:
             incidents = self._incidents(session)
             rca = self._rca(session)
-            incident = await lock_for(
-                incidents,
-                incident_id,
-                profile,
-                _EDIT,
-                "RCA 보고서 저장",
-                version=request.version,
-            )
+            incident = await lock_for(incidents, incident_id, profile, _EDIT, "RCA 보고서 저장")
             report = await self._report(session, incident_id)
             causes = {c.cause_no: c for c in await rca.list_root_causes(report.rca_id)}
 
@@ -155,20 +148,11 @@ class RcaReportService:
                 )
             return await self._response(session, incident, report, profile)
 
-    async def submit(
-        self, incident_id: int, request: ReportApproveRequest, profile: UserProfile
-    ) -> RcaReportResponse:
+    async def submit(self, incident_id: int, profile: UserProfile) -> RcaReportResponse:
         """품질 담당자에게 보내기: 'RCA 보고서 검토 중' + 그 배치의 품질 담당자에게 알림."""
         async with self._database.transaction() as session:
             incidents = self._incidents(session)
-            incident = await lock_for(
-                incidents,
-                incident_id,
-                profile,
-                _SUBMIT,
-                "RCA 보고서 보내기",
-                version=request.version,
-            )
+            incident = await lock_for(incidents, incident_id, profile, _SUBMIT, "RCA 보고서 보내기")
             report = await self._report(session, incident_id)
             missing = wf.missing({f: getattr(report, f) for f in REQUIRED_FIELDS})
             if incident.qa_id is None:
@@ -195,20 +179,11 @@ class RcaReportService:
             )
             return await self._response(session, incident, report, profile)
 
-    async def approve(
-        self, incident_id: int, request: ReportApproveRequest, profile: UserProfile
-    ) -> RcaReportResponse:
+    async def approve(self, incident_id: int, profile: UserProfile) -> RcaReportResponse:
         """품질 담당자 승인 → 'CAPA 보고서 작성 중'. 커밋 뒤 `on_approved`(CAPA Agent 시작)."""
         async with self._database.transaction() as session:
             incidents = self._incidents(session)
-            incident = await lock_for(
-                incidents,
-                incident_id,
-                profile,
-                _APPROVE,
-                "RCA 보고서 승인",
-                version=request.version,
-            )
+            incident = await lock_for(incidents, incident_id, profile, _APPROVE, "RCA 보고서 승인")
             report = await self._report(session, incident_id)
             assert _APPROVE.next_status is not None
             await incidents.update_incident(incident_id, {"status": _APPROVE.next_status})
@@ -297,7 +272,7 @@ class RcaReportService:
             process_name=row["process_name"],
             status=incident.status,
             status_label=documents[1].status_label,
-            version=incident.updated_at,
+            updated_at=incident.updated_at,
             can_edit=wf.can_do(profile, _EDIT, incident.status, **assignees),
             can_submit=wf.can_do(profile, _SUBMIT, incident.status, **assignees),
             can_approve=wf.can_do(profile, _APPROVE, incident.status, **assignees),

@@ -129,11 +129,12 @@ DB 계층(repository → service → api) 패턴 예시입니다.
 
 | Method | Path | 설명 |
 |---|---|---|
-| GET | `/api/v1/agents` | 등록된 에이전트, 사용 가능한 모델, 기본 모델 |
+| GET | `/api/v1/agents` | 등록된 에이전트 |
 | POST | `/api/v1/agents/{agent_id}/invoke` | 실행 후 최종 메시지 반환 |
 | POST | `/api/v1/agents/{agent_id}/stream` | SSE 스트리밍 (`data: {...}` … `data: [DONE]`) |
 
-요청 본문: `{"message": "...", "thread_id": "...(선택)", "model": "gpt-6-luna(선택)", "agent_config": {}}`
+요청 본문: `{"message": "...", "thread_id": "...(선택)", "agent_config": {}}`
+LLM 모델은 요청에서 고를 수 없고 서버 설정 `DEFAULT_MODEL`로 정합니다 (바꾸면 서버 재시작).
 같은 `thread_id`로 요청하면 대화가 이어집니다. 대화 메모리는 `AGENT_MEMORY_BACKEND`로 고릅니다:
 `memory`(기본, 재시작 시 사라짐) / `postgres`(`POSTGRES_*` DB의 `agent_memory` 스키마에 저장, 물어보기 세션 유지에 권장).
 
@@ -167,7 +168,7 @@ DB 계층(repository → service → api) 패턴 예시입니다.
 | 칸 | 언제 |
 |---|---|
 | `code` | 같은 상태 코드의 원인 구별. RCA 시작 409: `rca_running`(실행 중), `rca_locked`(CAPA로 잠김), `rca_invalid_status`(상태가 맞지 않음) |
-| `errors` | 입력 검증 실패(422)에서 문제가 된 칸 `[{"loc": ["body", "version"], "type": "missing", "msg": "Field required"}]` |
+| `errors` | 입력 검증 실패(422)에서 문제가 된 칸 `[{"loc": ["body", "message"], "type": "missing", "msg": "Field required"}]` |
 | `missing_fields` | 승인에 필요한데 빈 보고서 칸 (422) |
 
 이전에 UTC로 저장된 시각은 자동으로 고쳐지지 않아 9시간 이르게 보입니다. 로컬은 DB를 다시 만들면 됩니다.
@@ -215,7 +216,7 @@ data: {"type":"done","content":{"answer":"...","intent":"compare","session":{"fo
 - 재시작 뒤에도 대화를 이어 가려면 `AGENT_MEMORY_BACKEND=postgres`로 띄웁니다.
 - `issues[].kind`로 없는 배치(`batch_not_found`)·범위 밖 배치·확인 못 한 번호(`batch_unchecked`)·측정값 누락(`missing_value`)·
   문헌 결과 없음(`no_documents`)·도구 실패(`tool_failed`)·근거 부족(`insufficient_evidence`)을 구별합니다.
-- 에이전트·모델·입력 오류(404/400/422), 남의 대화(404), 앞 질문에 답하는 중(409)은 스트림 전에 일반 JSON으로 응답합니다.
+- 에이전트·입력 오류(404/422), 남의 대화(404), 앞 질문에 답하는 중(409)은 스트림 전에 일반 JSON으로 응답합니다.
 
 ## Notifications API (알림)
 
@@ -261,7 +262,7 @@ data: {"type":"notification","content":{"notification_id":3,"recipient_id":7,"ty
 | GET | `/api/v1/incidents/summary` | 역할별 처리 대기 카드 (대기/전체) |
 | GET | `/api/v1/incidents/{id}/lifecycle` | 수율 대시보드 단계(일탈 발생·RCA·CAPA·일탈 완료)·보고서 5종 상태·CAPA 요약 |
 | GET · PATCH | `/api/v1/incidents/{id}/report` | 발생보고서 상세 · 부분 저장 (공정 엔지니어) |
-| POST | `/api/v1/incidents/{id}/approve` | 발생보고서 승인 → RCA 자동 시작 (202, 시작 실패는 `rca_error`) |
+| POST | `/api/v1/incidents/{id}/approve` | 발생보고서 승인 → RCA 자동 시작 (202, 시작 실패는 `rca_error`). RCA가 실패하면 다시 호출해 재분석 |
 | GET · PATCH | `/api/v1/rca/{id}/report` | RCA 보고서 상세(칸별 editable·edited·locked) · 편집 (공정 엔지니어) |
 | POST | `/api/v1/rca/{id}/report/submit` | 품질 담당자에게 보내기 (담당 QA에게 알림) |
 | POST | `/api/v1/rca/{id}/report/approve` | RCA 승인 (품질 담당자) → CAPA 보고서 작성 중 |
@@ -273,10 +274,13 @@ data: {"type":"notification","content":{"notification_id":3,"recipient_id":7,"ty
 | GET · PATCH | `/api/v1/completion/{id}` | 완료보고서 상세 · QA 검토 편집 |
 | POST | `/api/v1/completion/{id}/approve` | 작성 완료 → 사건 종결 |
 
-- 저장·승인 body에는 상세 응답의 `version`을 그대로 보냅니다. version이 최신이 아니면 409 `code: version_mismatch` → 다시 읽고 재시도합니다 (마이크로초까지 그대로).
-  저장(`PATCH`)은 보낸 칸 중 바뀐 칸만 씁니다.
-- 오류: 401 미로그인, 403 역할·담당자 아님, 404 없는 사건·보고서, 409 상태가 맞지 않음·중복 승인·버전 충돌,
+- 저장(`PATCH`)은 바꿀 칸만 보냅니다. 보낸 칸 중 바뀐 칸만 씁니다. **승인·발송(`POST`)은 body가 없습니다.**
+- 보고서는 사건마다 최신본 하나만 저장합니다. 응답의 `updated_at`은 사건의 최근 갱신 일시(표시용)이며 요청에 보내지 않습니다.
+- 오류: 401 미로그인, 403 역할·담당자 아님, 404 없는 사건·보고서, 409 상태가 맞지 않음·중복 승인,
   422 입력 오류·필수 칸 누락(body `missing_fields`).
+- RCA 실패: 승인은 RCA를 시작하고 바로 202를 주므로, 분석 실패는 `GET /api/v1/rca/{id}/events`(또는 `/progress`)의
+  `run.status`가 `failed`·`cancelled`인지로 압니다. 이때 승인 API에 같은 요청을 다시 보내면 RCA만 다시 시작합니다.
+  실행 중이면 409 `rca_running`이므로 진행 화면으로 연결합니다. 원인이 남아 있으면 또 실패하므로 자동으로 반복 호출하지 않습니다.
 - 이미 데이터가 있는 DB에는 `data/alter/2026-12-06_report_workflow.sql`을 적용하고, 진행 중인 사건마다
   `engineer_id`·`qa_id`를 채웁니다 (비어 있으면 아무도 저장·승인할 수 없음).
 

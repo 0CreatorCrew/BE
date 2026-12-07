@@ -136,7 +136,7 @@ class RcaReportResponse(CustomModel):
     process_name: str
     status: str
     status_label: str = Field(description="RCA 보고서 상태 문구 (공정 엔지니어 작성 중 …)")
-    version: datetime = Field(description="저장·발송·승인 요청에 그대로 돌려보낸다")
+    updated_at: datetime = Field(description="사건의 최근 갱신 일시 (목록의 updated_at과 같은 값)")
     can_edit: bool
     can_submit: bool = Field(description="품질 담당자에게 보내기 (담당 공정 엔지니어)")
     can_approve: bool = Field(description="승인 (담당 품질 담당자)")

@@ -40,18 +40,6 @@ class RcaRepository(AgentRunRepository):
 
     # ── 발생보고서 ───────────────────────────────────────────────────────────
 
-    async def lock_incident(self, incident_id: int) -> IncidentReport | None:
-        """RCA 시작 판단 동안 같은 발생보고서의 동시 시작을 막는다 (SELECT … FOR UPDATE)."""
-        stmt = (
-            select(IncidentReport)
-            .where(IncidentReport.incident_id == incident_id)
-            .with_for_update()
-        )
-        return await self._session.scalar(stmt)
-
-    async def get_incident(self, incident_id: int) -> IncidentReport | None:
-        return await self._session.get(IncidentReport, incident_id)
-
     async def set_incident_status(self, incident_id: int, status: str) -> None:
         await self._session.execute(
             update(IncidentReport)

@@ -55,7 +55,6 @@ from app.schemas.capa_review import (
     FinalizeRequest,
     RejectRequest,
 )
-from app.schemas.incident import ReportApproveRequest
 from app.services import capa_agent_service
 from app.services.agent_service import AgentService
 from app.services.background import RunManager
@@ -687,11 +686,7 @@ async def test_finalize_creates_the_plan_and_actions_from_approved_versions(
 async def approve_capa_report(database: Database, service: CapaAgentService):
     """보고서 화면의 CAPA 보고서 승인 (→ CAPA 진행 중, 모든 조치 완료)
     → CAPA Agent가 유효성 평가를 시작한다."""
-    async with database.transaction() as session:
-        version = (await session.get(IncidentReport, INCIDENT)).updated_at
-    approved = await CapaService(database).approve(
-        INCIDENT, ReportApproveRequest(version=version), QA
-    )
+    approved = await CapaService(database).approve(INCIDENT, QA)
     await service.start(INCIDENT, CapaStartRequest(), QA)
     return approved
 
@@ -1294,10 +1289,8 @@ async def test_capa_report_approval_starts_the_evaluation_at_once(database: Data
     service, runs, _ = make_service(database)
     await service.start_auto(INCIDENT)
     await runs.wait(rca_id)
-    async with database.transaction() as session:
-        version = (await session.get(IncidentReport, INCIDENT)).updated_at
     approve = CapaService(database, on_approved=service.start_after_approval).approve
-    await approve(INCIDENT, ReportApproveRequest(version=version), QA)
+    await approve(INCIDENT, QA)
 
     # 승인 = 조치 완료 → 승인이 커밋되면 감시 주기를 기다리지 않고 바로 평가
     await runs.wait(rca_id)
@@ -1326,9 +1319,7 @@ async def test_watcher_evaluates_an_approval_that_missed_the_hook(database: Data
     service, runs, _ = make_service(database)
     await service.start_auto(INCIDENT)
     await runs.wait(rca_id)
-    async with database.transaction() as session:
-        version = (await session.get(IncidentReport, INCIDENT)).updated_at
-    await CapaService(database).approve(INCIDENT, ReportApproveRequest(version=version), QA)
+    await CapaService(database).approve(INCIDENT, QA)
 
     assert await service.evaluate_done_actions() == [INCIDENT]
     await runs.wait(rca_id)

@@ -76,40 +76,34 @@ async def test_effectiveness_not_found_without_capa(
 async def test_save_and_complete_review(client: AsyncClient, database: Database) -> None:
     await _prepare(database)
     await login(client, seed.QA)
-    version = (await _view(client))["version"]
+    before = (await _view(client))["updated_at"]
 
     response = await client.patch(
         URL,
         json={
-            "version": version,
             "evidence_summary": "조치 후 B9 시동 폐기 6000정",
             "overall_judgment": "효과적",
         },
     )
     assert response.status_code == 200, response.text
     body = response.json()
+    assert body["updated_at"] > before
     assert body["review"]["overall_judgment"] == "효과적"
     assert body["missing_fields"] == ["review_opinion"]
-    version = body["version"]
 
-    assert (
-        await client.patch(URL, json={"version": version, "overall_judgment": "좋음"})
-    ).status_code == 422
+    assert (await client.patch(URL, json={"overall_judgment": "좋음"})).status_code == 422
 
-    incomplete = await client.post(f"{URL}/approve", json={"version": version})
+    incomplete = await client.post(f"{URL}/approve")
     assert incomplete.status_code == 422
     assert incomplete.json()["missing_fields"] == ["review_opinion"]
 
-    version = (
-        await client.patch(
-            URL, json={"version": version, "review_opinion": "합격기준 충족, 재발 없음"}
-        )
-    ).json()["version"]
+    opinion = {"review_opinion": "합격기준 충족, 재발 없음"}
+    assert (await client.patch(URL, json=opinion)).status_code == 200
     await login(client, seed.OTHER_QA)
-    assert (await client.post(f"{URL}/approve", json={"version": version})).status_code == 403
+    assert (await client.post(f"{URL}/approve")).status_code == 403
 
     await login(client, seed.QA)
-    response = await client.post(f"{URL}/approve", json={"version": version})
+    response = await client.post(f"{URL}/approve")
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["status"] == wf.COMPLETION_WRITING
@@ -133,9 +127,9 @@ async def test_save_and_complete_review(client: AsyncClient, database: Database)
     )
     assert review is not None and review.review_opinion == "합격기준 충족, 재발 없음"
 
-    again = await client.post(f"{URL}/approve", json={"version": body["version"]})
+    again = await client.post(f"{URL}/approve")
     assert again.status_code == 409
-    edit = await client.patch(URL, json={"version": body["version"], "review_opinion": "x"})
+    edit = await client.patch(URL, json={"review_opinion": "x"})
     assert edit.status_code == 409
 
 
@@ -147,21 +141,14 @@ async def test_complete_blocked_while_capa_agent_runs(
     async with database.transaction() as session:
         session.add(CapaAgentRun(run_id=uuid4(), rca_id=seed.RCA, run_no=1, status="running"))
     await login(client, seed.QA)
-    body = await _view(client)
-    version = (
-        await client.patch(
-            URL,
-            json={
-                "version": body["version"],
-                "review_opinion": "재발 없음",
-                "overall_judgment": "효과적",
-            },
-        )
-    ).json()["version"]
+    saved = await client.patch(
+        URL, json={"review_opinion": "재발 없음", "overall_judgment": "효과적"}
+    )
+    assert saved.status_code == 200, saved.text
 
     body = await _view(client)
     assert (body["capa_running"], body["can_approve"]) == (True, False)
-    running = await client.post(f"{URL}/approve", json={"version": version})
+    running = await client.post(f"{URL}/approve")
     assert running.status_code == 409
     assert running.json()["code"] == "capa_running"
 
@@ -169,5 +156,5 @@ async def test_complete_blocked_while_capa_agent_runs(
         await session.execute(update(CapaAgentRun).values(status="done"))
     body = await _view(client)
     assert (body["capa_running"], body["can_approve"]) == (False, True)
-    done = await client.post(f"{URL}/approve", json={"version": version})
+    done = await client.post(f"{URL}/approve")
     assert done.status_code == 200, done.text

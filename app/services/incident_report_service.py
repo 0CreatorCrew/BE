@@ -23,7 +23,6 @@ from app.repositories.incident_repository import IncidentRepository
 from app.schemas.auth import UserProfile
 from app.schemas.incident import (
     IncidentActionSection,
-    IncidentApproveRequest,
     IncidentApproveResponse,
     IncidentBasicSection,
     IncidentLossItem,
@@ -96,21 +95,14 @@ class IncidentReportService:
     async def update(
         self, incident_id: int, request: IncidentReportUpdate, profile: UserProfile
     ) -> IncidentReportResponse:
-        """보낸 칸 중 실제로 바뀐 칸만 저장한다. 바뀐 칸이 있으면 version이 올라간다."""
-        fields = request.model_fields_set - {"version", "losses"}
+        """보낸 칸 중 실제로 바뀐 칸만 저장한다. 바뀐 칸이 있으면 updated_at을 갱신한다."""
+        fields = request.model_fields_set - {"losses"}
         nulls = sorted(f for f in fields if f in NOT_NULL_FIELDS and getattr(request, f) is None)
         if nulls:
             raise ReportInputError(f"비울 수 없는 칸입니다: {', '.join(nulls)}")
         async with self._database.transaction() as session:
             repo = self._repository(session)
-            incident = await lock_for(
-                repo,
-                incident_id,
-                profile,
-                _EDIT,
-                "발생보고서 저장",
-                version=request.version,
-            )
+            incident = await lock_for(repo, incident_id, profile, _EDIT, "발생보고서 저장")
 
             changes = {
                 f: getattr(request, f)
@@ -141,26 +133,31 @@ class IncidentReportService:
                 )
             return await _response(repo, incident, profile)
 
-    async def approve(
-        self, incident_id: int, request: IncidentApproveRequest, profile: UserProfile
-    ) -> IncidentApproveResponse:
-        """승인 → 'RCA 진행 중' 커밋 → RCA Agent 자동 시작."""
-        self._rca.validate_model(request.model)
+    async def approve(self, incident_id: int, profile: UserProfile) -> IncidentApproveResponse:
+        """승인 → 'RCA 진행 중' 커밋 → RCA Agent 자동 시작.
+
+        이미 승인했지만 RCA가 끝나지 못했으면(실패·취소) 승인은 그대로 두고 RCA만 다시 시작한다.
+        """
+        rca_request = RcaStartRequest()
+        end_user = RcaService.resolve_end_user(str(profile.person_id))
+
+        approved = await self._approved_in_rca(incident_id, profile)
+        if approved is not None:
+            # 그 사이 끝난 분석을 덮어쓰지 않게 'RCA 진행 중'만 허용한다. 실행 중이면 409.
+            restarted = await self._rca.start(
+                incident_id, rca_request, end_user, statuses=(wf.RCA_RUNNING,)
+            )
+            logger.info("rca restarted by approval", extra={"incident_id": incident_id})
+            return approved.model_copy(update={"rca": restarted})
+
         async with self._database.transaction() as session:
             repo = self._repository(session)
-            incident = await lock_for(
-                repo,
-                incident_id,
-                profile,
-                _APPROVE,
-                "발생보고서 승인",
-                version=request.version,
-            )
+            incident = await lock_for(repo, incident_id, profile, _APPROVE, "발생보고서 승인")
             missing = wf.missing({f: getattr(incident, f) for f in REQUIRED_FIELDS})
             if missing:
                 raise ReportIncompleteError(missing)
             assert _APPROVE.next_status is not None
-            version = await repo.update_incident(
+            updated_at = await repo.update_incident(
                 incident_id,
                 {
                     "status": _APPROVE.next_status,
@@ -179,12 +176,8 @@ class IncidentReportService:
         rca: RcaRunAccepted | None = None
         rca_error: str | None = None
         try:
-            rca = await self._rca.start(
-                incident_id,
-                RcaStartRequest(model=request.model),
-                RcaService.resolve_end_user(str(profile.person_id)),
-            )
-        except AppError as exc:  # 승인은 커밋됨. 사용자가 POST /rca/{id}로 다시 시작한다
+            rca = await self._rca.start(incident_id, rca_request, end_user)
+        except AppError as exc:  # 승인은 커밋됨. 승인을 다시 호출하면 RCA만 시작한다
             rca_error = str(exc)
             logger.warning(
                 "rca auto start failed",
@@ -193,12 +186,47 @@ class IncidentReportService:
         return IncidentApproveResponse(
             incident_id=incident_id,
             status=_APPROVE.next_status,
-            version=version,
+            updated_at=updated_at,
             approved_at=approved_at,
             approver=PersonRef(person_id=profile.person_id, person_name=profile.person_name),
             rca=rca,
             rca_error=rca_error,
         )
+
+    async def _approved_in_rca(
+        self, incident_id: int, profile: UserProfile
+    ) -> IncidentApproveResponse | None:
+        """승인이 끝나 'RCA 진행 중'인 사건이면 그 승인 내용 (담당자가 아니면 403). 아니면 None."""
+        async with self._database.transaction() as session:
+            repo = self._repository(session)
+            incident = await repo.get(incident_id)
+            if incident is None or not _is_approved_in_rca(incident):
+                return None
+            assert incident.approver_id is not None and incident.approved_at is not None
+            wf.require_assignee(
+                profile, _APPROVE.role, engineer_id=incident.engineer_id, qa_id=incident.qa_id
+            )
+            return IncidentApproveResponse(
+                incident_id=incident_id,
+                status=incident.status,
+                updated_at=incident.updated_at,
+                approved_at=incident.approved_at,
+                approver=PersonRef(
+                    person_id=incident.approver_id,
+                    person_name=await repo.person_name(incident.approver_id),
+                ),
+                rca=None,
+                rca_error=None,
+            )
+
+
+def _is_approved_in_rca(incident: IncidentReport) -> bool:
+    """승인이 끝났고 RCA 분석 단계인 사건. 실행이 멈췄으면 승인을 다시 호출해 재시작한다."""
+    return (
+        incident.status == wf.RCA_RUNNING
+        and incident.approver_id is not None
+        and incident.approved_at is not None
+    )
 
 
 async def _check_people(repo: IncidentRepository, person_ids: list[int]) -> None:
@@ -250,14 +278,18 @@ async def _response(
     recorded = extras["recorded_yield_pct"]
     actual = actual_yield(incident, recorded)
     can_edit = wf.can_do(profile, _EDIT, incident.status, **assignees)
+    can_approve = wf.can_do(profile, _APPROVE, incident.status, **assignees)
+    if _is_approved_in_rca(incident) and row["rca_run_status"] != "running":
+        # 승인을 다시 호출해 RCA를 다시 시작할 수 있다
+        can_approve = wf.is_assignee(profile, _APPROVE.role, **assignees)
     return IncidentReportResponse(
         incident_id=incident.incident_id,
         incident_no=incident.incident_no,
         status=incident.status,
         status_label=documents[0].status_label,
-        version=incident.updated_at,
+        updated_at=incident.updated_at,
         can_edit=can_edit,
-        can_approve=wf.can_do(profile, _APPROVE, incident.status, **assignees),
+        can_approve=can_approve,
         missing_fields=wf.missing({f: getattr(incident, f) for f in REQUIRED_FIELDS}),
         approver=_person(incident.approver_id, extras["approver_name"]),
         approved_at=incident.approved_at,

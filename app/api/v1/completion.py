@@ -5,7 +5,6 @@ from fastapi import APIRouter
 from app.api import report_docs
 from app.api.deps import CompletionServiceDep, CurrentProfileDep
 from app.schemas.completion import CompletionResponse, CompletionUpdate
-from app.schemas.incident import ReportApproveRequest
 
 router = APIRouter(prefix="/completion", tags=["completion"])
 
@@ -55,9 +54,6 @@ async def update_completion_report(
     responses=report_docs.responses(report_docs.WRITE),
 )
 async def approve_completion_report(
-    incident_id: int,
-    request: ReportApproveRequest,
-    profile: CurrentProfileDep,
-    service: CompletionServiceDep,
+    incident_id: int, profile: CurrentProfileDep, service: CompletionServiceDep
 ) -> CompletionResponse:
-    return await service.approve(incident_id, request, profile)
+    return await service.approve(incident_id, profile)

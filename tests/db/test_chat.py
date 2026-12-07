@@ -33,6 +33,7 @@ from app.schemas.chat_agent import ChatPlan
 from app.services.chat_service import chat_turns, extract_batch_candidates
 from tests.agents.chat.conftest import use_kgmp
 from tests.agents.chat.fake_model import ScriptedChatModel, call, one_call
+from tests.conftest import build_model_probe, other_model
 from tests.db.accounts import add_accounts, login
 from tests.db.test_investigation_context import _seed
 
@@ -205,19 +206,15 @@ async def test_error_mid_stream_ends_with_error(client: AsyncClient, database: D
 # ── 스트림 전 검증 (일반 JSON) ──────────────────────────────────────────────────
 
 
-async def test_unavailable_model_is_400_before_stream(
-    client: AsyncClient, database: Database
+async def test_requested_model_is_ignored(
+    client: AsyncClient, database: Database, restore_registry: None
 ) -> None:
-    thread_id = await _thread(client)
-    no_key = get_settings().model_copy(update={"OPENAI_API_KEY": None})
-    app.dependency_overrides[get_settings] = lambda: no_key
-    try:
-        response = await _ask(client, thread_id, "B8 수율", model="gpt-6-luna")
-    finally:
-        app.dependency_overrides.pop(get_settings, None)
+    seen: list[str] = []
+    _use_graph(build_model_probe(seen))
+    response = await _ask(client, await _thread(client), "B8 수율", model=other_model())
 
-    assert response.status_code == 400
-    assert response.headers["content-type"].startswith("application/json")
+    assert response.status_code == 200
+    assert seen == [get_settings().DEFAULT_MODEL]
 
 
 async def test_empty_message_is_422(client: AsyncClient, database: Database) -> None:

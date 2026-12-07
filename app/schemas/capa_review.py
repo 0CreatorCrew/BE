@@ -11,7 +11,6 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
-from app.core.llm_models import AllModelEnum
 from app.schemas.capa_agent import ActionType, Effectiveness, EvalBatch, Stage
 from app.schemas.investigation import Category6M, EvidenceRef
 from app.schemas.rca import RcaRun
@@ -22,7 +21,7 @@ TrimmedText = Annotated[str, StringConstraints(strip_whitespace=True, min_length
 
 
 class CapaStartRequest(BaseModel):
-    model: AllModelEnum | None = Field(default=None, description="생략하면 기본 모델")
+    """CAPA 실행 시작 (지금은 칸 없음 — 모델은 서버 설정)."""
 
 
 class CapaRun(RcaRun):
@@ -114,9 +113,6 @@ class ApproveRequest(BaseModel):
     expected_revision: int = Field(
         ge=1,
         description="사용자가 본 버전. 그새 바뀌었으면 409 (같은 버전을 두 화면에서 처리 방지)",
-    )
-    model: AllModelEnum | None = Field(
-        default=None, description="이어서 쓰는 평가 계획·재작성에 쓸 모델. 생략하면 기본 모델"
     )
 
 

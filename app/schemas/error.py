@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 class FieldError(BaseModel):
     """입력 검증에 걸린 칸 하나. 입력값 자체는 담지 않는다 (비밀번호 등)."""
 
-    loc: list[str | int] = Field(description="위치 (예: ['body', 'version'], ['query', 'limit'])")
+    loc: list[str | int] = Field(description="위치 (예: ['body', 'message'], ['query', 'limit'])")
     type: str = Field(description="오류 종류 (예: missing)")
     msg: str = Field(description="개발자용 설명 (영어)")
 

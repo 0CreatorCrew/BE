@@ -5,12 +5,10 @@
 자동으로 돈다. 이 API는 자동 시작이 실패했을 때 다시 돌린다.
 """
 
-from typing import Annotated
-
-from fastapi import APIRouter, Body, Depends, status
+from fastapi import APIRouter, Depends, status
 
 from app.api.deps import CapaAgentServiceDep, CurrentProfileDep, get_person_id
-from app.schemas.capa_review import CapaRunAccepted, CapaStartRequest
+from app.schemas.capa_review import CapaRunAccepted
 from app.schemas.error import ErrorResponse
 
 # 로그인이 필요하고, 이 배치의 품질 담당자(incident_report.qa_id)만 할 수 있다 (보고서 화면과
@@ -66,7 +64,5 @@ async def restart_capa_agent(
     incident_id: int,
     service: CapaAgentServiceDep,
     profile: CurrentProfileDep,
-    request: Annotated[CapaStartRequest | None, Body()] = None,
 ) -> CapaRunAccepted:
-    model = request.model if request is not None else None
-    return await service.start_auto(incident_id, profile, model)
+    return await service.start_auto(incident_id, profile)

@@ -38,8 +38,8 @@ async def _report(client: AsyncClient) -> dict:
     return response.json()
 
 
-async def _save(client: AsyncClient, version: str, fields: dict) -> dict:
-    response = await client.patch(URL, json={"version": version, "fields": fields})
+async def _save(client: AsyncClient, fields: dict) -> dict:
+    response = await client.patch(URL, json={"fields": fields})
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -93,18 +93,17 @@ async def test_rca_report_not_found_before_analysis(
 async def test_edit_marks_fields_as_edited(client: AsyncClient, database: Database) -> None:
     await _prepare(database)
     await login(client, seed.ENGINEER)
-    version = (await _report(client))["version"]
+    before = (await _report(client))["updated_at"]
 
     body = await _save(
         client,
-        version,
         {
             "observed_problem": REQUIRED["observed_problem"],
             "root_cause:1:cause_desc": "펀치 셋업 절차가 없어 셋업이 212분 걸렸다",
             "five_why": "R1 셋업 장기화",  # 같은 값 → 기록 안 함
         },
     )
-    assert body["version"] != version
+    assert body["updated_at"] > before
     observed = body["sections"]["observed_problem"]["observed_problem"]
     assert observed["state"] == "edited"
     assert observed["edited_by"] == {"person_id": seed.ENGINEER, "person_name": "사람11"}
@@ -126,34 +125,28 @@ async def test_edit_marks_fields_as_edited(client: AsyncClient, database: Databa
         {"root_cause:1:cause_desc": " "},  # 빈 근본원인
         {"department": "부" * 51},  # 길이 초과
     ):
-        response = await client.patch(URL, json={"version": body["version"], "fields": fields})
+        response = await client.patch(URL, json={"fields": fields})
         assert response.status_code == 422, fields
 
-    stale = await client.patch(URL, json={"version": version, "fields": {"limitations": "x"}})
-    assert stale.status_code == 409
-
     await login(client, seed.OTHER_ENGINEER)
-    other = await client.patch(
-        URL, json={"version": body["version"], "fields": {"limitations": "x"}}
-    )
+    other = await client.patch(URL, json={"fields": {"limitations": "x"}})
     assert other.status_code == 403
 
 
 async def test_submit_notifies_only_assigned_qa(client: AsyncClient, database: Database) -> None:
     await _prepare(database)
     await login(client, seed.ENGINEER)
-    version = (await _report(client))["version"]
 
-    incomplete = await client.post(f"{URL}/submit", json={"version": version})
+    incomplete = await client.post(f"{URL}/submit")
     assert incomplete.status_code == 422
     assert incomplete.json()["missing_fields"] == list(REQUIRED)
 
-    version = (await _save(client, version, REQUIRED))["version"]
+    await _save(client, REQUIRED)
     await login(client, seed.QA)
-    assert (await client.post(f"{URL}/submit", json={"version": version})).status_code == 403
+    assert (await client.post(f"{URL}/submit")).status_code == 403
 
     await login(client, seed.ENGINEER)
-    response = await client.post(f"{URL}/submit", json={"version": version})
+    response = await client.post(f"{URL}/submit")
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["status"] == wf.RCA_REVIEW
@@ -171,11 +164,9 @@ async def test_submit_notifies_only_assigned_qa(client: AsyncClient, database: D
     assert item["popup_title"] == f"Batch {item['target']['batch_no']} RCA 보고서 검토 요청"
     await login(client, seed.ENGINEER)
 
-    again = await client.post(f"{URL}/submit", json={"version": body["version"]})
+    again = await client.post(f"{URL}/submit")
     assert again.status_code == 409
-    edit = await client.patch(
-        URL, json={"version": body["version"], "fields": {"limitations": "x"}}
-    )
+    edit = await client.patch(URL, json={"fields": {"limitations": "x"}})
     assert edit.status_code == 409
 
     # 품질 담당자는 알림 센터에서 받는다. 배치를 맡지 않은 품질 담당자에게는 없음
@@ -195,11 +186,10 @@ async def test_submit_without_root_causes(client: AsyncClient, database: Databas
     async with database.transaction() as session:
         await session.execute(delete(RcaRootCause))
     await login(client, seed.ENGINEER)
-    version = (await _report(client))["version"]
-    body = await _save(client, version, REQUIRED)
+    body = await _save(client, REQUIRED)
     assert body["missing_fields"] == ["root_causes"]
 
-    response = await client.post(f"{URL}/submit", json={"version": body["version"]})
+    response = await client.post(f"{URL}/submit")
     assert response.status_code == 422
     assert response.json()["missing_fields"] == ["root_causes"]
     async with database.transaction() as session:
@@ -212,14 +202,13 @@ async def test_submit_without_root_causes(client: AsyncClient, database: Databas
 async def test_qa_approves_rca_report(client: AsyncClient, database: Database) -> None:
     await _prepare(database, status=wf.RCA_REVIEW)
     await login(client, seed.ENGINEER)
-    version = (await _report(client))["version"]
-    assert (await client.post(f"{URL}/approve", json={"version": version})).status_code == 403
+    assert (await client.post(f"{URL}/approve")).status_code == 403
     await login(client, seed.OTHER_QA)
-    assert (await client.post(f"{URL}/approve", json={"version": version})).status_code == 403
+    assert (await client.post(f"{URL}/approve")).status_code == 403
 
     await login(client, seed.QA)
     assert (await _report(client))["can_approve"] is True
-    response = await client.post(f"{URL}/approve", json={"version": version})
+    response = await client.post(f"{URL}/approve")
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["status"] == wf.CAPA_WRITING
@@ -229,5 +218,5 @@ async def test_qa_approves_rca_report(client: AsyncClient, database: Database) -
     async with database.transaction() as session:
         incident = await session.get(IncidentReport, seed.INCIDENT)
         assert incident is not None and incident.status == wf.CAPA_WRITING
-    again = await client.post(f"{URL}/approve", json={"version": body["version"]})
+    again = await client.post(f"{URL}/approve")
     assert again.status_code == 409

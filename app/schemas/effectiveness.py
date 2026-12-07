@@ -82,7 +82,7 @@ class EffectivenessResponse(CustomModel):
     batch_no: str
     status: str
     status_label: str = Field(description="유효성 평가 상태 문구 (평가 중, 평가 완료 …)")
-    version: datetime
+    updated_at: datetime = Field(description="사건의 최근 갱신 일시 (목록의 updated_at과 같은 값)")
     can_edit: bool = Field(description="임시 저장 (담당 품질 담당자, 'CAPA 진행 중')")
     can_approve: bool = Field(
         description="유효성 평가 완료 (담당 품질 담당자, 'CAPA 진행 중', CAPA Agent 실행 중 아님)"

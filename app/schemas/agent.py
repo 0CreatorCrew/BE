@@ -3,8 +3,6 @@ from typing import Any, Literal, NotRequired
 from pydantic import BaseModel, Field
 from typing_extensions import TypedDict
 
-from app.core.llm_models import OpenAIModelName
-
 
 class AgentInfo(BaseModel):
     key: str = Field(examples=["chatbot"])
@@ -13,15 +11,10 @@ class AgentInfo(BaseModel):
 
 class AgentsInfoResponse(BaseModel):
     agents: list[AgentInfo]
-    models: list[OpenAIModelName] = Field(description="현재 사용 가능한 LLM (API 키가 설정된 것만)")
-    default_model: OpenAIModelName
 
 
 class UserInput(BaseModel):
     message: str = Field(examples=["What is the weather in Tokyo?"])
-    model: OpenAIModelName | None = Field(
-        default=None, description="사용할 LLM. 없으면 서버의 DEFAULT_MODEL"
-    )
     thread_id: str | None = Field(
         default=None, description="멀티턴 대화를 이어가기 위한 thread ID. 없으면 새로 생성"
     )

@@ -630,7 +630,7 @@ CREATE TABLE rca_report (
 COMMENT ON TABLE rca_report IS 'RCA 보고서';
 COMMENT ON COLUMN rca_report.rca_id IS 'RCA ID';
 COMMENT ON COLUMN rca_report.rca_no IS 'RCA 번호. UNIQUE';
-COMMENT ON COLUMN rca_report.department IS '담당부서. Agent 초안에서 비어 있을 수 있음. 품질 담당자에게 보내기 전에 앱에서 필수 확인';
+COMMENT ON COLUMN rca_report.department IS '담당부서. Agent 초안은 발생보고서의 관할 부서(incident_report.department). 발생보고서에 없으면 NULL. 품질 담당자에게 보내기 전에 앱에서 필수 확인';
 COMMENT ON COLUMN rca_report.started_at IS '조사 시작 일시';
 COMMENT ON COLUMN rca_report.ended_at IS '조사 종료 일시';
 COMMENT ON COLUMN rca_report.investigation_scope IS '조사 기간 및 비교 범위. Agent 초안에서 비어 있을 수 있음. 품질 담당자에게 보내기 전에 앱에서 필수 확인';

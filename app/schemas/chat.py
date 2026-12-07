@@ -16,7 +16,6 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.core.llm_models import OpenAIModelName
 from app.schemas.base import CustomModel
 
 MAX_CONTEXT_BATCHES = 10
@@ -178,9 +177,6 @@ class ChatThreadDetail(ChatThreadResponse):
 class ChatMessageRequest(BaseModel):
     message: str = Field(
         min_length=1, max_length=2000, examples=["850번과 851번의 타정 수율을 비교해 줘"]
-    )
-    model: OpenAIModelName | None = Field(
-        default=None, description="사용할 LLM. 없으면 서버의 DEFAULT_MODEL"
     )
 
 

@@ -117,10 +117,6 @@ class Settings(BaseSettings):
         return models
 
     @property
-    def langsmith_enabled(self) -> bool:
-        return self.LANGSMITH_TRACING and self.LANGSMITH_API_KEY is not None
-
-    @property
     def langsmith_project(self) -> str:
         return self.LANGSMITH_PROJECT or f"creatorcrew-be-{self.APP_ENV}"
 

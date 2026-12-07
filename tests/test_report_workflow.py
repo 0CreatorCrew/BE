@@ -1,11 +1,9 @@
-"""보고서 워크플로 규칙 (상태 전이·권한·버전·화면 문구). DB 불필요."""
-
-from datetime import UTC, datetime
+"""보고서 워크플로 규칙 (상태 전이·권한·화면 문구). DB 불필요."""
 
 import pytest
 
 from app.core.exceptions import PermissionDeniedError, ReportConflictError
-from app.core.timezone import KST
+from app.main import app
 from app.models.incident import INCIDENT_STATUSES
 from app.schemas.auth import UserProfile
 from app.services import report_workflow as wf
@@ -55,21 +53,11 @@ def test_assignee_needs_role_and_batch_assignment() -> None:
         wf.require_assignee(QA, wf.ROLE_ENGINEER, **ASSIGNED)
 
 
-def test_status_and_version_checks() -> None:
+def test_status_checks() -> None:
     step = wf.APPROVE_STEPS["incident.approve"]
     wf.require_status(wf.INCIDENT_REVIEW, step, "approve")
     with pytest.raises(ReportConflictError):
         wf.require_status(wf.RCA_RUNNING, step, "approve")  # 이미 승인됨
-
-    at = datetime(2021, 1, 22, 4, 10, 0, 123456)
-    wf.require_version(at, at)
-    with pytest.raises(ReportConflictError):
-        wf.require_version(at, at.replace(microsecond=0))
-    # 응답의 +09:00을 그대로 보내도, 같은 순간을 UTC로 바꿔 보내도 같은 버전이다
-    wf.require_version(at.replace(tzinfo=KST), at)
-    wf.require_version(at.replace(tzinfo=KST).astimezone(UTC), at)
-    with pytest.raises(ReportConflictError):
-        wf.require_version(at.replace(tzinfo=UTC), at)
 
 
 def test_can_do_matches_checks() -> None:
@@ -113,6 +101,7 @@ def _labels(status: str, **numbers: object) -> dict[str, tuple[str, bool]]:
         rca_no=numbers.get("rca_no"),  # type: ignore[arg-type]
         capa_no=numbers.get("capa_no"),  # type: ignore[arg-type]
         completion_no=numbers.get("completion_no"),  # type: ignore[arg-type]
+        rca_run_status=numbers.get("rca_run_status"),  # type: ignore[arg-type]
     )
     return {d.kind: (d.status_label, d.available) for d in docs}
 
@@ -124,6 +113,15 @@ def test_document_states_before_rca() -> None:
     assert labels["capa"] == ("작성 전", False)
     assert labels["effectiveness"] == ("작성 전", False)
     assert labels["completion"] == ("작성 전", False)
+
+
+def test_document_states_show_stopped_rca() -> None:
+    for run_status in ("failed", "cancelled"):
+        stopped = _labels(wf.RCA_RUNNING, rca_run_status=run_status)
+        assert stopped["rca"] == ("RCA 분석 실패", False)
+    assert _labels(wf.RCA_RUNNING, rca_run_status="running")["rca"] == ("RCA 분석 중", False)
+    # 실패한 뒤 단계가 넘어갔으면 단계 문구
+    assert _labels(wf.RCA_WRITING, rca_run_status="failed")["rca"][0] == "공정 엔지니어 작성 중"
 
 
 def test_document_states_through_closure() -> None:
@@ -159,12 +157,9 @@ def test_lifecycle_stages(status: str, expected: list[str]) -> None:
     assert [state for _, state in stages] == expected
 
 
-def test_action_codes_round_trip() -> None:
+def test_action_codes() -> None:
     assert wf.action_code("시정조치", 1) == "CA-R1-01"
     assert wf.action_code("예방조치", 12) == "PA-R12-01"
-    assert wf.parse_action_code("PA-R12-01") == ("예방조치", 12)
-    for bad in ("CA-R1-02", "XA-R1-01", "CA-1-01", "CA-Rx-01", ""):
-        assert wf.parse_action_code(bad) is None
 
 
 def test_evidence_lines() -> None:
@@ -173,3 +168,33 @@ def test_evidence_lines() -> None:
         "시험 타정 기록",
     ]
     assert wf.evidence_lines(None) == []
+
+
+# ── 요청 본문 ────────────────────────────────────────────────────────────────
+
+APPROVALS = (
+    "/api/v1/incidents/{incident_id}/approve",
+    "/api/v1/rca/{incident_id}/report/submit",
+    "/api/v1/rca/{incident_id}/report/approve",
+    "/api/v1/capa/{incident_id}/approve",
+    "/api/v1/capa/{incident_id}/effectiveness/approve",
+    "/api/v1/completion/{incident_id}/approve",
+)
+
+
+def test_requests_do_not_take_version() -> None:
+    """승인·발송은 본문이 없고, 어떤 요청 본문에도 version 칸이 없다."""
+    spec = app.openapi()
+    for path in APPROVALS:
+        assert "requestBody" not in spec["paths"][path]["post"], path
+
+    bodies = {
+        schema.get("$ref", "").rpartition("/")[2]
+        for operations in spec["paths"].values()
+        for operation in operations.values()
+        for content in operation.get("requestBody", {}).get("content", {}).values()
+        for schema in (content["schema"], *content["schema"].get("anyOf", []))
+    } - {""}
+    assert "IncidentReportUpdate" in bodies
+    schemas = spec["components"]["schemas"]
+    assert [b for b in bodies if "version" in schemas[b].get("properties", {})] == []

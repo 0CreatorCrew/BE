@@ -51,7 +51,6 @@ from app.core.exceptions import (
     CapaNotFoundError,
     IncidentNotFoundError,
 )
-from app.core.llm_models import AllModelEnum
 from app.core.logging_config import bind_log_context
 from app.db import Database
 from app.models import (
@@ -439,11 +438,11 @@ class CapaAgentService:
     ) -> CapaRunAccepted:
         """할 일이 남은 안의 흐름을 백그라운드로 한 번 진행한다 (사람 검토용).
         할 일이 없으면 409."""
-        self._agent_service.check_runnable(AGENT_ID, request.model)
+        self._agent_service.check_runnable(AGENT_ID)
         rca_id, accepted, tasks = await self._begin(incident_id, profile)
         if accepted is None:
             raise CapaConflictError(NOTHING_TO_WRITE, code="capa_nothing_to_write")
-        self._spawn(incident_id, rca_id, accepted.run, tasks, request.model, profile.person_id)
+        self._spawn(incident_id, rca_id, accepted.run, tasks, profile.person_id)
         return accepted
 
     async def _begin(
@@ -490,7 +489,6 @@ class CapaAgentService:
         rca_id: int,
         run: CapaRun,
         tasks: list[FlowTask],
-        model: AllModelEnum | None,
         person_id: int,
     ) -> None:
         self._runs.spawn(
@@ -500,7 +498,6 @@ class CapaAgentService:
                 rca_id,
                 run_id=run.run_id,
                 tasks=tasks,
-                model=model,
                 end_user=EndUser(id=str(person_id), source="auth"),
             ),  # fmt: skip
         )
@@ -512,7 +509,6 @@ class CapaAgentService:
         *,
         run_id: UUID,
         tasks: list[FlowTask],
-        model: AllModelEnum | None,
         end_user: EndUser,
     ) -> None:
         """안마다 흐름을 다음 멈춤(검토 대기·재시도 대기·조치 대기)이나 끝까지 진행하고, 멈춘 곳을
@@ -561,9 +557,7 @@ class CapaAgentService:
                 if task.step != "record":
                     async with limit:
                         try:
-                            await self._advance(
-                                rca_id, task, task_update, model, end_user, on_custom
-                            )
+                            await self._advance(rca_id, task, task_update, end_user, on_custom)
                         except Exception as exc:
                             logger.warning(
                                 "capa flow failed",
@@ -601,7 +595,6 @@ class CapaAgentService:
         rca_id: int,
         task: FlowTask,
         update: dict[str, Any],
-        model: AllModelEnum | None,
         end_user: EndUser,
         on_custom: Callable[[Any], Awaitable[None]] | None = None,
     ) -> None:
@@ -627,7 +620,6 @@ class CapaAgentService:
             AGENT_ID,
             flow_input,
             end_user=end_user,
-            model=model,
             thread_id=thread_id,
             on_custom=on_custom,
             agent_config={MAX_TOOL_CALLS_KEY: self._settings.CAPA_MAX_TOOL_CALLS_PER_ACTION},
@@ -723,13 +715,12 @@ class CapaAgentService:
         self,
         incident_id: int,
         profile: UserProfile | None = None,
-        model: AllModelEnum | None = None,
     ) -> CapaRunAccepted:
         """쓰기 → 검토 대기를 바로 승인 → 다음 단계 …를 백그라운드로 끝까지 (`AUTO_ROUNDS`번까지).
         `CAPA 보고서 작성 중`이면 평가 계획까지 쓴 뒤 CAPA 보고서(capa_plan + capa_action)를 만들고,
         `CAPA 진행 중`이면(조치가 모두 완료) 유효성 평가를 쓴다. 검사(404·403·409)는 바로 한다.
         쓸 안이 없고 확정만 남았으면 바로 확정하고 `run`은 null."""
-        self._agent_service.check_runnable(AGENT_ID, model)
+        self._agent_service.check_runnable(AGENT_ID)
         rca_id, accepted, tasks = await self._begin(incident_id, profile)
         if accepted is None:
             if not await self._finalize_auto(incident_id):
@@ -740,9 +731,7 @@ class CapaAgentService:
             if profile is not None
             else EndUser(id=AUTO_USER, source="anonymous")
         )
-        self._runs.spawn(
-            rca_id, self._auto(incident_id, rca_id, (accepted, tasks), model, end_user)
-        )
+        self._runs.spawn(rca_id, self._auto(incident_id, rca_id, (accepted, tasks), end_user))
         return accepted
 
     async def start_after_approval(self, incident_id: int) -> None:
@@ -781,7 +770,6 @@ class CapaAgentService:
         incident_id: int,
         rca_id: int,
         first: tuple[CapaRunAccepted, list[FlowTask]] | None,
-        model: AllModelEnum | None,
         end_user: EndUser,
     ) -> None:
         bind_log_context(incident_id=incident_id, rca_id=rca_id)
@@ -796,7 +784,7 @@ class CapaAgentService:
                 assert accepted.run is not None
                 await self._execute(
                     incident_id, rca_id, run_id=accepted.run.run_id, tasks=tasks,
-                    model=model, end_user=end_user,
+                    end_user=end_user,
                 )  # fmt: skip
                 if not await self._approve_waiting(incident_id):
                     break
@@ -927,7 +915,7 @@ class CapaAgentService:
         같은 트랜잭션에서 `capa_action` 평가 결과와 `capa_eval_batch`를 쓴다. 흐름이 멈춘 안이
         이력의 검토 대기 내용과 다르면 409 (사람이 보지 않은 안을 승인하지 않게).
         """
-        self._agent_service.check_runnable(AGENT_ID, request.model)
+        self._agent_service.check_runnable(AGENT_ID)
         person_id = profile.person_id
         expected_revision = request.expected_revision
         end_user = EndUser(id=str(person_id), source="auth")
@@ -1008,14 +996,14 @@ class CapaAgentService:
             ) from exc
         if follow_up is not None:
             rca_id, run, task = follow_up
-            self._spawn(incident_id, rca_id, run, [task], request.model, person_id)
+            self._spawn(incident_id, rca_id, run, [task], person_id)
         if finish is not None:
             # 평가 계획·유효성 평가 승인: 결정을 커밋한 뒤 LLM 없이 흐름을 조치 대기·끝으로 옮긴다.
             # 실패해도 결정은 이력에 남고 다음 start가 (검토 대기 + 이력에 승인) → resume으로
             # 잇는다.
             rca_id, task = finish
             try:
-                await self._advance(rca_id, task, {}, request.model, end_user)
+                await self._advance(rca_id, task, {}, end_user)
             except Exception as exc:
                 logger.warning("capa flow not finished", extra={"error_type": type(exc).__name__})
         logger.info(

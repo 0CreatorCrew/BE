@@ -57,12 +57,13 @@ class BatchAnalysisRepository:
         self._session = session
 
     async def get_focus_batch(self, incident_id: int) -> Row | None:
-        """발생보고서의 배치·공정·제품·설비 (배치 카드 값)."""
+        """발생보고서의 배치·공정·제품·설비 (배치 카드 값)와 관할 부서."""
         stmt = (
             select(
                 ir.c.incident_id,
                 ir.c.incident_no,
                 ir.c.incident_type,
+                ir.c.department,
                 ir.c.order_id,
                 ir.c.step_no,
                 ir.c.yield_lower_limit,

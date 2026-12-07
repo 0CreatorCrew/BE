@@ -206,7 +206,7 @@ def make_hypothesize(factory: ModelFactory):
 # ── 3 5 Why ──────────────────────────────────────────────────────────────────
 
 
-def make_five_why(factory: ModelFactory, five_why_graph):
+def make_five_why(five_why_graph):
     async def five_why(task: FiveWhyTask, config: RunnableConfig) -> dict:
         hypothesis = task["hypothesis"]
         ctx = as_context(task[CONTEXT_KEY], CONTEXT_KEY)
@@ -694,6 +694,7 @@ def assemble_result(
         root_causes=root_causes,
         evidence_rows=rows,
         report=report,
+        department=ctx.focus.department,
         evidence_ref=evidence_ref,
         similar_cases=screening.similar_cases,
         summary=summary,

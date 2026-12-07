@@ -10,7 +10,6 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-from app.core.llm_models import AllModelEnum
 from app.core.timezone import to_naive_kst
 from app.schemas.base import CustomModel
 from app.schemas.rca import RcaRunAccepted
@@ -206,7 +205,7 @@ class IncidentReportResponse(CustomModel):
     incident_no: str
     status: str
     status_label: str = Field(description="발생보고서 상태 문구 (공정 엔지니어 확인 중 …)")
-    version: datetime = Field(description="저장·승인 요청에 그대로 돌려보낸다 (낙관적 잠금)")
+    updated_at: datetime = Field(description="사건의 최근 갱신 일시 (목록의 updated_at과 같은 값)")
     can_edit: bool
     can_approve: bool
     missing_fields: list[str] = Field(description="승인 전에 채워야 하는 칸 중 빈 칸")
@@ -223,8 +222,6 @@ def naive(value: object) -> object:
 
 class ReportUpdate(BaseModel):
     """보고서 저장 요청 공용: 바꿀 칸만 보낸다. 보낸 칸 중 값이 실제로 달라진 칸만 저장한다."""
-
-    version: datetime = Field(description="GET에서 받은 version")
 
     @field_validator("*", mode="after")
     @classmethod
@@ -260,25 +257,15 @@ class IncidentReportUpdate(ReportUpdate):
     disposition_note: str | None = None
 
 
-class ReportApproveRequest(BaseModel):
-    version: datetime = Field(description="GET에서 받은 version")
-
-
-class IncidentApproveRequest(ReportApproveRequest):
-    model: AllModelEnum | None = Field(
-        default=None, description="자동으로 시작하는 RCA의 모델. 생략하면 기본 모델"
-    )
-
-
 class IncidentApproveResponse(CustomModel):
     """승인 결과. 승인은 커밋된 뒤 RCA를 시작하므로, RCA 시작이 실패해도 승인은 유지된다."""
 
     incident_id: int
     status: str
-    version: datetime
+    updated_at: datetime = Field(description="사건의 최근 갱신 일시 (목록의 updated_at과 같은 값)")
     approved_at: datetime
     approver: PersonRef
     rca: RcaRunAccepted | None = Field(description="자동으로 시작한 RCA 실행")
     rca_error: str | None = Field(
-        description="RCA 자동 시작 실패 사유. `POST /rca/{incident_id}`로 다시 시작할 수 있다"
+        description="RCA 자동 시작 실패 사유. 승인을 다시 호출하면 RCA만 다시 시작한다"
     )

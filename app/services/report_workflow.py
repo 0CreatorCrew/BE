@@ -1,7 +1,7 @@
 """보고서 관리 워크플로 규칙 (순수 함수, I/O 없음).
 
 사건(incident_report) 하나에 발생·RCA·CAPA·유효성 평가·완료 보고서가 1:1로 붙고, 진행 상태는
-`incident_report.status` 하나로 관리한다. 여기에는 상태 전이·권한·버전·화면 표시 규칙만 둔다.
+`incident_report.status` 하나로 관리한다. 여기에는 상태 전이·권한·화면 표시 규칙만 둔다.
 
 진행 순서 (화면 흐름 기준. schema.sql CHECK의 나열 순서와 CAPA 두 상태의 순서가 다르다):
 
@@ -16,11 +16,9 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Any, Literal
 
 from app.core.exceptions import PermissionDeniedError, ReportConflictError
-from app.core.timezone import to_naive_kst
 from app.schemas.auth import UserProfile
 from app.schemas.incident import ReportDocument, ReportKind, StageState
 
@@ -132,21 +130,9 @@ def stage_owner_role(status: str) -> Role:
 _ACTION_PREFIX = {"시정조치": "CA", "예방조치": "PA"}
 
 
-_ACTION_TYPES = {prefix: action_type for action_type, prefix in _ACTION_PREFIX.items()}
-
-
 def action_code(action_type: str, cause_no: int) -> str:
     """조치 ID (CA-R1-01). 원인 1개당 유형별 조치는 1건이다."""
     return f"{_ACTION_PREFIX.get(action_type, 'XA')}-R{cause_no}-01"
-
-
-def parse_action_code(code: str) -> tuple[str, int] | None:
-    """조치 ID → (조치 유형, 원인 번호). 형식이 아니면 None."""
-    prefix, _, rest = code.partition("-R")
-    cause, _, seq = rest.partition("-")
-    if prefix not in _ACTION_TYPES or not cause.isdigit() or seq != "01":
-        return None
-    return _ACTION_TYPES[prefix], int(cause)
 
 
 def related_causes(text: str | None) -> list[str]:
@@ -159,7 +145,7 @@ def evidence_lines(text: str | None) -> list[str]:
     return [line.strip() for line in (text or "").splitlines() if line.strip()]
 
 
-# ── 권한·상태·버전 검사 ──────────────────────────────────────────────────────
+# ── 권한·상태 검사 ──────────────────────────────────────────────────────────
 
 
 def is_assignee(
@@ -182,15 +168,6 @@ def require_status(status: str, step: Step, what: str) -> None:
         raise ReportConflictError(
             f"{what}: '{status}' 상태에서는 할 수 없습니다 "
             f"(가능한 상태: {', '.join(step.statuses)})"
-        )
-
-
-def require_version(expected: datetime, actual: datetime) -> None:
-    """낙관적 잠금. 화면이 읽은 version(incident_report.updated_at)이 지금 값과 같아야 한다."""
-    if to_naive_kst(expected) != to_naive_kst(actual):
-        raise ReportConflictError(
-            "보고서가 그 사이 바뀌었습니다. 새로 불러와 받은 version으로 다시 시도해 주세요.",
-            code="version_mismatch",
         )
 
 
@@ -218,6 +195,8 @@ def missing(values: dict[str, object]) -> list[str]:
 # ── 보고서별 상태 문구 (목록 펼침, 대시보드) ──────────────────────────────────
 
 NOT_STARTED = "작성 전"
+RCA_STOPPED = ("failed", "cancelled")
+"""끝까지 가지 못한 RCA 실행 상태 (rca_agent_run.status)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -237,6 +216,7 @@ def document_states(
     rca_no: str | None,
     capa_no: str | None,
     completion_no: str | None,
+    rca_run_status: str | None = None,
 ) -> list[DocumentState]:
     """사건 진행 상태로 보고서 5종의 상태 문구를 만든다."""
     i = stage_of(status)
@@ -257,7 +237,7 @@ def document_states(
     if i < stage_of(RCA_RUNNING):
         rca = NOT_STARTED
     elif at(RCA_RUNNING):
-        rca = "RCA 분석 중"
+        rca = "RCA 분석 실패" if rca_run_status in RCA_STOPPED else "RCA 분석 중"
     elif at(RCA_WRITING):
         rca = "공정 엔지니어 작성 중"
     elif at(RCA_REVIEW):
@@ -319,6 +299,7 @@ def report_documents(row: Mapping[str, Any]) -> list[ReportDocument]:
             rca_no=row["rca_no"],
             capa_no=row["capa_no"],
             completion_no=row["completion_no"],
+            rca_run_status=row["rca_run_status"],
         )
     ]
 

@@ -10,7 +10,6 @@ from fastapi import APIRouter, Query, status
 from app.api import report_docs
 from app.api.deps import CurrentProfileDep, IncidentReportServiceDep, IncidentServiceDep
 from app.schemas.incident import (
-    IncidentApproveRequest,
     IncidentApproveResponse,
     IncidentLifecycleResponse,
     IncidentListResponse,
@@ -102,8 +101,9 @@ async def get_incident_lifecycle(
     summary="발생보고서 상세",
     description=(
         "5개 절(기본정보, 발생 및 수율 상세, 수율 산정 기준 및 판정, 제품 품질 영향 평가, "
-        "초기 조치)과 절마다 `filled`(채움/확인 필요). `version`은 저장·승인 요청에 그대로 "
-        "보낸다. `can_edit`·`can_approve`는 이 배치를 맡은 공정 엔지니어에게만 true."
+        "초기 조치)과 절마다 `filled`(채움/확인 필요). `can_edit`·`can_approve`는 "
+        "이 배치를 맡은 공정 엔지니어에게만 true. "
+        "승인 뒤 RCA가 실패했으면 `can_approve`가 다시 true가 된다(승인을 다시 호출해 재분석)."
     ),
     responses=report_docs.responses(report_docs.READ),
 )
@@ -117,9 +117,9 @@ async def get_incident_report(
     "/{incident_id}/report",
     summary="발생보고서 저장 (바꾼 칸만)",
     description=(
-        "보낸 칸 중 값이 실제로 달라진 칸만 저장하고 `version`을 올린다. `losses`를 보내면 손실 "
-        "내역 전체를 바꾼다. 이 배치를 맡은 공정 엔지니어만, '발생보고서 작성 중·확인 중'에서만 "
-        "저장할 수 있다. 다른 사람이 먼저 저장했으면(version 불일치) 409."
+        "보낸 칸 중 값이 실제로 달라진 칸만 저장한다. `losses`를 보내면 손실 내역 "
+        "전체를 바꾼다. 이 배치를 맡은 공정 엔지니어만, '발생보고서 작성 중·확인 중'에서만 "
+        "저장할 수 있다."
     ),
     responses=report_docs.responses(report_docs.WRITE),
 )
@@ -140,14 +140,15 @@ async def update_incident_report(
         "필수 칸(보고 일시, 관할 부서, 보고자, 초기 조치 내용·시작 일시·담당자, 제품 처분 상태)이 "
         "비어 있으면 422와 `missing_fields`. 승인하면 'RCA 진행 중'으로 바뀌고 RCA Agent를 "
         "백그라운드로 시작한다(진행은 `GET /rca/{incident_id}/events`). RCA 시작이 실패해도 "
-        "승인은 유지되고 `rca_error`에 사유가 담긴다. 이미 승인했으면 409."
+        "승인은 유지되고 `rca_error`에 사유가 담긴다.\n\n"
+        "202는 RCA를 시작했다는 뜻이고 분석 실패는 RCA 진행의 `run.status`(`failed`·`cancelled`)로 "
+        "알 수 있다. 이때 **같은 요청을 다시 보내면** 승인은 그대로 두고 RCA만 다시 시작한다(202). "
+        "RCA가 실행 중이면 409(`code: rca_running`), "
+        "분석이 끝났으면 409."
     ),
-    responses=report_docs.responses((400, *report_docs.WRITE)),
+    responses=report_docs.responses(report_docs.WRITE),
 )
 async def approve_incident_report(
-    incident_id: int,
-    request: IncidentApproveRequest,
-    profile: CurrentProfileDep,
-    service: IncidentReportServiceDep,
+    incident_id: int, profile: CurrentProfileDep, service: IncidentReportServiceDep
 ) -> IncidentApproveResponse:
-    return await service.approve(incident_id, request, profile)
+    return await service.approve(incident_id, profile)
