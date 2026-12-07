@@ -150,8 +150,14 @@ class RcaService:
             raise ModelNotAvailableError(model)
 
     async def start(
-        self, incident_id: int, request: RcaStartRequest, end_user: EndUser
+        self,
+        incident_id: int,
+        request: RcaStartRequest,
+        end_user: EndUser,
+        *,
+        statuses: Sequence[str] = START_STATUSES,
     ) -> RcaRunAccepted:
+        """RCA를 백그라운드로 시작한다. `statuses`는 시작할 수 있는 발생보고서 상태."""
         self.validate_model(request.model)
         try:
             async with self._database.transaction() as session:
@@ -159,10 +165,10 @@ class RcaService:
                 incident = await repo.lock_incident(incident_id)
                 if incident is None:
                     raise IncidentNotFoundError(incident_id)
-                if incident.status not in START_STATUSES:
+                if incident.status not in statuses:
                     raise RcaConflictError(
                         f"'{incident.status}' 상태에서는 RCA를 시작할 수 없습니다 "
-                        f"(가능한 상태: {', '.join(START_STATUSES)})",
+                        f"(가능한 상태: {', '.join(statuses)})",
                         code="rca_invalid_status",
                     )
                 await repo.expire_stale_runs(incident_id, self._settings.RCA_RUN_TIMEOUT_SECONDS)

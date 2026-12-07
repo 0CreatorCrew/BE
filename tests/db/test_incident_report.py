@@ -1,10 +1,11 @@
 """발생보고서 상세·저장·승인(→ RCA 자동 시작) — 실제 PostgreSQL 18 + 대본 RCA 그래프."""
 
+import uuid
 from datetime import UTC, datetime
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import select
+from sqlalchemy import insert, select
 
 from app.db import Database
 from app.models import IncidentReport, RcaAgentRun
@@ -12,7 +13,7 @@ from app.services import report_workflow as wf
 from app.services.rca_service import rca_runs
 from tests.db import report_seed as seed
 from tests.db.accounts import login
-from tests.db.test_rca import rca_registry  # noqa: F401 (fixture)
+from tests.db.test_rca import _fake_rca_graph, _use_graph, rca_registry  # noqa: F401 (fixture)
 
 pytestmark = pytest.mark.anyio
 
@@ -234,3 +235,93 @@ async def test_approve_with_stale_version_conflicts(
     assert stale.status_code == 409
     incident = await _incident(database)
     assert (incident.status, incident.approver_id) == (wf.INCIDENT_REVIEW, None)
+
+
+async def _prepare_approvable(client: AsyncClient, db: Database, **values: object) -> dict:
+    """필수 칸이 찬 사건. 공정 엔지니어로 로그인하고 승인 요청 body를 돌려준다."""
+    filled = {
+        **FILLED,
+        "reported_at": datetime(2021, 1, 22, 10),
+        "initial_action_from": datetime(2021, 1, 22, 9),
+    }
+    await seed.prepare_incident(db, **{**filled, **values})
+    await login(client, seed.ENGINEER)
+    return {"version": (await _report(client))["version"]}
+
+
+async def _run_statuses(db: Database) -> list[str]:
+    async with db.transaction() as session:
+        return list(await session.scalars(select(RcaAgentRun.status).order_by(RcaAgentRun.run_no)))
+
+
+@pytest.mark.usefixtures("rca_registry")
+async def test_approve_again_after_rca_failure_restarts_rca(
+    client: AsyncClient, database: Database
+) -> None:
+    body = await _prepare_approvable(client, database)
+    _use_graph(_fake_rca_graph(fail=True))
+    first = await client.post(f"{URL}/approve", json=body)
+    assert first.status_code == 202, first.text
+    await rca_runs.wait(seed.INCIDENT)
+    assert await _run_statuses(database) == ["failed"]
+    approved = await _incident(database)
+    assert approved.status == wf.RCA_RUNNING
+
+    for person in (seed.OTHER_ENGINEER, seed.QA):
+        await login(client, person)
+        assert (await client.post(f"{URL}/approve", json=body)).status_code == 403
+    assert await _run_statuses(database) == ["failed"]
+
+    # 처음 보낸 요청을 그대로 다시 → 승인 기록은 그대로, RCA만 다시
+    await login(client, seed.ENGINEER)
+    _use_graph(_fake_rca_graph())
+    again = await client.post(f"{URL}/approve", json=body)
+    assert again.status_code == 202, again.text
+    assert again.json()["rca"]["run"]["run_no"] == 2
+    assert again.json()["rca_error"] is None
+    for key in ("approved_at", "approver", "version"):
+        assert again.json()[key] == first.json()[key]
+    await rca_runs.wait(seed.INCIDENT)
+
+    incident = await _incident(database)
+    assert incident.status == wf.RCA_WRITING
+    assert (incident.approver_id, incident.approved_at) == (
+        approved.approver_id,
+        approved.approved_at,
+    )
+    assert await _run_statuses(database) == ["failed", "done"]
+    # 분석이 끝난 뒤에는 다시 시작하지 않는다
+    assert (await client.post(f"{URL}/approve", json=body)).status_code == 409
+    assert await _run_statuses(database) == ["failed", "done"]
+
+
+@pytest.mark.usefixtures("rca_registry")
+@pytest.mark.parametrize("run_status", ["running", "cancelled", None])
+async def test_approve_again_by_rca_run_status(
+    client: AsyncClient, database: Database, run_status: str | None
+) -> None:
+    """실행 중이면 409, 취소됐거나 시작도 못 했으면 다시 시작한다."""
+    body = await _prepare_approvable(
+        client,
+        database,
+        status=wf.RCA_RUNNING,
+        approver_id=seed.ENGINEER,
+        approved_at=datetime(2021, 1, 22, 11),
+    )
+    if run_status is not None:
+        async with database.transaction() as session:
+            await session.execute(
+                insert(RcaAgentRun).values(
+                    run_id=uuid.uuid4(), incident_id=seed.INCIDENT, run_no=1, status=run_status
+                )
+            )
+
+    response = await client.post(f"{URL}/approve", json=body)
+    await rca_runs.wait(seed.INCIDENT)
+    if run_status == "running":
+        assert response.status_code == 409
+        assert response.json()["code"] == "rca_running"
+        assert await _run_statuses(database) == ["running"]
+    else:
+        assert response.status_code == 202, response.text
+        assert (await _incident(database)).status == wf.RCA_WRITING
