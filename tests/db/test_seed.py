@@ -213,8 +213,7 @@ async def test_851_from_alert_to_rca_approval(
     url = f"/rca/{incident_id}/report"
     report = await _ok(client, "GET", url)
     assert report["status"] == wf.RCA_WRITING
-    body = {"version": report["version"], "fields": {"department": "타정 공정팀"}}
-    report = await _ok(client, "PATCH", url, body)
+    assert report["missing_fields"] == []  # 담당부서까지 Agent가 채워 바로 보낼 수 있다
     report = await _ok(client, "POST", f"{url}/submit", {"version": report["version"]})
 
     await _login(client, "qa")

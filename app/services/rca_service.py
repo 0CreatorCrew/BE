@@ -274,6 +274,7 @@ class RcaService:
             investigator_id=investigator_id,
             started_at=started_at,
             fields={
+                "department": result.department,
                 "observed_problem": result.report.observed_problem,
                 "investigation_scope": result.report.investigation_scope,
                 "five_why": result.report.five_why,

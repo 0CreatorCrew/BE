@@ -135,15 +135,9 @@ async def test_full_lifecycle(client: AsyncClient, database: Database) -> None:
     await _ok(client, "POST", f"{incident}/approve", {"version": version})
     await rca_runs.wait(seed.INCIDENT)
 
-    # 2. 공정 엔지니어: RCA 보고서 필수 칸 채우고 품질 담당자에게 보내기
+    # 2. 공정 엔지니어: Agent가 필수 칸을 채운 RCA 보고서를 품질 담당자에게 보내기
     report = await _get(client, rca)
     assert report["status"] == wf.RCA_WRITING
-    report = await _ok(
-        client,
-        "PATCH",
-        rca,
-        {"version": report["version"], "fields": {"department": "생산1팀"}},
-    )
     report = await _ok(client, "POST", f"{rca}/submit", {"version": report["version"]})
 
     # 3. 품질 담당자: 알림 확인 → RCA 승인

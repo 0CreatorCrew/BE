@@ -161,6 +161,7 @@ def _result(ctx: Any, observed: str) -> RcaResult:
             other_hypotheses="자재 보류",
             limitations="환경 기록 없음",
         ),
+        department=ctx.focus.department,
         evidence_ref="MES 배치 기록",
         summary="R1 셋업 장기화",
     )
@@ -419,6 +420,30 @@ async def test_rca_rerun_keeps_edited_fields(
     listed = await client.get("/api/v1/notifications")
     assert {(n["notification_id"], n["read_at"]) for n in listed.json()["items"]} == alerts_before
     assert listed.json()["unread_count"] == 1
+
+
+@pytest.mark.parametrize("department", ["타정 공정팀", None])
+async def test_rca_fills_department_from_incident(
+    client: AsyncClient, database: Database, rca_registry: AgentRegistry, department: str | None
+) -> None:
+    await _prepare(database)
+    async with database.transaction() as session:
+        await session.execute(update(IncidentReport).values(department=department))
+
+    await _run(client)
+    async with database.transaction() as session:
+        report = await session.scalar(select(RcaReport))
+        assert report.department == department
+        # 사람이 고친 부서는 다시 분석해도 그대로
+        report.department = "품질보증팀"
+        await session.execute(
+            insert(RcaReportFieldEdit),
+            [{"rca_id": report.rca_id, "field_key": "department", "editor_id": 7}],
+        )
+
+    await _run(client)
+    async with database.transaction() as session:
+        assert (await session.scalar(select(RcaReport))).department == "품질보증팀"
 
 
 async def test_rca_failure_is_recorded(
