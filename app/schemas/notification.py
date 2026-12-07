@@ -70,6 +70,12 @@ class NotificationTarget(BaseModel):
     batch_no: str
     step_no: int | None
     process_name: str | None
+    incident_id: int | None = Field(
+        description=(
+            "이 배치·공정의 사건 ID (RCA·보고서 API 경로). 사건은 알림보다 늦게 생길 수 있어 "
+            "그 전에는 null이다. 배치를 열 때 부르는 읽음 응답에서 다시 확인한다"
+        )
+    )
 
 
 class YieldDetail(BaseModel):
@@ -89,7 +95,8 @@ class NotificationItem(CustomModel):
     recipient_id: int
     notification_type: NotificationType
     type_label: str = Field(description="화면 이름 (수율 일탈 | 이상 추세 | RCA 보고서 검토 요청)")
-    title: str
+    title: str = Field(description="알림 센터 제목 (예: 수율 일탈, Batch 851)")
+    popup_title: str = Field(description="알림 창 제목 (예: Batch 851 수율 일탈)")
     summary: str = Field(description="한 줄 요약")
     created_at: datetime = Field(description="발생 시각")
     read: bool
@@ -102,7 +109,10 @@ class NotificationItem(CustomModel):
 
 class NotificationListResponse(BaseModel):
     items: list[NotificationItem] = Field(description="최신순")
-    unread_count: int = Field(description="종 배지: 이 수신자의 미읽음 건수")
+    unread_count: int = Field(description="종 배지: 이 수신자의 미읽음 건수 (쪽과 무관한 전체)")
+    next_before_id: int | None = Field(
+        description="이전 알림이 더 있으면 다음 요청의 `before_id`. 마지막 쪽이면 null"
+    )
 
 
 class UnreadCountResponse(BaseModel):

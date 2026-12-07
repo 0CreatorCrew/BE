@@ -24,6 +24,7 @@ def _row(notification_type: str = "수율 일탈", **overrides: object) -> Notif
         yield_lower_limit=Decimal("97.684"),
         batch_no="851",
         process_name="타정",
+        incident_id=51,
     )
     row.update(overrides)  # type: ignore[typeddict-item]
     return row
@@ -62,12 +63,15 @@ def test_deviation_shortfall_is_lower_minus_actual_in_pp() -> None:
         "batch_no": "851",
         "step_no": 3,
         "process_name": "타정",
+        "incident_id": 51,
     }
+    assert item.popup_title == "Batch 851 수율 일탈"
 
 
 def test_trend_has_no_shortfall() -> None:
     item = to_item(_row("수율 이상", yield_pct=Decimal("97.822")))
     assert item.type_label == "이상 추세"
+    assert item.popup_title == "Batch 851 이상 추세"
     assert item.yield_detail is not None and item.yield_detail.shortfall is None
 
 

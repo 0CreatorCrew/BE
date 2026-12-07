@@ -11,6 +11,7 @@ from fastapi.responses import StreamingResponse
 
 from app.api import sse
 from app.api.deps import NotificationServiceDep, PersonIdDep
+from app.schemas.error import ErrorResponse
 from app.schemas.notification import (
     NotificationListResponse,
     NotificationReadResponse,
@@ -48,13 +49,29 @@ async def create_yield_notifications(
     return await service.notify_yield_event(event)
 
 
-@router.get("", summary="알림 목록 (최신순) + 미읽음 건수")
+@router.get(
+    "",
+    summary="알림 목록 (최신순) + 미읽음 건수",
+    description=(
+        "한 번에 `limit`건. 이전 알림은 응답의 `next_before_id`를 `before_id`로 보내 이어 읽는다 "
+        "(null이면 끝). 보는 동안 새 알림이 와도 겹치거나 빠지지 않는다."
+    ),
+    responses={
+        status.HTTP_404_NOT_FOUND: {
+            "model": ErrorResponse,
+            "description": "`before_id`가 없는 알림이거나 다른 수신자의 알림",
+        }
+    },
+)
 async def list_notifications(
     recipient_id: PersonIdDep,
     service: NotificationServiceDep,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    before_id: Annotated[
+        int | None, Query(ge=1, description="이 알림보다 이전 알림부터 (앞 응답의 next_before_id)")
+    ] = None,
 ) -> NotificationListResponse:
-    return await service.list_for(recipient_id, limit=limit)
+    return await service.list_for(recipient_id, limit=limit, before_id=before_id)
 
 
 @router.get("/unread-count", summary="종 배지: 미읽음 알림 건수")
