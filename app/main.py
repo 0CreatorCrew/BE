@@ -16,6 +16,7 @@ from app.api import health
 from app.api.deps import build_capa_agent_service
 from app.api.errors import register_exception_handlers
 from app.api.middleware import REQUEST_ID_HEADER, RequestLoggingMiddleware
+from app.api.v1 import demo
 from app.api.v1.router import api_router
 from app.core.config import get_settings
 from app.core.embeddings import get_embedder
@@ -123,17 +124,16 @@ def create_app() -> FastAPI:
 
     register_exception_handlers(app)
     app.include_router(health.router)
-    app.include_router(
-        api_router,
-        prefix=settings.API_V1_PREFIX,
-        # FastAPI 기본 422(HTTPValidationError)는 실제 응답과 모양이 달라 바꿔 적는다
-        responses={
-            status.HTTP_422_UNPROCESSABLE_CONTENT: {
-                "model": ErrorResponse,
-                "description": "입력값이 올바르지 않음",
-            }
-        },
-    )
+    # FastAPI 기본 422(HTTPValidationError)는 실제 응답과 모양이 달라 바꿔 적는다
+    invalid_input = {
+        status.HTTP_422_UNPROCESSABLE_CONTENT: {
+            "model": ErrorResponse,
+            "description": "입력값이 올바르지 않음",
+        }
+    }
+    app.include_router(api_router, prefix=settings.API_V1_PREFIX, responses=invalid_input)
+    if settings.APP_ENV in SHOW_DOCS_IN:  # 데이터를 지우는 시연용 API라 운영에는 없다
+        app.include_router(demo.router, prefix=settings.API_V1_PREFIX, responses=invalid_input)
 
     return app
 

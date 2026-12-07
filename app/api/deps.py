@@ -29,6 +29,7 @@ from app.services.capa_agent_service import CapaAgentService
 from app.services.capa_service import CapaService
 from app.services.chat_service import ChatService
 from app.services.completion_service import CompletionService
+from app.services.demo_service import DemoService
 from app.services.effectiveness_service import EffectivenessService
 from app.services.health_service import HealthService
 from app.services.incident_report_service import IncidentReportService
@@ -313,3 +314,13 @@ async def get_completion_service(db: DatabaseDep) -> CompletionService:
 
 
 CompletionServiceDep = Annotated[CompletionService, Depends(get_completion_service)]
+
+
+# --- Demo (라이브 시연) -----------------------------------------------------------
+
+
+async def get_demo_service(db: DatabaseDep) -> DemoService:
+    return DemoService(db)
+
+
+DemoServiceDep = Annotated[DemoService, Depends(get_demo_service)]

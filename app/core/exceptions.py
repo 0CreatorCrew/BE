@@ -3,6 +3,7 @@
 메시지는 오류 응답의 `detail`로 화면에 나가므로 한국어로 쓴다.
 """
 
+from collections.abc import Iterable
 from typing import Literal
 
 
@@ -141,6 +142,17 @@ class NotificationNotFoundError(NotFoundError):
 
 class NotificationInputError(AppError):
     """알림을 만들 수 없는 입력 (없는 배치 공정, 없는 수신자)."""
+
+
+class DemoBatchNotFoundError(NotFoundError):
+    """시연 API로 다룰 수 없는 배치이거나 아직 적재되지 않은 배치."""
+
+    def __init__(self, batch_no: str, allowed: Iterable[str]) -> None:
+        super().__init__(f"시연 배치가 아닙니다: {batch_no} (가능: {', '.join(allowed)})")
+
+
+class DemoConflictError(AppError):
+    """지금 적재할 수 없는 시연 배치 (이미 있음, 앞 배치가 없음)."""
 
 
 class RcaInputError(AppError):

@@ -1,0 +1,103 @@
+"""라이브 시연 API — 1단계 시연 데이터가 들어 있는 DB에 851·852를 적재한다."""
+
+import pytest
+from httpx import AsyncClient
+
+from app import main
+from app.core.config import Settings
+from app.db import Database
+from tests.db.test_seed import SeedDb, _login, seed_database, seed_db  # noqa: F401 (fixture)
+
+pytestmark = pytest.mark.anyio
+
+URL = "/api/v1/demo/batches"
+
+SNAPSHOT_TABLES = {
+    "manufacturing_order": "",
+    "mo_step": "",
+    "batch_record": "record_id",
+    "br_step": "",
+    "br_step_equipment": "",
+    "br_step_loss": "",
+    "br_tableting_log": "",
+    "br_tableting_summary": "",
+    "br_ipc_result": "",
+}
+"""배치 기록 표 → 비교에서 뺄 열 (order_id는 항상 뺀다)."""
+
+
+def _batch_records(db: SeedDb, batch_no: str) -> dict[str, list[list[str]]]:
+    """배치 하나의 기록 전부 (ID를 뺀 값)."""
+    tables = {
+        table: db.rows(
+            f"SELECT j FROM (SELECT (to_jsonb(t) - 'order_id' - '{skip}')::text j FROM {table} t"
+            f" JOIN manufacturing_order o ON o.order_id = t.order_id"
+            f" WHERE o.batch_no = '{batch_no}') x ORDER BY j"
+        )
+        for table, skip in SNAPSHOT_TABLES.items()
+    }
+    tables["br_material_usage"] = db.rows(
+        "SELECT u.material_lot_no, u.material_id FROM br_material_usage u"
+        " JOIN batch_record USING (record_id) JOIN manufacturing_order o USING (order_id)"
+        f" WHERE o.batch_no = '{batch_no}'"
+    )
+    return tables
+
+
+async def _load(client: AsyncClient, batch_no: str = "851") -> dict:
+    response = await client.post(f"{URL}/{batch_no}")
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+async def test_loaded_batches_equal_dump_sql(
+    client: AsyncClient,
+    seed_db: SeedDb,  # noqa: F811
+    seed_database: Database,  # noqa: F811
+) -> None:
+    """API로 넣은 851·852의 배치 기록이 dump.sql로 넣은 것과 한 칸도 다르지 않다."""
+    seed_db.load(1, 2, 3)
+    expected = {b: _batch_records(seed_db, b) for b in ("851", "852")}
+    assert all(rows for tables in expected.values() for rows in tables.values())
+
+    seed_db.rows("DROP SCHEMA public CASCADE; CREATE SCHEMA public")
+    await seed_database.disconnect()
+    seed_database.connect(seed_db.url)
+    seed_db.load(1)
+    await _login(client, "pro")
+    body = await _load(client)
+    assert (body["yield_pct"], body["yield_lower_limit"]) == ("94.002", "95.0")
+    await _load(client, "852")
+    for batch_no, tables in expected.items():
+        actual = _batch_records(seed_db, batch_no)
+        for table, rows in tables.items():
+            assert actual[table] == rows, (batch_no, table)
+    seed_db.load(2, 3)  # dump.sql의 대조 검사도 통과한다
+
+
+async def test_load_rejections(
+    client: AsyncClient,
+    seed_db: SeedDb,  # noqa: F811
+    seed_database: Database,  # noqa: F811
+) -> None:
+    seed_db.load(1)
+    assert (await client.post(f"{URL}/851")).status_code == 401
+    await _login(client, "qa")
+    for batch_no in ("850", "717", "999"):
+        assert (await client.post(f"{URL}/{batch_no}")).status_code == 404
+    assert (await client.post(f"{URL}/852")).status_code == 409  # 851이 먼저
+    await _load(client)
+    again = await client.post(f"{URL}/851")
+    assert again.status_code == 409
+    assert "이미 적재" in again.json()["detail"]
+
+
+@pytest.mark.parametrize(("env", "exposed"), [("local", True), ("dev", True), ("prod", False)])
+async def test_demo_routes_are_hidden_in_prod(
+    monkeypatch: pytest.MonkeyPatch, env: str, exposed: bool
+) -> None:
+    monkeypatch.setattr(
+        main, "get_settings", lambda: Settings(APP_ENV=env, SESSION_SECRET="x" * 32)
+    )
+    paths = main.create_app().openapi()["paths"]
+    assert ("/api/v1/demo/batches/{batch_no}" in paths) is exposed
