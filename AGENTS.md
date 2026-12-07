@@ -103,6 +103,7 @@ app/
 │       ├── capa.py      # CAPA 보고서 편집·승인, 조치 이행 기록, 유효성 평가 (/capa/{id}…)
 │       ├── completion.py # 완료보고서 편집·작성 완료(사건 종결)
 │       ├── chat.py      # 물어보기 대화 만들기·다시 열기, 질문 POST /chat/threads/{id}/messages (SSE)
+│       ├── demo.py      # 라이브 시연: 배치 851·852 적재·삭제 (local·dev에서만 등록)
 │       ├── notifications.py # 알림: 감지 결과 → 수신자별 알림, 목록·미읽음 배지·읽음, 실시간 SSE
 │       └── {domain}.py  # 도메인 라우터
 ├── services/            # [Business] 도메인 로직
@@ -118,6 +119,9 @@ app/
 │   ├── incident_service.py # 보고서 목록·카드·라이프사이클 (요청 단위 세션)
 │   ├── incident_report_service.py # 발생보고서 상세·편집·승인 → 커밋 뒤 RcaService.start
 │   ├── rca_report_service.py # RCA 보고서 편집(편집 기록)·품질 담당자 발송(알림)·승인
+│   ├── demo_service.py  # 라이브 시연: CSV → 배치 기록, 일탈 판정·초안·알림(한 트랜잭션), 파생 데이터 전체 삭제
+│   ├── demo_source.py   # 시연 CSV 해석 (순수 계산)
+│   ├── incident_draft.py # 발생보고서 초안 문장 (순수 함수)
 │   ├── batch_service.py # 배치 카드: 공정 상태·지금 볼 공정·양품 수(순수 함수), 로트 평균 비교
 │   ├── campaign_service.py # 운영 중인 캠페인 묶기·집계, 배치 상태 판정(batch_state)
 │   ├── capa_service.py  # CAPA 보고서 편집·승인, 조치 이행 기록
@@ -164,6 +168,7 @@ app/
 │   ├── chat_thread_repository.py # 물어보기 대화 목록 chat_thread (소유자·제목·최근 질문 일시)
 │   ├── incident_repository.py # 보고서 목록(담당 범위·필터·검색·정렬)·상태별 건수, 발생보고서 잠금·갱신(updated_at)
 │   ├── batch_repository.py # 배치·공정 단계(mo_step + br_step)·사건, 같은 주성분 로트를 쓴 배치
+│   ├── demo_repository.py # 시연 배치 insert, FK를 따라 제조지시에 딸린 행 전부 delete
 │   ├── campaign_repository.py # 캠페인 × 배치 × 타정 수율·상하한·사건 (배치마다 한 행)
 │   ├── capa_repository.py # capa_plan·capa_action·평가 배치·유효성 평가(capa_effectiveness_review)
 │   ├── completion_repository.py # completion_report (초안·갱신)
@@ -187,6 +192,7 @@ app/
 │   ├── notification.py  # 알림 DTO (YieldEventRequest, NotificationItem·YieldDetail·NotificationTarget, SSE NotificationStreamEvent)
 │   ├── incident.py      # 보고서 목록·카드·라이프사이클, 발생보고서, 공용 ReportUpdate(저장 요청)
 │   ├── rca_report.py    # RCA 보고서 (ReportField: editable | edited | locked)
+│   ├── demo.py          # 시연 배치 적재·삭제 응답
 │   ├── batch.py         # 배치 카드 (BatchStep, CurrentStep, LotComparison)
 │   ├── campaign.py      # 운영 중인 캠페인 (CampaignBatch, ActiveCampaign)
 │   ├── capa.py          # CAPA 보고서·조치 이행 기록
@@ -210,6 +216,7 @@ tests/
 ├── test_chat_turns.py  # 물어보기 턴 태스크 — done 뒤 압축·저장, 연결 끊김, 409·대기 (DB 불필요)
 ├── test_batch_card.py  # 배치 카드 규칙 — 공정 상태·현재 공정·양품 수·평균 (DB 불필요)
 ├── test_campaign_state.py # 수율 대시보드 배치 상태 규칙 (DB 불필요)
+├── test_incident_draft.py # 발생보고서 초안 문장 (DB 불필요)
 ├── test_errors.py       # 오류 응답 본문 (DB 불필요)
 ├── test_response_time.py # 응답 시각 +09:00, CustomModel 누락 검사 (DB 불필요)
 ├── test_notification_text.py # 알림 제목·요약·부족분(%p), SSE id 줄 (DB 불필요)
@@ -223,6 +230,7 @@ tests/
 └── db/                  # testcontainers postgres:18 통합 테스트 (Docker 없으면 skip)
     ├── conftest.py      # postgres_url(세션 스코프), database(get_database override + TRUNCATE)
     ├── test_seed.py     # 시연 데이터 1 → 2 → 3단계 적재, 717 종결 보고서, 851 알림 → RCA 승인
+    ├── test_demo.py     # 시연 API — dump.sql과 값 대조, 적재·삭제 반복, 종결까지 전체 시연, 실행 중 RCA 삭제
     ├── test_schema.py   # schema.sql ↔ ORM 일치 검사
     ├── test_rca.py      # RCA API — 대본 RCA 그래프로 시작·진행·저장·다시 분석
     ├── test_capa.py / test_capa_api.py # CAPA Agent — 자동 흐름·확정·유효성 평가·놓친 사건·POST /capa/{id}
@@ -753,7 +761,7 @@ GET  /notifications/events      SSE (DB 폴링, Last-Event-ID → after_id → �
 | 생성 | 수율 알림(`수율 일탈`·`수율 이상`)은 **수율 감지 결과로만** 만든다. 수신자는 감지 모듈이 정하고(`recipient_ids`), 생략하면 그 배치의 담당 공정 엔지니어·품질 담당자(`manufacturing_order.engineer_id`·`qa_id`, 엔지니어가 없으면 422)다. 진행 알림은 5종 — `RCA 완료`(RCA Agent 분석 끝, 공정 엔지니어·품질 담당자), `RCA 보고서`(`RcaReportService.submit`이 발송과 같은 트랜잭션에서 품질 담당자에게), `CAPA 보고서`(CAPA Agent가 capa_plan을 확정할 때 품질 담당자에게), `CAPA 수행 완료`(모든 조치에 수행 기록이 들어옴, 품질 담당자), `완료 보고서`(CAPA Agent 유효성 평가 끝, 품질 담당자). 모두 `notify_report`, 응답 `target.report`가 열 보고서. 그 밖의 서비스(재실행 포함)는 알림을 만들거나 지우지 않는다 |
 | 중복 | `notification_dedup_key` = (수신자, 배치, 공정, 유형) UNIQUE NULLS NOT DISTINCT. 같은 감지 결과 재전송·RCA 재실행 → 건수·읽음 그대로. 이상 추세 → 수율 일탈은 2건 |
 | 스냅샷 | `step_no`·`yield_pct`·`yield_lower_limit`는 **감지 당시 값**. 하한을 생략하면 mo_step 하한. 공정 이름·배치 번호는 조인 |
-| 부족분 | `yield_detail.shortfall` = 적용 하한 − 실제 수율 (Decimal, 단위 `%p`). 수율 일탈만, 이상 추세는 null |
+| 부족분 | `yield_detail.shortfall` = 적용 하한 − 실제 수율 (Decimal, 단위 `%p`). 하한에 못 미친 수율 일탈만, 이상 추세·상한 초과는 null |
 | 읽음 | 배지 = `read_at IS NULL` 건수. 지금 확인하기·수율 대시보드에서 보기 → `POST …/read`. 나중에 보기·X는 호출 없음. `dismissed_at`은 쓰지 않는다 |
 | 화면 이름 | 저장값 `수율 이상` → `type_label` `이상 추세` (`TYPE_LABELS`). 제목·요약은 생성 시 서버가 만든다 (`build_text`). 알림 센터는 `title`(`수율 일탈, Batch 851`), 알림 창은 `popup_title`(`Batch 851 수율 일탈`, 조회할 때 만든다) |
 | 사건 연결 | `target.incident_id` = 그 배치·공정의 사건 (유형이 같은 것 먼저, 최신 1건). 사건이 알림보다 늦게 생기면 그 전에는 null. (배치, 공정)에 UNIQUE가 없어 **JOIN하지 않고** 서브쿼리로 읽는다 |
@@ -833,6 +841,19 @@ GET  /notifications/events      SSE (DB 폴링, Last-Event-ID → after_id → �
 - `tests/db/report_seed.py` — 담당 엔지니어(11)·다른 엔지니어(12)·QA(21)·다른 QA(22), RCA·CAPA·평가 배치 시드.
 - `tests/db/test_{incidents,incident_report,rca_report,capa_report,effectiveness,completion}.py` — 보고서마다 404·403·409(상태·중복 승인)·422.
 - `tests/db/test_completion.py::test_full_lifecycle` — 발생 승인 → RCA(대본 그래프) → 발송·알림 → 승인 → CAPA → 유효성 평가 → 종결.
+
+## Demo (라이브 시연) — `app/services/demo_service.py`, `app/api/v1/demo.py`
+
+`POST /demo/batches/{batch_no}`가 시연 배치(851·852)를 넣고 `DELETE`가 파생 데이터까지 지운다. 로그인 필요, `APP_ENV`가
+local·dev일 때만 라우터를 등록한다 (`app/main.py`).
+
+- **값의 정본은 `data/dump.sql`과 같은 CSV**다. `dump.sql`의 배치 기록 규칙을 바꾸면 `demo_source.py`·`demo_service.py`도 같이 바꾼다
+  (`test_loaded_batches_equal_dump_sql`이 어긋남을 잡는다). 제품·담당자·설비·로트·공정은 배치 850에서 복사한다.
+- **한 트랜잭션**: 배치 기록 → 수율 판정(`judge`, 하한·상한) → 벗어나면 발생보고서 초안 → 알림(`notify_yield`). 초안을 알림보다 먼저
+  만들어 첫 SSE부터 `target.incident_id`가 있다. 초안은 5개 구역을 모두 채우고, 원인이나 현장 확인 사실을 지어내지 않는다.
+- **삭제**: 사건을 `FOR UPDATE`로 잠그고 `manufacturing_order`에서 FK로 이어지는 모든 표를 자식부터 지운다 (표 목록을 코드에 적지 않는다).
+  커밋 뒤 이 워커의 RCA·CAPA 실행을 취소한다. 다른 워커의 실행은 결과 저장 때 사건이 없어 버려진다. 851을 지우면 852도 지운다.
+- 배포 이미지에는 `data/csv/13_powder_trace.csv`만 들어간다 (`Dockerfile`, `.dockerignore`).
 
 ## SSE — `app/api/sse.py`
 
@@ -1451,6 +1472,7 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | SSE 응답 만들기                            | `app.api.sse` (`sse_response`, `event`, `data`) |
 | 수율 대시보드 상단 그래프                   | `GET /api/v1/campaigns/active?product_code=` (수율 상하한은 `mo_step`, 운영 여부는 `campaign.status`) |
 | 수율 대시보드 배치 카드 | `GET /api/v1/batches/{batch_no}/card` (공정 상태는 `mo_step` + `br_step` + 열린 사건, 비교는 같은 주성분 로트 배치 평균) |
+| 라이브 시연 배치 적재·초기화 | `POST` · `DELETE /api/v1/demo/batches/851` |
 | 보고서 목록·처리 대기 카드                   | `GET /api/v1/incidents` · `…/summary` · `…/{id}/lifecycle` |
 | 보고서 저장·승인 권한·상태 검사               | `report_access.lock_for(...)` (역할 + 배치 담당자 + 진행 상태) |
 | 보고서 상태 전이 규칙                        | `report_workflow.EDIT_STEPS` / `APPROVE_STEPS` |

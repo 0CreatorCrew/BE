@@ -2797,6 +2797,164 @@
           }
         }
       }
+    },
+    "/api/v1/demo/batches/{batch_no}": {
+      "post": {
+        "tags": ["demo"],
+        "summary": "시연 배치 적재",
+        "description": "시연 배치(851, 852)의 제조·타정·IPC 기록을 DB에 넣고 수율을 하한·상한과 대조한다. 벗어나면 발생보고서 초안을 쓰고 담당 공정 엔지니어·품질 담당자에게 알림을 보낸다. 요청 본문은 없다. 851은 850이, 852는 851이 먼저 있어야 한다.",
+        "operationId": "load_demo_batch_api_v1_demo_batches__batch_no__post",
+        "parameters": [
+          {
+            "name": "batch_no",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 50,
+              "description": "시연 배치 번호",
+              "examples": ["851"],
+              "title": "Batch No"
+            },
+            "description": "시연 배치 번호"
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DemoBatchLoaded"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "입력값이 올바르지 않음",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "로그인 필요",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "시연 배치가 아니거나 없음",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "DB 미설정·접속 실패",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "이미 적재됨, 앞 배치가 없음",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": ["demo"],
+        "summary": "시연 배치와 파생 데이터 삭제 (처음부터 다시 시연)",
+        "description": "시연 배치의 제조 기록과 그 배치에서 생긴 알림·발생보고서·RCA·CAPA·유효성 평가·완료보고서를 모두 지운다. 실행 중인 RCA·CAPA도 멈춘다. 851을 지우면 852도 함께 지운다. 시연 배치가 아닌 배치(716~718, 850)는 지울 수 없다.",
+        "operationId": "delete_demo_batch_api_v1_demo_batches__batch_no__delete",
+        "parameters": [
+          {
+            "name": "batch_no",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 50,
+              "description": "시연 배치 번호",
+              "examples": ["851"],
+              "title": "Batch No"
+            },
+            "description": "시연 배치 번호"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DemoBatchDeleted"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "입력값이 올바르지 않음",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "로그인 필요",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "시연 배치가 아니거나 없음",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "DB 미설정·접속 실패",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -5323,6 +5481,105 @@
       "DatabaseStatus": {
         "type": "string",
         "enum": ["ok", "unavailable", "not_configured"]
+      },
+      "DemoBatchDeleted": {
+        "properties": {
+          "batch_nos": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Batch Nos",
+            "description": "삭제한 배치. 851을 지우면 852도 함께 지운다"
+          },
+          "deleted": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Deleted",
+            "description": "표 이름 → 지운 행 수"
+          }
+        },
+        "type": "object",
+        "required": ["batch_nos", "deleted"],
+        "title": "DemoBatchDeleted",
+        "description": "삭제한 시연 배치."
+      },
+      "DemoBatchLoaded": {
+        "properties": {
+          "batch_no": {
+            "type": "string",
+            "title": "Batch No"
+          },
+          "order_id": {
+            "type": "integer",
+            "title": "Order Id"
+          },
+          "process_name": {
+            "type": "string",
+            "title": "Process Name",
+            "description": "수율이 기록된 공정 (타정)"
+          },
+          "yield_pct": {
+            "type": "string",
+            "title": "Yield Pct",
+            "description": "공정 수율(%)"
+          },
+          "yield_lower_limit": {
+            "type": "string",
+            "title": "Yield Lower Limit"
+          },
+          "yield_upper_limit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Yield Upper Limit"
+          },
+          "judgment": {
+            "$ref": "#/components/schemas/YieldJudgment",
+            "description": "하한 미달·상한 초과면 수율 일탈"
+          },
+          "incident_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Incident Id",
+            "description": "자동 작성한 발생보고서 초안의 사건 ID. 범위 내면 null"
+          },
+          "notified": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Notified",
+            "description": "수율 일탈 알림을 받은 사람 (people.person_id)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "batch_no",
+          "order_id",
+          "process_name",
+          "yield_pct",
+          "yield_lower_limit",
+          "yield_upper_limit",
+          "judgment",
+          "incident_id",
+          "notified"
+        ],
+        "title": "DemoBatchLoaded",
+        "description": "적재한 시연 배치."
       },
       "Disposition": {
         "type": "string",
@@ -9430,7 +9687,7 @@
               }
             ],
             "title": "Shortfall",
-            "description": "하한 대비 부족분 = 적용 하한 − 실제 수율 (%p). 수율 일탈만, 이상 추세는 null"
+            "description": "하한 대비 부족분 = 적용 하한 − 실제 수율 (%p). 하한에 못 미친 수율 일탈만. 이상 추세·상한 초과는 null"
           },
           "unit": {
             "type": "string",
