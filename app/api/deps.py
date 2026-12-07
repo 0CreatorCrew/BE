@@ -196,10 +196,10 @@ RcaServiceDep = Annotated[RcaService, Depends(get_rca_service)]
 # --- CAPA -------------------------------------------------------------------
 
 
-async def get_capa_agent_service(
-    db: DatabaseDep, agent_service: AgentServiceDep, settings: SettingsDep
+def build_capa_agent_service(
+    db: Database, agent_service: AgentService, settings: Settings
 ) -> CapaAgentService:
-    """CAPA도 RCA처럼 요청 단위 세션 대신 단계마다 짧은 트랜잭션을 연다 (백그라운드 작성)."""
+    """요청 밖(lifespan의 조치 완료 감지)에서도 같은 조립을 쓴다."""
     return CapaAgentService(
         db,
         agent_service,
@@ -208,6 +208,13 @@ async def get_capa_agent_service(
         rca_repository_factory=RcaRepository,
         context_service_factory=_investigation_context_service,
     )
+
+
+async def get_capa_agent_service(
+    db: DatabaseDep, agent_service: AgentServiceDep, settings: SettingsDep
+) -> CapaAgentService:
+    """CAPA도 RCA처럼 요청 단위 세션 대신 단계마다 짧은 트랜잭션을 연다 (백그라운드 작성)."""
+    return build_capa_agent_service(db, agent_service, settings)
 
 
 CapaAgentServiceDep = Annotated[CapaAgentService, Depends(get_capa_agent_service)]
@@ -262,8 +269,9 @@ async def get_incident_report_service(
 IncidentReportServiceDep = Annotated[IncidentReportService, Depends(get_incident_report_service)]
 
 
-async def get_rca_report_service(db: DatabaseDep) -> RcaReportService:
-    return RcaReportService(db)
+async def get_rca_report_service(db: DatabaseDep, capa: CapaAgentServiceDep) -> RcaReportService:
+    """RCA 보고서 승인이 커밋되면 CAPA Agent를 자동으로 시작한다."""
+    return RcaReportService(db, on_approved=capa.start_after_rca)
 
 
 RcaReportServiceDep = Annotated[RcaReportService, Depends(get_rca_report_service)]

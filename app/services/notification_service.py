@@ -34,6 +34,7 @@ from app.schemas.notification import (
     NotificationReadResponse,
     NotificationStreamEvent,
     NotificationTarget,
+    NotificationType,
     UnreadCountResponse,
     YieldDetail,
     YieldEventRequest,
@@ -75,13 +76,19 @@ def build_text(
     return title[:TITLE_MAX], summary[:SUMMARY_MAX]
 
 
-def build_report_text(*, batch_no: str, process_name: str, document_no: str) -> tuple[str, str]:
-    """보고서 발송 알림 제목·한 줄 요약.
+def build_report_text(
+    *,
+    batch_no: str,
+    process_name: str,
+    document_no: str,
+    notification_type: NotificationType = RCA_REPORT,
+) -> tuple[str, str]:
+    """보고서 검토 요청 알림 제목·한 줄 요약.
 
     >>> build_report_text(batch_no="851", process_name="타정", document_no="RCA-2021-0122-851")
     ('RCA 보고서 검토 요청, Batch 851', '타정 RCA-2021-0122-851 검토를 요청했습니다')
     """
-    title = f"{TYPE_LABELS[RCA_REPORT]}, Batch {batch_no}"
+    title = f"{TYPE_LABELS[notification_type]}, Batch {batch_no}"
     summary = f"{process_name} {document_no} 검토를 요청했습니다"
     return title[:TITLE_MAX], summary[:SUMMARY_MAX]
 

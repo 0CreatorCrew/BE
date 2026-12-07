@@ -32,7 +32,9 @@ class CapaRun(RcaRun):
 class CapaRunAccepted(BaseModel):
     incident_id: int
     rca_id: int
-    run: CapaRun
+    run: CapaRun | None = Field(
+        description="시작한 실행. 쓸 안이 없어 CAPA 보고서만 바로 만들었으면 null"
+    )
 
 
 type TaskState = Literal["writing", "written", "done", "failed"]
@@ -65,7 +67,7 @@ class CapaProgressResponse(BaseModel):
 
 
 class CapaProgressEvent(BaseModel):
-    """진행 SSE(`GET /capa/{id}/agent/events`)의 `data:` 한 줄. content는 매번 전체 스냅샷."""
+    """진행 스냅샷 이벤트 한 건. content는 매번 전체 스냅샷."""
 
     type: Literal["progress"] = "progress"
     content: CapaProgressResponse

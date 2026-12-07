@@ -13,18 +13,26 @@ from pydantic import BaseModel, Field, field_validator
 type YieldNotificationType = Literal["수율 일탈", "수율 이상"]
 """수율 감지 알림 저장값 (incident_report.incident_type과 같은 값)."""
 
-type NotificationType = Literal["수율 일탈", "수율 이상", "RCA 보고서"]
-"""알림 저장값. 수율 감지 2종 + 보고서 발송(`RCA 보고서`: 공정 엔지니어 → 품질 담당자)."""
+type NotificationType = Literal[
+    "수율 일탈", "수율 이상", "RCA 보고서", "CAPA 보고서", "유효성 평가 보고서"
+]
+"""알림 저장값. 수율 감지 2종 + 보고서 검토 요청 3종 (저장값 = 보고서 이름):
+`RCA 보고서`(공정 엔지니어가 발송 → 품질 담당자), `CAPA 보고서`(CAPA Agent가 만듦 → 품질 담당자),
+`유효성 평가 보고서`(조치 완료 뒤 CAPA Agent가 평가 → 공정 엔지니어·품질 담당자)."""
 
 TYPE_LABELS: dict[str, str] = {
     "수율 일탈": "수율 일탈",
     "수율 이상": "이상 추세",
     "RCA 보고서": "RCA 보고서 검토 요청",
+    "CAPA 보고서": "CAPA 보고서 검토 요청",
+    "유효성 평가 보고서": "유효성 평가 보고서 검토 요청",
 }
 """화면 이름. 저장값 `수율 이상`은 화면에서 `이상 추세`로 보인다."""
 
 DEVIATION: NotificationType = "수율 일탈"
 RCA_REPORT: NotificationType = "RCA 보고서"
+CAPA_REPORT: NotificationType = "CAPA 보고서"
+EFFECTIVENESS_REPORT: NotificationType = "유효성 평가 보고서"
 
 
 class YieldEventRequest(BaseModel):

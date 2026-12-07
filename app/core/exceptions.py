@@ -1,5 +1,7 @@
 """도메인 예외. services/agents는 이것만 raise하고 HTTP 변환은 app/api/errors.py에서."""
 
+from typing import Literal
+
 
 class AppError(Exception):
     pass
@@ -58,17 +60,36 @@ class RcaConflictError(AppError):
 class CapaNotFoundError(NotFoundError):
     """없는 CAPA 조치·검토 이력 (발생보고서에 RCA나 채택 근본원인이 없는 경우 포함)."""
 
-    def __init__(self, incident_id: int, what: str = "CAPA review") -> None:
-        super().__init__(f"{what} for incident {incident_id} not found")
+    def __init__(self, incident_id: int, what: str = "CAPA 검토 이력") -> None:
+        super().__init__(f"찾을 수 없습니다: {what} (사건 ID {incident_id})")
         self.incident_id = incident_id
 
 
-class CapaConflictError(AppError):
-    """지금 상태에서 CAPA 요청을 처리할 수 없음.
+type CapaConflictCode = Literal[
+    "capa_invalid_status",
+    "capa_running",
+    "capa_nothing_to_write",
+    "capa_actions_pending",
+    "capa_not_waiting",
+    "capa_stale_revision",
+    "capa_flow_mismatch",
+    "capa_not_approved",
+    "capa_finalized",
+]
 
-    발생보고서 상태가 CAPA 단계가 아님, 초안 작성 중, 이미 처리된 버전(`expected_revision` 불일치),
-    앞 단계 미승인, 이미 확정된 CAPA 계획.
+
+class CapaConflictError(AppError):
+    """지금 상태에서 CAPA 요청을 처리할 수 없음. 화면은 문구가 아니라 `code`로 원인을 구별한다.
+
+    `capa_invalid_status`(사건 상태), `capa_running`(작성 중), `capa_nothing_to_write`(할 일 없음),
+    `capa_actions_pending`(조치 미완료), `capa_not_waiting`(검토 대기 아님),
+    `capa_stale_revision`(다른 버전·이미 결정), `capa_flow_mismatch`(흐름과 이력이 어긋남),
+    `capa_not_approved`(앞 단계 미승인), `capa_finalized`(CAPA 보고서가 이미 있음).
     """
+
+    def __init__(self, message: str, *, code: CapaConflictCode) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class CapaInputError(AppError):

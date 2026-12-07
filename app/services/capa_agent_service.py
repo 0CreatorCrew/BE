@@ -1,35 +1,36 @@
-"""CAPA Agent 흐름 진행·검토(승인·반려)·확정·유효성 평가.
+"""CAPA Agent 흐름 진행·확정·유효성 평가.
 
 보고서 관리(`app/services/report_workflow.py`)의 사건 상태를 따른다. 상태를 바꾸는 일은 보고서
-서비스가 하고, 이 서비스는 상태를 바꾸지 않는다. 보고서 승인 API는 Agent를 시작하지 않는다
-(명세: RCA 보고서 승인은 CAPA 초안을 만들지 않는다) — 화면이 `POST /capa/{id}/agent`를 부른다.
-모든 동작은 이 배치의 품질 담당자만 할 수 있다 (403).
+서비스가 하고, 이 서비스는 상태를 바꾸지 않는다. HTTP로 여는 것은 `POST /capa/{id}`(자동 흐름
+다시 시작)뿐이고, 나머지는 자동으로 돈다 (사람의 단계별 검토 없음).
 
 ```
-[RCA 보고서 승인] → CAPA 보고서 작성 중 → POST …/agent
+[RCA 보고서 승인] → CAPA 보고서 작성 중 → start_after_rca → start_auto
 안 하나(원인 × CA/PA) = 흐름 그래프 thread 하나 (app/agents/capa/graph.py)
-  초안 → 검토 대기 ─ 승인 → 평가 계획 → 검토 대기 ─ 승인 → 조치 대기
-                └ 반려(사유) → 다시 작성 (새 버전)
-POST /capa/{id} → 모든 안이 초안·평가 계획 승인 → capa_plan + capa_action (= CAPA 보고서 초안)
-[CAPA 보고서 승인] → CAPA 진행 중 (조치 완료로 가정) → POST …/agent
-  조치 대기 → 유효성 평가(조치 후 배치) → 검토 대기 ─ 승인 → 끝
+  초안 → 검토 대기 ─ 자동 승인 → 평가 계획 → 검토 대기 ─ 자동 승인 → 조치 대기
+  → capa_plan + capa_action (= CAPA 보고서, 담당자·부서·기한은 기본값, PATCH로 고친다)
+[CAPA 보고서 승인] → CAPA 진행 중 → 조치 수행 결과가 DB에 기록됨
+  watch_capa_actions: 모든 capa_action이 완료 → evaluate_done_actions → start_auto
+  조치 대기 → 유효성 평가(조치 후 배치) → 자동 승인 → 끝
   안 승인: capa_action 평가 결과·판정 + capa_eval_batch
   모든 안 승인: capa_effectiveness_review 초안 (종합 판정·근거 요약, 평가 의견은 사람이)
 [유효성 평가 완료] → 완료보고서 작성 중 (보고서 서비스)
 ```
-- 흐름이 어디까지 왔는지는 thread(checkpointer)가, 사람의 결정은 검토 이력이 정본이다.
-  둘이 어긋나면(워커가 중간에 죽음) `start`가 `plan_flow`로 맞춘다.
-- 사람의 결정은 `expected_revision`이 현재 검토 대기 버전과 같고 흐름이 그 버전에서 멈춰 있을 때만
-  받는다. 같은 버전을 두 화면에서 처리하면 먼저 저장한 쪽만 반영되고 나머지는 409.
+- 흐름이 어디까지 왔는지는 thread(checkpointer)가, 결정은 검토 이력이 정본이다. 둘이 어긋나면
+  (워커가 중간에 죽음) 다음 시작이 `plan_flow`로 맞춘다. 자동 승인은 `reviewer_id` NULL로 남는다.
+- 작성에 실패한 안은 `AUTO_ROUNDS` 안에서 한 번 더 쓰고, 그래도 안 되면 멈춘다 → `POST /capa/{id}`.
+- `start`·`approve`·`reject`(사람 검토)는 HTTP로 열지 않는다 (명세에 없음). 테스트·운영 도구용.
 - 트랜잭션: 요청 단위 세션을 쓰지 않고 단계마다 `Database.transaction()`으로 짧게 연다.
   LLM이 도는 동안 트랜잭션을 열어 두지 않는다. 같은 발생보고서의 변경은 행 잠금으로 순서를 맞춘다.
-- 조치 진행 상태(capa_action.status)는 쓰지 않는다. 알림도 만들지 않는다.
+- 조치 진행 상태(capa_action.status)는 쓰지 않는다. 알림: CAPA 보고서를 만들면 `CAPA 보고서`(품질
+  담당자), 유효성 평가 보고서가 나오면 `유효성 평가 보고서`(공정 엔지니어·품질 담당자).
 """
 
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass
+from datetime import date, timedelta
 from typing import Any, Literal, NamedTuple
 from uuid import UUID, uuid4
 
@@ -43,6 +44,7 @@ from app.agents.capa.state import CONTEXT_KEY
 from app.agents.capa.write import MAX_TOOL_CALLS_KEY
 from app.core.config import Settings
 from app.core.exceptions import (
+    AppError,
     CapaConflictError,
     CapaInputError,
     CapaNotFoundError,
@@ -51,9 +53,18 @@ from app.core.exceptions import (
 from app.core.llm_models import AllModelEnum
 from app.core.logging_config import bind_log_context
 from app.db import Database
-from app.models import CapaActionRevision, CapaAgentRun, IncidentReport, RcaReport, RcaRootCause
+from app.models import (
+    CapaActionRevision,
+    CapaAgentRun,
+    CapaPlan,
+    IncidentReport,
+    RcaReport,
+    RcaRootCause,
+)
+from app.models.incident import CAPA_ACTION_DONE
 from app.repositories.capa_agent_repository import CapaAgentRepository
 from app.repositories.incident_repository import IncidentRepository
+from app.repositories.notification_repository import NotificationRepository
 from app.repositories.rca_repository import RcaRepository
 from app.schemas.agent import EndUser
 from app.schemas.auth import UserProfile
@@ -86,6 +97,7 @@ from app.schemas.capa_review import (
     CapaRunAccepted,
     CapaStartRequest,
     CapaTaskProgress,
+    FinalizeActionRequest,
     FinalizeRequest,
     RejectRequest,
     RevisionEvent,
@@ -93,6 +105,7 @@ from app.schemas.capa_review import (
     StageReview,
 )
 from app.schemas.investigation import EvidenceRef
+from app.schemas.notification import CAPA_REPORT, EFFECTIVENESS_REPORT, NotificationType
 from app.services import report_workflow as wf
 from app.services.agent_service import AgentService, ThreadState
 from app.services.background import (
@@ -103,11 +116,15 @@ from app.services.background import (
     watch_snapshots,
 )
 from app.services.investigation_context_service import InvestigationContextService
+from app.services.notification_service import build_report_text
 
 logger = logging.getLogger(__name__)
 
 AGENT_ID = "capa"
 # 쓰는 동안 같은 안이 다른 실행에서 이미 검토 대기·승인됐다.
+ALREADY_RUNNING = "이미 CAPA Agent가 작성 중입니다."
+NOTHING_TO_WRITE = "CAPA Agent가 할 일이 없습니다 (이미 CAPA 보고서가 있거나 모두 처리됨)."
+FINALIZED = "이미 CAPA 보고서가 만들어졌습니다."
 SKIPPED_REASON = "이미 검토 대기·승인된 안이 있어 저장하지 않음"
 WRITING_STATUSES = (wf.CAPA_WRITING,)
 """초안·평가 계획 작성·결정, 확정을 받는 사건 상태 (RCA 보고서 승인 뒤, CAPA 보고서 승인 전)."""
@@ -115,6 +132,15 @@ EVAL_STATUSES = (wf.CAPA_RUNNING,)
 """유효성 평가 작성·결정을 받는 사건 상태 (CAPA 보고서 승인 = 조치 완료로 가정한 뒤)."""
 START_STATUSES = WRITING_STATUSES + EVAL_STATUSES
 WAITING, APPROVED, REJECTED = "검토 대기", "승인", "반려"
+AUTO_ROUNDS = 4
+"""자동 흐름 한 번의 최대 실행 수: 초안 → 평가 계획 → 조치 대기(또는 평가 → 끝)
++ 실패한 안 재작성 1번."""
+AUTO_DUE_DAYS = 30
+"""자동 확정 조치의 완료 기한 = 오늘 + 30일."""
+AUTO_USER = "capa-auto"
+"""사람 요청이 아닌 자동 실행의 트레이싱 사용자."""
+ACTION_POLL_SECONDS = 30.0
+"""조치 완료 감지 간격."""
 
 CONTENT_FIELDS = tuple(k for k in RevisionFields.model_fields if k != "evidence")
 """검토 이력의 내용 칸 (`capa_action_revision`의 같은 이름 열)."""
@@ -391,19 +417,24 @@ class CapaAgentService:
             raise IncidentNotFoundError(incident_id)
         report = await rca.get_report(incident_id)
         if report is None:
-            raise CapaNotFoundError(incident_id, "RCA report")
+            raise CapaNotFoundError(incident_id, "RCA 보고서")
         return incident, report, await rca.list_root_causes(report.rca_id)
 
     @staticmethod
-    def _require(incident: IncidentReport, profile: UserProfile, statuses: tuple[str, ...]) -> None:
-        """이 배치의 품질 담당자(403)가 허용된 상태(409)에서만 한다. 보고서 화면과 같은 규칙."""
-        wf.require_assignee(
-            profile, wf.ROLE_QA, engineer_id=incident.engineer_id, qa_id=incident.qa_id
-        )
+    def _require(
+        incident: IncidentReport, profile: UserProfile | None, statuses: tuple[str, ...]
+    ) -> None:
+        """이 배치의 품질 담당자(403)가 허용된 상태(409)에서만 한다. 보고서 화면과 같은 규칙.
+        `profile`이 없으면(자동 흐름) 상태만 본다."""
+        if profile is not None:
+            wf.require_assignee(
+                profile, wf.ROLE_QA, engineer_id=incident.engineer_id, qa_id=incident.qa_id
+            )
         if incident.status not in statuses:
             raise CapaConflictError(
-                f"Incident {incident.incident_id} is '{incident.status}'; "
-                f"this CAPA step works only in {list(statuses)}"
+                f"'{incident.status}' 상태에서는 이 CAPA 작업을 할 수 없습니다 "
+                f"(가능한 상태: {', '.join(statuses)})",
+                code="capa_invalid_status",
             )
 
     # ── 시작 ─────────────────────────────────────────────────────────────────
@@ -411,11 +442,21 @@ class CapaAgentService:
     async def start(
         self, incident_id: int, request: CapaStartRequest, profile: UserProfile
     ) -> CapaRunAccepted:
-        """할 일이 남은 안의 흐름을 백그라운드로 진행한다: 새 안은 초안부터, 작성에 실패해 멈춘
-        안은 다시 쓰고, CAPA 보고서 승인 뒤(`CAPA 진행 중`, 조치 완료 가정) 조치 대기인 안은
-        유효성 평가를 쓰고, 어긋난 흐름·이력은 맞춘다 (`plan_flow`). 할 일이 없으면 409."""
-        person_id = profile.person_id
+        """할 일이 남은 안의 흐름을 백그라운드로 한 번 진행한다 (사람 검토용).
+        할 일이 없으면 409."""
         self._agent_service.check_runnable(AGENT_ID, request.model)
+        rca_id, accepted, tasks = await self._begin(incident_id, profile)
+        if accepted is None:
+            raise CapaConflictError(NOTHING_TO_WRITE, code="capa_nothing_to_write")
+        self._spawn(incident_id, rca_id, accepted.run, tasks, request.model, profile.person_id)
+        return accepted
+
+    async def _begin(
+        self, incident_id: int, profile: UserProfile | None
+    ) -> tuple[int, CapaRunAccepted | None, list[FlowTask]]:
+        """발생보고서를 잠그고 안마다 할 일을 정해(`plan_flow`) 실행 기록을 만든다. 새 안은
+        초안부터, 작성에 실패해 멈춘 안은 다시 쓰고, `CAPA 진행 중`이면 조치가 모두 완료됐을 때만
+        유효성 평가를 쓴다. 할 일이 없으면 실행 없이 `(rca_id, None, [])`."""
         try:
             async with self._database.transaction() as session:
                 repo = self._repository(session)
@@ -423,12 +464,17 @@ class CapaAgentService:
                 self._require(incident, profile, START_STATUSES)
                 executed = incident.status in EVAL_STATUSES
                 if not causes:
-                    raise CapaInputError(
-                        f"RCA for incident {incident_id} has no adopted root cause"
-                    )
+                    raise CapaInputError("RCA에 채택된 근본원인이 없습니다.")
+                if executed:
+                    actions = await repo.list_actions(report.rca_id)
+                    if not actions or any(r["action"].status != CAPA_ACTION_DONE for r in actions):
+                        raise CapaConflictError(
+                            "CAPA 조치가 모두 끝나야 유효성 평가를 쓸 수 있습니다.",
+                            code="capa_actions_pending",
+                        )
                 await repo.expire_stale_runs(report.rca_id, self._settings.CAPA_RUN_TIMEOUT_SECONDS)
                 if await repo.get_running_run(report.rca_id) is not None:
-                    raise CapaConflictError(f"CAPA for incident {incident_id} is already running")
+                    raise CapaConflictError(ALREADY_RUNNING, code="capa_running")
                 states = group_states(await repo.list_revisions(report.rca_id))
                 keys = [(_cause(row), t) for row in causes for t in ACTION_TYPES]
                 threads = await asyncio.gather(
@@ -440,16 +486,15 @@ class CapaAgentService:
                 )
                 tasks = [task for task in planned if task is not None]
                 if not tasks:
-                    raise CapaConflictError(f"CAPA for incident {incident_id} has nothing to write")
+                    return report.rca_id, None, []
                 run = await repo.insert_run(report.rca_id, uuid4())
                 accepted = CapaRunAccepted(
                     incident_id=incident_id, rca_id=report.rca_id, run=_run(run)
                 )
         except IntegrityError as exc:  # 다른 워커와 동시에 시작 (run_no UNIQUE)
             _raise_unless_unique(exc)
-            raise CapaConflictError(f"CAPA for incident {incident_id} is already running") from exc
-        self._spawn(incident_id, accepted.rca_id, accepted.run, tasks, request.model, person_id)
-        return accepted
+            raise CapaConflictError(ALREADY_RUNNING, code="capa_running") from exc
+        return accepted.rca_id, accepted, tasks
 
     def _spawn(
         self,
@@ -491,7 +536,7 @@ class CapaAgentService:
                 async with self._database.transaction() as session:
                     report = await self._rca_repository(session).get_report(incident_id)
                     if report is None:  # start가 확인한 뒤 지워졌다
-                        raise CapaNotFoundError(incident_id, "RCA report")
+                        raise CapaNotFoundError(incident_id, "RCA 보고서")
                     contexts = self._context_service(session)
                     # 유효성 평가: 일탈 배치 다음 배치를 조치 후 배치로 보고 표에도 넣는다
                     after: list[dict[str, Any]] = []
@@ -671,6 +716,182 @@ class CapaAgentService:
     async def _finish_safely(self, run_id: UUID, status: str, text: str) -> None:
         await finish_safely(self._database, self._repository, run_id, status, text)
 
+    # ── 자동 흐름 (사람의 단계별 검토 없음) ─────────────────────────────────
+
+    async def start_auto(
+        self,
+        incident_id: int,
+        profile: UserProfile | None = None,
+        model: AllModelEnum | None = None,
+    ) -> CapaRunAccepted:
+        """쓰기 → 검토 대기를 바로 승인 → 다음 단계 …를 백그라운드로 끝까지 (`AUTO_ROUNDS`번까지).
+        `CAPA 보고서 작성 중`이면 평가 계획까지 쓴 뒤 CAPA 보고서(capa_plan + capa_action)를 만들고,
+        `CAPA 진행 중`이면(조치가 모두 완료) 유효성 평가를 쓴다. 검사(404·403·409)는 바로 한다.
+        쓸 안이 없고 확정만 남았으면 바로 확정하고 `run`은 null."""
+        self._agent_service.check_runnable(AGENT_ID, model)
+        rca_id, accepted, tasks = await self._begin(incident_id, profile)
+        if accepted is None:
+            if not await self._finalize_auto(incident_id):
+                raise CapaConflictError(NOTHING_TO_WRITE, code="capa_nothing_to_write")
+            return CapaRunAccepted(incident_id=incident_id, rca_id=rca_id, run=None)
+        end_user = (
+            EndUser(id=str(profile.person_id), source="auth")
+            if profile is not None
+            else EndUser(id=AUTO_USER, source="anonymous")
+        )
+        self._runs.spawn(
+            rca_id, self._auto(incident_id, rca_id, (accepted, tasks), model, end_user)
+        )
+        return accepted
+
+    async def start_after_rca(self, incident_id: int) -> None:
+        """RCA 보고서 승인이 커밋된 뒤 부른다. 실패해도 승인은 그대로다
+        (`POST /capa/{id}`로 다시)."""
+        try:
+            await self.start_auto(incident_id)
+        except Exception as exc:  # 승인 응답을 깨지 않는다
+            logger.warning(
+                "capa auto start failed",
+                extra={"incident_id": incident_id, "error_type": type(exc).__name__},
+            )
+
+    async def evaluate_done_actions(self) -> list[int]:
+        """조치가 모두 완료된 `CAPA 진행 중` 사건의 유효성 평가를 시작한다. 시작한 사건 ID.
+
+        평가 이력이 없고 마지막 실행이 실패하지 않은 사건만 본다
+        (실패하면 `POST /capa/{id}`로 다시).
+        """
+        async with self._database.transaction() as session:
+            ready = await self._repository(session).list_ready_for_evaluation(wf.CAPA_RUNNING)
+        started = []
+        for incident_id in ready:
+            try:
+                await self.start_auto(incident_id)
+                started.append(incident_id)
+            except AppError as exc:  # 그 사이 다른 워커가 시작 등
+                logger.info(
+                    "capa evaluation not started",
+                    extra={"incident_id": incident_id, "error_type": type(exc).__name__},
+                )
+        return started
+
+    async def _auto(
+        self,
+        incident_id: int,
+        rca_id: int,
+        first: tuple[CapaRunAccepted, list[FlowTask]] | None,
+        model: AllModelEnum | None,
+        end_user: EndUser,
+    ) -> None:
+        bind_log_context(incident_id=incident_id, rca_id=rca_id)
+        try:
+            for _ in range(AUTO_ROUNDS):
+                if first is None:
+                    _, accepted, tasks = await self._begin(incident_id, None)
+                    if accepted is None:
+                        break
+                else:
+                    (accepted, tasks), first = first, None
+                assert accepted.run is not None
+                await self._execute(
+                    incident_id, rca_id, run_id=accepted.run.run_id, tasks=tasks,
+                    model=model, end_user=end_user,
+                )  # fmt: skip
+                if not await self._approve_waiting(incident_id):
+                    break
+            await self._finalize_auto(incident_id)
+        except AppError as exc:  # 그 사이 상태가 바뀜·다른 실행이 돎
+            logger.info("capa auto stopped", extra={"error_type": type(exc).__name__})
+        except Exception as exc:
+            logger.exception("capa auto failed", extra={"error_type": type(exc).__name__})
+
+    async def _approve_waiting(self, incident_id: int) -> bool:
+        """지금 상태에서 받을 수 있는 검토 대기 안을 모두 승인한다 (검토자 없음 = 자동).
+        유효성 평가 승인은 `_decide`처럼 평가 결과를 확정 조치에 쓰고, 다 승인되면
+        보고서 평가 초안."""
+        async with self._database.transaction() as session:
+            repo = self._repository(session)
+            incident, report, causes = await self._load(session, incident_id, lock=True)
+            if incident.status not in START_STATUSES:
+                return False
+            executed = incident.status in EVAL_STATUSES
+            finalized = await repo.get_plan(incident_id) is not None
+            states = group_states(await repo.list_revisions(report.rca_id))
+            approved = 0
+            for key, state in list(states.items()):
+                cause_no, action_type, stage = key
+                if state.status != WAITING or (stage == EVAL) != executed:
+                    continue
+                if finalized and stage != EVAL:
+                    continue
+                decision = await repo.insert_revision(
+                    rca_id=report.rca_id, cause_no=cause_no, action_type=action_type,
+                    stage=stage, status=APPROVED, revision=state.revision,
+                )  # fmt: skip
+                if stage == EVAL:
+                    content = state.content
+                    await repo.save_evaluation(
+                        rca_id=report.rca_id,
+                        cause_no=cause_no,
+                        action_type=action_type,
+                        eval_result=content.eval_result,
+                        effectiveness=content.effectiveness,
+                        judgment_basis=content.judgment_basis,
+                        batches=[(b["step_no"], b["order_id"]) for b in content.eval_batches],
+                    )
+                states[key] = StageState((*state.rows, decision))
+                approved += 1
+            if executed and approved:
+                plan = await _draft_effectiveness_review(repo, incident_id, causes, states)
+                if plan is not None:
+                    await _notify(
+                        session, incident, EFFECTIVENESS_REPORT, plan.capa_no,
+                        [incident.engineer_id, incident.qa_id],
+                    )  # fmt: skip
+        logger.info("capa auto approved", extra={"incident_id": incident_id, "count": approved})
+        return approved > 0
+
+    async def _finalize_auto(self, incident_id: int) -> bool:
+        """초안·평가 계획이 모두 승인됐고 확정 전이면 기본값으로 CAPA 보고서를 만든다.
+        담당자 = 공정 엔지니어(없으면 품질 담당자), 부서 = 발생보고서 부서(없으면 RCA 보고서 부서),
+        기한 = 오늘 + `AUTO_DUE_DAYS`일, 합격기준 = Agent 제안. 모두 `PATCH /capa/{id}`로 고친다."""
+        async with self._database.transaction() as session:
+            repo = self._repository(session)
+            incident, report, causes = await self._load(session, incident_id, lock=False)
+            if incident.status not in WRITING_STATUSES or not causes:
+                return False
+            if await repo.get_plan(incident_id) is not None:
+                return False
+            states = group_states(await repo.list_revisions(report.rca_id))
+        keys = [(c.cause_no, t) for c in causes for t in ACTION_TYPES]
+        if any(
+            states.get((n, t, stage), StageState()).status != APPROVED
+            for n, t in keys
+            for stage in (DRAFT, PLAN)
+        ):
+            return False
+        assignee = incident.engineer_id or incident.qa_id
+        department = incident.department or report.department
+        if assignee is None or not department:
+            logger.warning(
+                "capa not finalized",
+                extra={"incident_id": incident_id, "reason": "no assignee or department"},
+            )
+            return False
+        due = date.today() + timedelta(days=AUTO_DUE_DAYS)
+        request = FinalizeRequest(
+            actions=[
+                FinalizeActionRequest(
+                    action_type=t, cause_no=n, department=department, due_date=due,
+                    assignee_id=assignee,
+                    acceptance_criteria=states[(n, t, PLAN)].content.acceptance_criteria,
+                )
+                for n, t in keys
+            ]
+        )  # fmt: skip
+        await self._finalize(incident_id, request, owner_id=incident.qa_id or assignee)
+        return True
+
     # ── 승인·반려 ────────────────────────────────────────────────────────────
 
     async def approve(
@@ -738,17 +959,19 @@ class CapaAgentService:
                 finalized = await repo.get_plan(incident_id) is not None
                 row = next((c for c in causes if c.cause_no == cause_no), None)
                 if row is None:
-                    raise CapaNotFoundError(incident_id, f"cause {cause_no}")
+                    raise CapaNotFoundError(incident_id, f"근본원인 R{cause_no}")
                 states = group_states(await repo.list_revisions(report.rca_id))
                 state = states.get((cause_no, action_type, stage), StageState())
                 if state.status != WAITING:
                     raise CapaConflictError(
-                        f"{action_type} R{cause_no} {stage} is not waiting for review"
+                        f"검토 대기 중인 안이 아닙니다: R{cause_no} {action_type} {stage}",
+                        code="capa_not_waiting",
                     )
                 if state.revision != expected_revision:
                     raise CapaConflictError(
-                        f"{action_type} R{cause_no} {stage} is at v{state.revision}, "
-                        f"not v{expected_revision}"
+                        f"다른 버전입니다: R{cause_no} {action_type} {stage} "
+                        f"(현재 v{state.revision}, 요청 v{expected_revision})",
+                        code="capa_stale_revision",
                     )
                 # 잠금 안에서 읽는다: 멈춘 곳과 이력을 같은 시점에 봐야 결정이 흐름과
                 # 어긋나지 않는다. checkpoint 1번이라 잠금은 짧다 (_execute는 N개라 밖에서).
@@ -757,14 +980,16 @@ class CapaAgentService:
                     "review", stage, expected_revision,
                 ):  # fmt: skip
                     raise CapaConflictError(
-                        f"{action_type} R{cause_no} {stage} v{expected_revision} "
-                        "is not waiting in the CAPA flow"
+                        "CAPA 흐름이 이 안에서 멈춰 있지 않습니다: "
+                        f"R{cause_no} {action_type} {stage} v{expected_revision}",
+                        code="capa_flow_mismatch",
                     )
                 if not _same_content(pause, state.content):
                     # 흐름이 이어 갈 안이 사람이 본 버전과 다르다. start가 이력으로 다시 세운다
                     raise CapaConflictError(
-                        f"{action_type} R{cause_no} {stage} v{expected_revision} "
-                        "differs from the CAPA flow; start again to restore it"
+                        "CAPA 흐름의 안이 검토 이력과 다릅니다. 다시 시작해 맞춰 주세요: "
+                        f"R{cause_no} {action_type} {stage} v{expected_revision}",
+                        code="capa_flow_mismatch",
                     )
                 decision = await repo.insert_revision(
                     rca_id=report.rca_id,
@@ -800,11 +1025,17 @@ class CapaAgentService:
                 states[(cause_no, action_type, stage)] = StageState((*state.rows, decision))
                 review = _action_review(row, action_type, states, confirmed=finalized)
                 if stage == EVAL and status == APPROVED:
-                    await _draft_effectiveness_review(repo, incident_id, causes, states)
+                    plan = await _draft_effectiveness_review(repo, incident_id, causes, states)
+                    if plan is not None:
+                        await _notify(
+                            session, incident, EFFECTIVENESS_REPORT, plan.capa_no,
+                            [incident.engineer_id, incident.qa_id],
+                        )  # fmt: skip
         except IntegrityError as exc:  # 같은 순번을 다른 요청이 먼저 저장
             _raise_unless_unique(exc)
             raise CapaConflictError(
-                f"{action_type} R{cause_no} {stage} was already decided"
+                f"이미 결정된 안입니다: R{cause_no} {action_type} {stage}",
+                code="capa_stale_revision",
             ) from exc
         if follow_up is not None:
             rca_id, run, task = follow_up
@@ -829,14 +1060,28 @@ class CapaAgentService:
     async def finalize(
         self, incident_id: int, request: FinalizeRequest, profile: UserProfile
     ) -> CapaPlanResponse:
+        """사람이 담당자·부서·기한·합격기준을 정해 확정한다 (테스트·운영 도구용)."""
+        return await self._finalize(
+            incident_id, request, owner_id=profile.person_id, profile=profile
+        )
+
+    async def _finalize(
+        self,
+        incident_id: int,
+        request: FinalizeRequest,
+        *,
+        owner_id: int,
+        profile: UserProfile | None = None,
+    ) -> CapaPlanResponse:
         """모든 CA·PA가 초안·평가 계획 승인을 마쳤을 때 담당자·부서·기한·합격기준을 받아
         capa_plan + capa_action(= CAPA 보고서 초안)을 만든다.
 
         보고서 화면(`GET/PATCH /capa/{incident_id}`)에서 고친 뒤 CAPA 보고서를 승인하면
-        `CAPA 진행 중`이 되고, 조치 완료로 가정해 유효성 평가가 시작된다 (흐름의 조치 대기 → 평가).
+        `CAPA 진행 중`이 되고, 조치가 모두 완료되면 유효성 평가가 시작된다
+        (흐름의 조치 대기 → 평가).
         조치 진행 상태(capa_action.status)는 쓰지 않는다 (실제 수행 기록은 DB에 따로 남는다).
         """
-        person_id = profile.person_id
+        person_id = owner_id
         try:
             async with self._database.transaction() as session:
                 repo = self._repository(session)
@@ -844,14 +1089,14 @@ class CapaAgentService:
                 self._require(incident, profile, WRITING_STATUSES)
                 rca_id = report.rca_id
                 if await repo.get_plan(incident_id) is not None:
-                    raise CapaConflictError(f"CAPA for incident {incident_id} is already finalized")
+                    raise CapaConflictError(FINALIZED, code="capa_finalized")
 
                 wanted = {(c.cause_no, t) for c in causes for t in ACTION_TYPES}
                 given = {(a.cause_no, a.action_type) for a in request.actions}
                 if given != wanted:
                     raise CapaInputError(
-                        "finalize needs every adopted cause × action type once; "
-                        f"missing {sorted(wanted - given)}, unexpected {sorted(given - wanted)}"
+                        "채택된 원인마다 시정·예방조치를 하나씩 넣어야 합니다 "
+                        f"(빠짐: {_keys(wanted - given)}, 남음: {_keys(given - wanted)})"
                     )
                 states = group_states(await repo.list_revisions(rca_id))
                 not_ready = [
@@ -862,13 +1107,16 @@ class CapaAgentService:
                     != APPROVED
                 ]
                 if not_ready:
-                    raise CapaConflictError(f"not approved yet: {not_ready}")
+                    raise CapaConflictError(
+                        f"아직 승인되지 않은 안이 있습니다: {', '.join(not_ready)}",
+                        code="capa_not_approved",
+                    )
                 known = await IncidentRepository(session).existing_people(
                     [a.assignee_id for a in request.actions] + [person_id]
                 )
                 unknown = sorted({a.assignee_id for a in request.actions} - known)
                 if unknown:
-                    raise CapaInputError(f"assignee not found: {unknown}")
+                    raise CapaInputError(f"없는 담당자입니다: {', '.join(map(str, unknown))}")
 
                 plan = await repo.insert_plan(
                     rca_id=rca_id,
@@ -898,6 +1146,7 @@ class CapaAgentService:
                         }
                     )
                 await repo.insert_actions(rows)
+                await _notify(session, incident, CAPA_REPORT, plan.capa_no, [incident.qa_id])
                 response = CapaPlanResponse(
                     capa_id=plan.capa_id,
                     capa_no=plan.capa_no,
@@ -910,11 +1159,10 @@ class CapaAgentService:
             _raise_unless_unique(exc)
             if _constraint(exc) == "capa_plan_capa_no_key":
                 raise CapaConflictError(
-                    f"CAPA number {capa_number(report.rca_no)} is already used by another plan"
+                    f"CAPA 번호 {capa_number(report.rca_no)}를 다른 계획이 이미 씁니다.",
+                    code="capa_finalized",
                 ) from exc
-            raise CapaConflictError(
-                f"CAPA for incident {incident_id} is already finalized"
-            ) from exc
+            raise CapaConflictError(FINALIZED, code="capa_finalized") from exc
         logger.info(
             "capa finalized", extra={"incident_id": incident_id, "actions": response.action_count}
         )
@@ -957,7 +1205,7 @@ class CapaAgentService:
     ) -> tuple[ProgressKey, CapaProgressResponse]:
         marker = await repo.progress_marker(rca_id)
         if marker is None:
-            raise CapaNotFoundError(incident_id, "CAPA run")
+            raise CapaNotFoundError(incident_id, "CAPA 실행 기록")
         latest = await repo.get_latest_run(rca_id)
         running = await repo.list_running_runs(rca_id)
         key = (marker["statuses"], marker["n_steps"])
@@ -1039,20 +1287,21 @@ async def _draft_effectiveness_review(
     incident_id: int,
     causes: Sequence[RcaRootCause],
     states: dict[StageKey, StageState],
-) -> None:
+) -> CapaPlan | None:
     """모든 안의 유효성 평가가 승인되면 보고서 단위 평가(`capa_effectiveness_review`) 초안을
-    채운다. 품질 담당자가 이미 쓴 칸과 완료된 평가는 건드리지 않고, 평가 의견은 사람이 쓴다."""
+    채운다. 품질 담당자가 이미 쓴 칸과 완료된 평가는 건드리지 않고, 평가 의견은 사람이 쓴다.
+    초안을 쓸 수 있었으면(= 유효성 평가 보고서가 나왔으면) 그 CAPA 계획, 아니면 None."""
     keys = [(c.cause_no, t) for c in causes for t in ACTION_TYPES]
     approved = [states.get((n, t, EVAL), StageState()) for n, t in keys]
     if any(s.status != APPROVED for s in approved):
-        return
+        return None
     plan = await reports.get_plan(incident_id)
     if plan is None:  # 평가는 확정 뒤에만 승인된다
-        return
+        return None
     current = await reports.get_review(plan.capa_id)
     review = current["review"] if current else None
     if review is not None and review.approved_at is not None:
-        return
+        return None
     contents = [s.content for s in approved]
     draft = {
         "evidence_summary": "\n".join(
@@ -1064,6 +1313,41 @@ async def _draft_effectiveness_review(
     values = {k: v for k, v in draft.items() if getattr(review, k, None) is None}
     if values:
         await reports.upsert_review(plan.capa_id, values)
+    return plan
+
+
+async def _notify(
+    session: AsyncSession,
+    incident: IncidentReport,
+    notification_type: NotificationType,
+    document_no: str,
+    recipients: Sequence[int | None],
+) -> None:
+    """보고서 검토 요청 알림 (`RCA 보고서` 알림과 같은 모양). 담당자가 비어 있으면 건너뛰고,
+    같은 사건에 다시 보내도 수신자마다 1건 (`notification_dedup_key`)."""
+    people = [p for p in dict.fromkeys(recipients) if p is not None]
+    if not people:
+        return
+    row = await IncidentRepository(session).get_row(incident.incident_id)
+    title, summary = build_report_text(
+        batch_no=row["batch_no"],
+        process_name=row["process_name"],
+        document_no=document_no,
+        notification_type=notification_type,
+    )
+    await NotificationRepository(session).insert_ignore_duplicates(
+        [
+            {
+                "notification_type": notification_type,
+                "title": title,
+                "summary": summary,
+                "order_id": incident.order_id,
+                "step_no": incident.step_no,
+                "recipient_id": person_id,
+            }
+            for person_id in people
+        ]
+    )
 
 
 def _eval_batch_row(row: dict[str, Any]) -> dict[str, Any]:
@@ -1076,6 +1360,11 @@ def _eval_batch_row(row: dict[str, Any]) -> dict[str, Any]:
         "yield_pct": float(row["yield_pct"]),
         "yield_lower_limit": float(limit) if limit is not None else None,
     }
+
+
+def _keys(keys: Iterable[tuple[int, str]]) -> str:
+    """(원인 번호, 조치 유형) → "R1 시정조치, …". 없으면 "없음"."""
+    return ", ".join(f"R{n} {t}" for n, t in sorted(keys)) or "없음"
 
 
 def capa_number(rca_no: str) -> str:
@@ -1177,7 +1466,7 @@ def fold_progress(
     대상은 실행 중인 실행들과 가장 최근 실행이다. 같은 안은 실행 순서대로 나중 기록이 이긴다.
     """
     if latest is None:
-        raise CapaNotFoundError(incident_id, "CAPA run")
+        raise CapaNotFoundError(incident_id, "CAPA 실행 기록")
     runs = {r.run_id: r for r in (*running, latest)}
     states: dict[StageKey, str] = {}
     for run in sorted(runs.values(), key=lambda r: r.run_no):
@@ -1223,3 +1512,19 @@ def fold_progress(
         run=_run(latest, latest_elapsed_sec),
         tasks=tasks,
     )
+
+
+async def watch_capa_actions(
+    service: CapaAgentService, interval: float = ACTION_POLL_SECONDS
+) -> None:
+    """lifespan 태스크: `interval`초마다 조치가 모두 완료된 사건을 찾아 유효성 평가를 시작한다.
+
+    ponytail: DB 폴링. 감지가 늦어도 되는 일이라 충분하다.
+    즉시성이 필요하면 조치를 저장하는 쪽에서 바로 부른다.
+    """
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            await service.evaluate_done_actions()
+        except Exception as exc:  # DB 일시 장애 등. 다음 주기에 다시 본다
+            logger.warning("capa action check failed", extra={"error_type": type(exc).__name__})

@@ -354,6 +354,12 @@ def _metrics(
     return cards
 
 
+def _detail(*parts: tuple[str, Any, str]) -> str | None:
+    """값이 있는 항목만 잇는다 ("불량 None" 대신 생략). 전부 없으면 null."""
+    shown = [f"{name} {value}{unit}" for name, value, unit in parts if value is not None]
+    return ", ".join(shown) or None
+
+
 def _evidence(
     points: list[dict[str, Any]],
     incident: IncidentReport,
@@ -371,7 +377,9 @@ def _evidence(
                 kind="batch_record",
                 label=f"{p['batch_no']} {row['process_name']} 수율 기록",
                 ref=ref,
-                detail=f"수율 {p['yield_pct']}%, 하한 {p['yield_lower_limit']}%",
+                detail=_detail(
+                    ("수율", p["yield_pct"], "%"), ("하한", p["yield_lower_limit"], "%")
+                ),
             )
         )
         items.append(
@@ -379,7 +387,9 @@ def _evidence(
                 kind="loss_record",
                 label=f"{p['batch_no']} {row['process_name']} 손실 기록",
                 ref=f"{ref}:loss",
-                detail=f"시동 폐기 {p['startup_waste_count']}, 불량 {p['reject_count']}",
+                detail=_detail(
+                    ("시동 폐기", p["startup_waste_count"], ""), ("불량", p["reject_count"], "")
+                ),
             )
         )
     if row["rca_no"]:

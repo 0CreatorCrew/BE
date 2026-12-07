@@ -108,7 +108,7 @@ def test_plan_draft_needs_every_evaluation_field() -> None:
 
 def test_capa_errors_map_to_http_status() -> None:
     assert _status_for(CapaNotFoundError(1)) == 404
-    assert _status_for(CapaConflictError("busy")) == 409
+    assert _status_for(CapaConflictError("busy", code="capa_running")) == 409
     assert _status_for(CapaInputError("no assignee")) == 422
     # 기존 매핑은 그대로
     assert _status_for(ProductNotFoundError(1)) == 404

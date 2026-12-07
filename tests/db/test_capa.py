@@ -5,6 +5,7 @@
 """
 
 import asyncio
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from uuid import uuid4
 
@@ -36,6 +37,7 @@ from app.models import (
     IncidentReport,
     ManufacturingOrder,
     MoStep,
+    Notification,
     People,
     RcaReport,
     RcaRootCause,
@@ -170,7 +172,7 @@ async def prepare(
         await session.execute(
             update(IncidentReport)
             .where(IncidentReport.incident_id == INCIDENT)
-            .values(status=status, qa_id=REVIEWER)
+            .values(status=status, qa_id=REVIEWER, engineer_id=ASSIGNEE, department="생산1팀")
         )
         report = RcaReport(
             rca_no=RCA_NO,
@@ -223,6 +225,14 @@ async def add_later_batches(db: Database, yields: list[float]) -> list[str]:
             for i, (oid, y) in enumerate(zip(orders, yields, strict=True))
         )  # fmt: skip
     return [f"B{oid}" for oid in orders]
+
+
+@contextmanager
+def conflict(code: str):
+    """409. 화면은 문구가 아니라 `code`로 원인을 구별한다."""
+    with pytest.raises(CapaConflictError) as caught:
+        yield caught
+    assert caught.value.code == code, caught.value.code
 
 
 async def set_status(db: Database, status: str) -> None:
@@ -336,7 +346,7 @@ async def test_start_writes_a_draft_for_every_cause_and_action_type(database: Da
 async def test_start_only_when_rca_has_handed_over(database: Database, status: str) -> None:
     await prepare(database, status=status)
     service, _, _ = make_service(database)
-    with pytest.raises(CapaConflictError, match="works only"):
+    with conflict("capa_invalid_status"):
         await service.start(INCIDENT, CapaStartRequest(), QA)
     assert await count(database, CapaAgentRun) == 0
 
@@ -362,7 +372,7 @@ async def test_start_input_errors(database: Database) -> None:
         await service.start(999, CapaStartRequest(), QA)
 
     await prepare(database, causes=())
-    with pytest.raises(CapaInputError, match="no adopted root cause"):
+    with pytest.raises(CapaInputError, match="채택된 근본원인이 없습니다"):
         await service.start(INCIDENT, CapaStartRequest(), QA)
 
 
@@ -370,7 +380,7 @@ async def test_start_without_an_rca_report_is_not_found(database: Database) -> N
     await _seed(database)
     await set_status(database, "CAPA 보고서 작성 중")
     service, _, _ = make_service(database)
-    with pytest.raises(CapaNotFoundError, match="RCA report"):
+    with pytest.raises(CapaNotFoundError, match="RCA 보고서"):
         await service.start(INCIDENT, CapaStartRequest(), QA)
 
 
@@ -380,7 +390,7 @@ async def test_running_run_blocks_start_until_it_goes_stale(database: Database) 
     async with database.transaction() as session:
         await CapaAgentRepository(session).insert_run(rca_id, uuid4())
 
-    with pytest.raises(CapaConflictError, match="already running"):
+    with conflict("capa_running"):
         await service.start(INCIDENT, CapaStartRequest(), QA)
 
     # 워커가 죽어 running으로 남은 실행은 시간이 지나면 실패로 정리되고 새로 시작된다
@@ -400,7 +410,7 @@ async def test_start_with_nothing_left_to_write_is_a_conflict(database: Database
     rca_id = await prepare(database)
     service, runs, _ = make_service(database)
     await start_and_wait(service, runs, rca_id)
-    with pytest.raises(CapaConflictError, match="nothing to write"):
+    with conflict("capa_nothing_to_write"):
         await service.start(INCIDENT, CapaStartRequest(), QA)
 
 
@@ -444,23 +454,23 @@ async def test_stale_or_repeated_decisions_are_conflicts(database: Database) -> 
     service, runs, _ = make_service(database)
     await start_and_wait(service, runs, rca_id)
 
-    with pytest.raises(CapaConflictError, match="v1, not v2"):
+    with conflict("capa_stale_revision"):
         await service.approve(
             INCIDENT, "시정조치", 1, "초안", ApproveRequest(expected_revision=2), QA
         )
     # 초안이 승인되기 전에는 평가 계획을 처리할 수 없다
-    with pytest.raises(CapaConflictError, match="not waiting"):
+    with conflict("capa_not_waiting"):
         await service.approve(
             INCIDENT, "시정조치", 1, "평가 계획", ApproveRequest(expected_revision=1), QA
         )
     await service.approve(INCIDENT, "시정조치", 1, "초안", ApproveRequest(expected_revision=1), QA)
-    with pytest.raises(CapaConflictError, match="not waiting"):  # 두 번째 화면의 같은 요청
+    with conflict("capa_not_waiting"):  # 두 번째 화면의 같은 요청
         await service.reject(
             INCIDENT, "시정조치", 1, "초안",
             RejectRequest(expected_revision=1, reason="늦은 반려"), QA,
         )  # fmt: skip
     await runs.wait(rca_id)
-    with pytest.raises(CapaNotFoundError, match="cause 9"):
+    with pytest.raises(CapaNotFoundError, match="R9"):
         await service.approve(
             INCIDENT, "시정조치", 9, "초안", ApproveRequest(expected_revision=1), QA
         )
@@ -480,7 +490,7 @@ async def test_decisions_need_the_capa_stage(database: Database) -> None:
     service, runs, _ = make_service(database)
     await start_and_wait(service, runs, rca_id)
     await set_status(database, "RCA 보고서 검토 중")
-    with pytest.raises(CapaConflictError, match="works only"):
+    with conflict("capa_invalid_status"):
         await service.approve(
             INCIDENT, "시정조치", 1, "초안", ApproveRequest(expected_revision=1), QA
         )
@@ -528,7 +538,7 @@ async def test_a_rewritten_version_can_be_approved_only_at_its_own_revision(
     service, runs, _ = make_service(database)
     await start_and_wait(service, runs, rca_id)
     await decide(service, runs, rca_id, 1, "시정조치", "초안", approve=False)
-    with pytest.raises(CapaConflictError, match="v2, not v1"):
+    with conflict("capa_stale_revision"):
         await service.approve(
             INCIDENT, "시정조치", 1, "초안", ApproveRequest(expected_revision=1), QA
         )
@@ -662,11 +672,11 @@ async def test_finalize_creates_the_plan_and_actions_from_approved_versions(
 
     # 확정 뒤 CAPA 보고서 승인 전: 다시 확정할 수 없고, 흐름은 조치 대기라 할 일이 없고,
     # 결정할 안도 없다. RCA도 잠긴다 (has_capa_work)
-    with pytest.raises(CapaConflictError, match="already finalized"):
+    with conflict("capa_finalized"):
         await service.finalize(INCIDENT, finalize_request(), QA)
-    with pytest.raises(CapaConflictError, match="nothing to write"):
+    with conflict("capa_nothing_to_write"):
         await service.start(INCIDENT, CapaStartRequest(), QA)
-    with pytest.raises(CapaConflictError, match="not waiting for review"):
+    with conflict("capa_not_waiting"):
         await service.approve(
             INCIDENT, "시정조치", 1, "초안", ApproveRequest(expected_revision=2), QA
         )
@@ -674,13 +684,23 @@ async def test_finalize_creates_the_plan_and_actions_from_approved_versions(
         assert await RcaRepository(session).has_capa_work(rca_id)
 
 
+async def finish_actions(database: Database) -> None:
+    """조치 수행 결과가 DB에 기록됨 (시나리오: SQL로 넣는다)."""
+    async with database.transaction() as session:
+        await session.execute(
+            update(CapaAction).values(status="완료", actual_done_date=date(2026, 12, 7))
+        )
+
+
 async def approve_capa_report(database: Database, service: CapaAgentService):
-    """보고서 화면의 CAPA 보고서 승인 (→ CAPA 진행 중) 뒤 화면이 CAPA Agent를 시작한다."""
+    """보고서 화면의 CAPA 보고서 승인 (→ CAPA 진행 중) → 조치 수행 결과가 DB에 기록됨(완료)
+    → CAPA Agent가 유효성 평가를 시작한다."""
     async with database.transaction() as session:
         version = (await session.get(IncidentReport, INCIDENT)).updated_at
     approved = await CapaService(database).approve(
         INCIDENT, ReportApproveRequest(version=version), QA
     )
+    await finish_actions(database)
     await service.start(INCIDENT, CapaStartRequest(), QA)
     return approved
 
@@ -707,7 +727,7 @@ async def test_capa_report_approval_evaluates_every_action_with_later_batches(
         assert [b.batch_no for b in a.evaluation.fields.eval_batches] == later
 
     # 초안·평가 계획은 이제 결정할 수 없고, 평가만 받는다
-    with pytest.raises(CapaConflictError, match="works only"):
+    with conflict("capa_invalid_status"):
         await service.approve(
             INCIDENT, "시정조치", 1, "초안", ApproveRequest(expected_revision=1), QA
         )
@@ -717,7 +737,7 @@ async def test_capa_report_approval_evaluates_every_action_with_later_batches(
 
     async with database.transaction() as session:
         actions = list(await session.scalars(select(CapaAction)))
-        assert {(a.effectiveness, a.status) for a in actions} == {("유효", "미착수")}
+        assert {(a.effectiveness, a.status) for a in actions} == {("유효", "완료")}
         assert all(a.eval_result and a.judgment_basis and a.evaluated_at for a in actions)
         assert await count(database, CapaEvalBatch) == 4 * len(later)
         summary = (await session.scalars(select(CapaEffectivenessReview))).one()
@@ -728,7 +748,7 @@ async def test_capa_report_approval_evaluates_every_action_with_later_batches(
     assert incident.status == "CAPA 진행 중"
     review = await service.get_review(INCIDENT)
     assert all(a.evaluation.status == "승인" for a in review.actions)
-    with pytest.raises(CapaConflictError, match="nothing to write"):
+    with conflict("capa_nothing_to_write"):
         await service.start(INCIDENT, CapaStartRequest(), QA)
 
 
@@ -751,13 +771,13 @@ async def test_finalize_needs_every_action_approved_in_both_stages(database: Dat
     service, runs, _ = make_service(database)
     await start_and_wait(service, runs, rca_id)
 
-    with pytest.raises(CapaConflictError, match="not approved yet"):
+    with conflict("capa_not_approved"):
         await service.finalize(INCIDENT, finalize_request(), QA)
 
     for cause_no in CAUSES:  # 초안만 승인하고 평가 계획은 검토 대기
         for action_type in TYPES:
             await decide(service, runs, rca_id, cause_no, action_type, "초안")
-    with pytest.raises(CapaConflictError, match="not approved yet") as caught:
+    with conflict("capa_not_approved") as caught:
         await service.finalize(INCIDENT, finalize_request(), QA)
     assert "평가 계획" in str(caught.value)
     assert await count(database, CapaPlan) == 0 and await count(database, CapaAction) == 0
@@ -771,17 +791,17 @@ async def test_finalize_input_errors_leave_nothing_behind(database: Database) ->
 
     partial = finalize_request()
     partial.actions.pop()
-    with pytest.raises(CapaInputError, match="every adopted cause"):
+    with pytest.raises(CapaInputError, match="하나씩"):
         await service.finalize(INCIDENT, partial, QA)
 
     unknown = finalize_request()
     unknown.actions[0].assignee_id = 999
-    with pytest.raises(CapaInputError, match="assignee not found: \\[999\\]"):
+    with pytest.raises(CapaInputError, match="없는 담당자입니다: 999"):
         await service.finalize(INCIDENT, unknown, QA)
 
     extra = finalize_request()
     extra.actions[0].cause_no = 7
-    with pytest.raises(CapaInputError, match="unexpected"):
+    with pytest.raises(CapaInputError, match="남음: R"):
         await service.finalize(INCIDENT, extra, QA)
     assert await count(database, CapaPlan) == 0 and await count(database, CapaAction) == 0
 
@@ -972,7 +992,7 @@ async def test_decision_needs_the_flow_to_be_waiting_at_that_review(database: Da
     await start_and_wait(service, runs, rca_id)
     await service._agent_service.delete_thread("capa", thread_of(rca_id, 1, "시정조치"))
 
-    with pytest.raises(CapaConflictError, match="not waiting in the CAPA flow"):
+    with conflict("capa_flow_mismatch"):
         await service.approve(
             INCIDENT, "시정조치", 1, "초안", ApproveRequest(expected_revision=1), QA
         )
@@ -1040,7 +1060,7 @@ async def test_decision_on_a_flow_that_differs_from_the_history_is_a_conflict(
             .values(action_desc="사람이 본 안")
         )
 
-    with pytest.raises(CapaConflictError, match="differs from the CAPA flow"):
+    with conflict("capa_flow_mismatch"):
         await decide(service, runs, rca_id, 1, "시정조치", "초안")
     calls = len(scripted.structured_calls)
     await start_and_wait(service, runs, rca_id)  # 이력으로 다시 세운다
@@ -1159,3 +1179,97 @@ async def test_flows_survive_a_restart_with_the_postgres_checkpointer(
     assert [k for k, _ in scripted.structured_calls] == [(1, "시정조치", "평가 계획")]
     assert thread.interrupts[0]["kind"] == "execution"  # 조치 대기도 재시작 뒤에 남는다
     assert thread.values[CONTEXT_KEY] is None  # 큰 컨텍스트는 checkpoint에 남지 않는다
+
+
+# ── 자동 흐름 (RCA 승인 뒤 → CAPA 보고서, 조치 완료 뒤 → 유효성 평가) ──────────
+
+
+async def test_auto_flow_builds_the_capa_report_without_review(database: Database) -> None:
+    rca_id = await prepare(database)
+    service, runs, _ = make_service(database)
+
+    await service.start_after_rca(INCIDENT)  # RCA 보고서 승인 커밋 뒤
+    await runs.wait(rca_id)
+
+    async with database.transaction() as session:
+        plan = await session.scalar(select(CapaPlan))
+        assert plan.capa_no == "CAPA-2021-0102-850" and plan.owner_id == REVIEWER
+        actions = list(await session.scalars(select(CapaAction).order_by(CapaAction.cause_no)))
+        assert len(actions) == len(CAUSES) * len(TYPES)
+        for a in actions:  # 기본값 (보고서 화면에서 고친다)
+            assert (a.assignee_id, a.department) == (ASSIGNEE, "생산1팀")
+            assert a.due_date == date.today() + timedelta(days=30)
+            assert a.acceptance_criteria == "제안: 치핑 폐기량이 줄었는지 확인"
+            assert a.action_desc and a.eval_metric and a.status == "미착수"
+        decisions = list(
+            await session.scalars(
+                select(CapaActionRevision).where(CapaActionRevision.status == "승인")
+            )
+        )
+        assert len(decisions) == len(actions) * 2  # 초안·평가 계획, 검토자 없음 = 자동
+        assert {d.reviewer_id for d in decisions} == {None}
+        incident = await session.get(IncidentReport, INCIDENT)
+        assert incident.status == "CAPA 보고서 작성 중"  # 상태는 보고서 서비스가 바꾼다
+        notices = list(await session.scalars(select(Notification)))
+        assert [(n.notification_type, n.recipient_id) for n in notices] == [
+            ("CAPA 보고서", REVIEWER)
+        ]
+        assert notices[0].title == "CAPA 보고서 검토 요청, Batch B8"
+        assert notices[0].summary.endswith("CAPA-2021-0102-850 검토를 요청했습니다")
+
+    # 다시 시작해도 할 일이 없다 (이미 만들어짐)
+    with conflict("capa_nothing_to_write"):
+        await service.start_auto(INCIDENT, QA)
+    # 실패는 승인 응답을 깨지 않는다
+    await service.start_after_rca(999)
+
+
+async def test_auto_flow_waits_for_a_department(database: Database) -> None:
+    rca_id = await prepare(database)
+    async with database.transaction() as session:
+        await session.execute(update(IncidentReport).values(department=None))
+    service, runs, _ = make_service(database)
+    await service.start_auto(INCIDENT)
+    await runs.wait(rca_id)
+    assert await count(database, CapaPlan) == 0  # 부서를 모르면 만들지 않는다
+
+    async with database.transaction() as session:
+        await session.execute(update(IncidentReport).values(department="생산1팀"))
+    accepted = await service.start_auto(INCIDENT, QA)  # POST /capa/{id}: 확정만 남음
+    assert accepted.run is None
+    assert await count(database, CapaPlan) == 1
+
+
+async def test_done_actions_start_the_evaluation(database: Database) -> None:
+    rca_id = await prepare(database)
+    later = await add_later_batches(database, [98.9, 99.2])
+    service, runs, _ = make_service(database)
+    await service.start_auto(INCIDENT)
+    await runs.wait(rca_id)
+    async with database.transaction() as session:
+        version = (await session.get(IncidentReport, INCIDENT)).updated_at
+    await CapaService(database).approve(INCIDENT, ReportApproveRequest(version=version), QA)
+
+    assert await service.evaluate_done_actions() == []  # 조치가 아직 안 끝남
+    with conflict("capa_actions_pending"):
+        await service.start_auto(INCIDENT, QA)
+
+    await finish_actions(database)
+    assert await service.evaluate_done_actions() == [INCIDENT]
+    await runs.wait(rca_id)
+
+    async with database.transaction() as session:
+        actions = list(await session.scalars(select(CapaAction)))
+        assert {a.effectiveness for a in actions} == {"유효"}
+        batches = await session.scalars(select(CapaEvalBatch.order_id).distinct())
+        assert len(list(batches)) == len(later)
+        review = await session.scalar(select(CapaEffectivenessReview))
+        assert review.evidence_summary and review.overall_judgment == "효과적"
+        assert review.review_opinion is None and review.approved_at is None  # 사람이 쓴다
+        notices = await session.scalars(
+            select(Notification.recipient_id)
+            .where(Notification.notification_type == "유효성 평가 보고서")
+            .order_by(Notification.recipient_id)
+        )
+        assert list(notices) == [REVIEWER, ASSIGNEE]  # 품질 담당자, 공정 엔지니어
+    assert await service.evaluate_done_actions() == []  # 한 번만

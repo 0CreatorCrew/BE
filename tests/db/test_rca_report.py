@@ -178,6 +178,7 @@ async def test_submit_notifies_only_assigned_qa(client: AsyncClient, database: D
     assert (await client.get("/api/v1/notifications")).json()["items"] == []
 
 
+@pytest.mark.usefixtures("fake_registry")  # 승인 뒤 자동 시작: CAPA 에이전트 없음 → 로그만
 async def test_qa_approves_rca_report(client: AsyncClient, database: Database) -> None:
     await _prepare(database, status=wf.RCA_REVIEW)
     await login(client, seed.ENGINEER)

@@ -18,7 +18,8 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.db.base import Base
 
 NOTIFICATION_TYPES = ("수율 이상", "수율 일탈")
-"""notification.notification_type 저장값 (incident_report.incident_type과 같은 값).
+"""수율 감지 알림의 notification.notification_type 저장값 (incident_report.incident_type과 같은 값).
+보고서 검토 요청 알림(RCA 보고서·CAPA 보고서·유효성 평가 보고서)은 `app.schemas.notification`.
 화면 이름(수율 이상 → 이상 추세)은 API에서 바꾼다."""
 
 

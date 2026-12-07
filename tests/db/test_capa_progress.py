@@ -2,10 +2,9 @@
 
 진행 SSE는 DB에 저장된 실행 기록(`capa_agent_run`)만 보낸다. 그래서 그래프를 돌리지 않고
 기록을 직접 쌓아(분석 쪽이 하는 일을 흉내) 스냅샷이 기록을 따라가는지 확인한다:
-작성 중 → 안별 상태 변화 → 끝, 겹친 실행, 다시 연결, 멈춘 실행 정리, HTTP 계약.
+작성 중 → 안별 상태 변화 → 끝, 겹친 실행, 다시 연결, 멈춘 실행 정리.
 """
 
-import json
 from collections.abc import AsyncIterator
 from datetime import datetime
 from typing import Any
@@ -13,27 +12,20 @@ from uuid import UUID, uuid4
 
 import anyio
 import pytest
-from httpx import AsyncClient
-from sqlalchemy import text, update
+from sqlalchemy import text
 
 from app.core.config import get_settings
 from app.core.exceptions import CapaNotFoundError
 from app.db import Database
-from app.models import CapaAgentRun, People
+from app.models import CapaAgentRun
 from app.repositories.batch_analysis_repository import BatchAnalysisRepository
 from app.repositories.capa_agent_repository import CapaAgentRepository
 from app.repositories.rca_repository import RcaRepository
 from app.schemas.capa_review import CapaProgressResponse
 from app.services.agent_service import AgentService
-from app.services.capa_agent_service import CapaAgentService, capa_runs, fold_progress
+from app.services.capa_agent_service import CapaAgentService, fold_progress
 from app.services.investigation_context_service import InvestigationContextService
-from tests.db.accounts import password_hash
-from tests.db.test_capa import INCIDENT, REVIEWER, prepare
-from tests.db.test_capa_api import (  # noqa: F401  (autouse 대본 그래프, 로그인 도우미)
-    BASE,
-    scripted_graph,
-    sign_in,
-)
+from tests.db.test_capa import INCIDENT, prepare
 
 pytestmark = pytest.mark.anyio
 
@@ -263,53 +255,7 @@ async def test_a_stale_run_is_closed_when_progress_is_read(database: Database) -
 async def test_progress_needs_a_run(database: Database) -> None:
     await prepare(database)
     service = make_service(database)
-    with pytest.raises(CapaNotFoundError, match="CAPA run"):
+    with pytest.raises(CapaNotFoundError, match="CAPA 실행 기록"):
         await service.watch_progress(INCIDENT)
     with pytest.raises(CapaNotFoundError):
         await service.get_progress(INCIDENT)
-
-
-# ── HTTP ─────────────────────────────────────────────────────────────────────
-
-
-@pytest.fixture
-async def rca_id(database: Database) -> int:
-    rca_id = await prepare(database)
-    async with database.transaction() as session:
-        await session.execute(
-            update(People)
-            .where(People.person_id == REVIEWER)
-            .values(login_id="reviewer", pwd_hash=password_hash(), role="품질 담당자")
-        )
-    return rca_id
-
-
-async def test_progress_endpoints_need_a_login_and_a_run(client: AsyncClient, rca_id: int) -> None:
-    assert (await client.get(f"{BASE}/progress")).status_code == 401
-    assert (await client.get(f"{BASE}/events")).status_code == 401
-    await sign_in(client)
-    assert (await client.get(f"{BASE}/progress")).status_code == 404
-    assert (await client.get(f"{BASE}/events")).status_code == 404  # 스트림이 열리기 전에
-    assert (await client.get("/api/v1/capa/999/agent/progress")).status_code == 404
-
-
-async def test_progress_and_events_after_a_real_run(client: AsyncClient, rca_id: int) -> None:
-    await sign_in(client)
-    assert (await client.post(BASE)).status_code == 202
-    await capa_runs.wait(rca_id)
-
-    body = (await client.get(f"{BASE}/progress")).json()
-    assert body["writing"] is False and body["run"]["status"] == "done"
-    assert [(t["cause_label"], t["code"], t["stage"], t["state"]) for t in body["tasks"]] == [
-        ("R1", "CA", "초안", "done"), ("R1", "PA", "초안", "done"),
-        ("R2", "CA", "초안", "done"), ("R2", "PA", "초안", "done"),
-    ]  # fmt: skip
-
-    events = await client.get(f"{BASE}/events")  # 끝난 실행이라 스냅샷 1건 + [DONE]
-    assert events.status_code == 200
-    assert events.headers["content-type"].startswith("text/event-stream")
-    assert events.headers["cache-control"] == "no-cache"
-    lines = [line for line in events.text.splitlines() if line]
-    assert lines[0] == "retry: 3000" and lines[-1] == "data: [DONE]"
-    event = json.loads(lines[1].removeprefix("data: "))
-    assert event["type"] == "progress" and event["content"] == body  # 폴링과 같은 스냅샷

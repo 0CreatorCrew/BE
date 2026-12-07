@@ -88,6 +88,15 @@ def test_rca_report_text_has_no_yield_detail() -> None:
     assert build_report_text(
         batch_no="851", process_name="타정", document_no="RCA-2021-0122-851"
     ) == ("RCA 보고서 검토 요청, Batch 851", "타정 RCA-2021-0122-851 검토를 요청했습니다")
+    assert build_report_text(
+        batch_no="851",
+        process_name="타정",
+        document_no="CAPA-2021-0122-851",
+        notification_type="유효성 평가 보고서",
+    ) == ("유효성 평가 보고서 검토 요청, Batch 851", "타정 CAPA-2021-0122-851 검토를 요청했습니다")
+    assert to_item(_row("CAPA 보고서", yield_pct=None, yield_lower_limit=None)).type_label == (
+        "CAPA 보고서 검토 요청"
+    )
     item = to_item(_row("RCA 보고서", yield_pct=None, yield_lower_limit=None))
     assert item.type_label == "RCA 보고서 검토 요청"
     assert item.yield_detail is None

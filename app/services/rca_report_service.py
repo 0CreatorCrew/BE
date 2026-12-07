@@ -10,7 +10,7 @@ version은 사건(`incident_report.updated_at`)의 것을 쓴다 (보고서 관�
 
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from sqlalchemy import func
@@ -82,8 +82,11 @@ class RcaReportService:
         incident_repository: Factory[IncidentRepository] = IncidentRepository,
         rca_repository: Factory[RcaRepository] = RcaRepository,
         notification_repository: Factory[NotificationRepository] = NotificationRepository,
+        on_approved: Callable[[int], Awaitable[None]] | None = None,
     ) -> None:
+        """`on_approved(incident_id)`: 승인이 커밋된 뒤 부른다 (CAPA Agent 자동 시작)."""
         self._database = database
+        self._on_approved = on_approved
         self._incidents = incident_repository
         self._rca = rca_repository
         self._notifications = notification_repository
@@ -211,7 +214,7 @@ class RcaReportService:
     async def approve(
         self, incident_id: int, request: ReportApproveRequest, profile: UserProfile
     ) -> RcaReportResponse:
-        """품질 담당자 승인 → 'CAPA 보고서 작성 중'."""
+        """품질 담당자 승인 → 'CAPA 보고서 작성 중'. 커밋 뒤 `on_approved`(CAPA Agent 시작)."""
         async with self._database.transaction() as session:
             incidents = self._incidents(session)
             incident = await lock_for(
@@ -230,7 +233,10 @@ class RcaReportService:
                 "rca report approved",
                 extra={"incident_id": incident_id, "status": _APPROVE.next_status},
             )
-            return await self._response(session, incident, report, profile)
+            response = await self._response(session, incident, report, profile)
+        if self._on_approved is not None:
+            await self._on_approved(incident_id)
+        return response
 
     async def _report(self, session: AsyncSession, incident_id: int) -> RcaReport:
         report = await self._rca(session).get_report(incident_id)
