@@ -48,7 +48,7 @@ async def _get(client: AsyncClient, url: str) -> dict:
     return response.json()
 
 
-async def _ok(client: AsyncClient, method: str, url: str, body: dict) -> dict:
+async def _ok(client: AsyncClient, method: str, url: str, body: dict | None = None) -> dict:
     response = await client.request(method, url, json=body)
     assert response.status_code in (200, 202), (url, response.text)
     return response.json()
@@ -71,15 +71,14 @@ async def test_completion_report_closes_incident(client: AsyncClient, database: 
     assert [c["label"] for c in sections["causes"]["root_causes"]] == ["R1"]
     assert [a["action_id"] for a in sections["actions"]["actions"]] == ["CA-R1-01", "PA-R1-01"]
     assert sections["qa_review"]["final_disposition"] is None
-    version = body["version"]
 
     for fields in ({"final_disposition": "출하 보류 및 격리"}, {"qa_review_comment": None}):
-        bad = await client.patch(URL, json={"version": version, **fields})
+        bad = await client.patch(URL, json=fields)
         assert bad.status_code == 422, fields
-    incomplete = await client.post(f"{URL}/approve", json={"version": version})
+    incomplete = await client.post(f"{URL}/approve")
     assert incomplete.status_code == 422
     await login(client, seed.ENGINEER)
-    forbidden = await client.patch(URL, json={"version": version, "qa_review_comment": "x"})
+    forbidden = await client.patch(URL, json={"qa_review_comment": "x"})
     assert forbidden.status_code == 403
 
     await login(client, seed.QA)
@@ -87,20 +86,20 @@ async def test_completion_report_closes_incident(client: AsyncClient, database: 
         client,
         "PATCH",
         URL,
-        {"version": version, "final_disposition": "출하 승인", "qa_review_comment": "조치 유효"},
+        {"final_disposition": "출하 승인", "qa_review_comment": "조치 유효"},
     )
     assert body["missing_fields"] == []
     assert body["sections"]["qa_review"]["filled"] is True
 
-    body = await _ok(client, "POST", f"{URL}/approve", {"version": body["version"]})
+    body = await _ok(client, "POST", f"{URL}/approve")
     assert (body["status"], body["status_label"]) == (wf.CLOSED, "종결")
     assert body["sections"]["qa_review"]["qa_approver"]["person_id"] == seed.QA
     assert body["sections"]["qa_review"]["qa_approved_at"] is not None
     assert (body["can_edit"], body["can_approve"]) == (False, False)
 
-    again = await client.post(f"{URL}/approve", json={"version": body["version"]})
+    again = await client.post(f"{URL}/approve")
     assert again.status_code == 409
-    edit = await client.patch(URL, json={"version": body["version"], "qa_review_comment": "y"})
+    edit = await client.patch(URL, json={"qa_review_comment": "y"})
     assert edit.status_code == 409
 
 
@@ -131,20 +130,19 @@ async def test_full_lifecycle(client: AsyncClient, database: Database) -> None:
 
     # 1. 공정 엔지니어: 발생보고서 승인 → RCA 자동 실행
     await login(client, seed.ENGINEER)
-    version = (await _get(client, f"{incident}/report"))["version"]
-    await _ok(client, "POST", f"{incident}/approve", {"version": version})
+    await _ok(client, "POST", f"{incident}/approve")
     await rca_runs.wait(seed.INCIDENT)
 
     # 2. 공정 엔지니어: Agent가 필수 칸을 채운 RCA 보고서를 품질 담당자에게 보내기
     report = await _get(client, rca)
     assert report["status"] == wf.RCA_WRITING
-    report = await _ok(client, "POST", f"{rca}/submit", {"version": report["version"]})
+    report = await _ok(client, "POST", f"{rca}/submit")
 
     # 3. 품질 담당자: 알림 확인 → RCA 승인
     await login(client, seed.QA)
     notices = (await client.get("/api/v1/notifications")).json()["items"]
     assert [n["notification_type"] for n in notices] == ["RCA 보고서"]
-    report = await _ok(client, "POST", f"{rca}/approve", {"version": report["version"]})
+    report = await _ok(client, "POST", f"{rca}/approve")
     assert report["status"] == wf.CAPA_WRITING
 
     # 4. CAPA 초안(범위 밖: 시드) → 품질 담당자 작성 완료
@@ -153,8 +151,7 @@ async def test_full_lifecycle(client: AsyncClient, database: Database) -> None:
     assert rca_id is not None
     await seed.add_capa(database, rca_id=rca_id)
     await seed.add_eval_batch(database, rca_id=rca_id)
-    plan = await _get(client, capa)
-    plan = await _ok(client, "POST", f"{capa}/approve", {"version": plan["version"]})
+    plan = await _ok(client, "POST", f"{capa}/approve")
     assert plan["status"] == wf.CAPA_RUNNING
 
     # 5. 조치 수행 결과가 DB에 기록됨 → 유효성 평가 완료
@@ -167,25 +164,21 @@ async def test_full_lifecycle(client: AsyncClient, database: Database) -> None:
         client,
         "PATCH",
         f"{capa}/effectiveness",
-        {"version": review["version"], "review_opinion": "재발 없음", "overall_judgment": "효과적"},
+        {"review_opinion": "재발 없음", "overall_judgment": "효과적"},
     )
-    review = await _ok(
-        client, "POST", f"{capa}/effectiveness/approve", {"version": review["version"]}
-    )
+    await _ok(client, "POST", f"{capa}/effectiveness/approve")
 
     # 6. 완료보고서 작성 완료 → 사건 종결
-    closing = await _get(client, URL)
     closing = await _ok(
         client,
         "PATCH",
         URL,
         {
-            "version": closing["version"],
             "final_disposition": "출하 승인",
             "qa_review_comment": "CAPA 유효, 종결",
         },
     )
-    closing = await _ok(client, "POST", f"{URL}/approve", {"version": closing["version"]})
+    closing = await _ok(client, "POST", f"{URL}/approve")
     assert closing["status"] == wf.CLOSED
 
     lifecycle = await _get(client, f"{incident}/lifecycle")

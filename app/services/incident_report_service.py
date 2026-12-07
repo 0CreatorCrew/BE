@@ -33,7 +33,6 @@ from app.schemas.incident import (
     IncidentReportUpdate,
     IncidentYieldBasisSection,
     PersonRef,
-    ReportApproveRequest,
     YieldJudgment,
 )
 from app.schemas.notification import TYPE_LABELS
@@ -97,20 +96,13 @@ class IncidentReportService:
         self, incident_id: int, request: IncidentReportUpdate, profile: UserProfile
     ) -> IncidentReportResponse:
         """보낸 칸 중 실제로 바뀐 칸만 저장한다. 바뀐 칸이 있으면 version이 올라간다."""
-        fields = request.model_fields_set - {"version", "losses"}
+        fields = request.model_fields_set - {"losses"}
         nulls = sorted(f for f in fields if f in NOT_NULL_FIELDS and getattr(request, f) is None)
         if nulls:
             raise ReportInputError(f"비울 수 없는 칸입니다: {', '.join(nulls)}")
         async with self._database.transaction() as session:
             repo = self._repository(session)
-            incident = await lock_for(
-                repo,
-                incident_id,
-                profile,
-                _EDIT,
-                "발생보고서 저장",
-                version=request.version,
-            )
+            incident = await lock_for(repo, incident_id, profile, _EDIT, "발생보고서 저장")
 
             changes = {
                 f: getattr(request, f)
@@ -141,9 +133,7 @@ class IncidentReportService:
                 )
             return await _response(repo, incident, profile)
 
-    async def approve(
-        self, incident_id: int, request: ReportApproveRequest, profile: UserProfile
-    ) -> IncidentApproveResponse:
+    async def approve(self, incident_id: int, profile: UserProfile) -> IncidentApproveResponse:
         """승인 → 'RCA 진행 중' 커밋 → RCA Agent 자동 시작.
 
         이미 승인했지만 RCA가 끝나지 못했으면(실패·취소) 승인은 그대로 두고 RCA만 다시 시작한다.
@@ -162,14 +152,7 @@ class IncidentReportService:
 
         async with self._database.transaction() as session:
             repo = self._repository(session)
-            incident = await lock_for(
-                repo,
-                incident_id,
-                profile,
-                _APPROVE,
-                "발생보고서 승인",
-                version=request.version,
-            )
+            incident = await lock_for(repo, incident_id, profile, _APPROVE, "발생보고서 승인")
             missing = wf.missing({f: getattr(incident, f) for f in REQUIRED_FIELDS})
             if missing:
                 raise ReportIncompleteError(missing)
@@ -213,11 +196,7 @@ class IncidentReportService:
     async def _approved_in_rca(
         self, incident_id: int, profile: UserProfile
     ) -> IncidentApproveResponse | None:
-        """승인이 끝나 'RCA 진행 중'인 사건이면 그 승인 내용 (담당자가 아니면 403). 아니면 None.
-
-        발생보고서를 고칠 수 없는 상태라 version은 비교하지 않는다. 처음 보낸 승인 요청을
-        그대로 다시 보낼 수 있다.
-        """
+        """승인이 끝나 'RCA 진행 중'인 사건이면 그 승인 내용 (담당자가 아니면 403). 아니면 None."""
         async with self._database.transaction() as session:
             repo = self._repository(session)
             incident = await repo.get(incident_id)

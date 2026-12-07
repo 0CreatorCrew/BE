@@ -1,7 +1,7 @@
 """발생보고서 상세·저장·승인(→ RCA 자동 시작) — 실제 PostgreSQL 18 + 대본 RCA 그래프."""
 
 import uuid
-from datetime import UTC, datetime
+from datetime import datetime
 
 import pytest
 from httpx import AsyncClient
@@ -87,17 +87,13 @@ async def test_get_report_sections(client: AsyncClient, database: Database) -> N
     assert (await client.get("/api/v1/incidents/999/report")).status_code == 404
 
 
-async def test_version_and_times_round_trip_in_kst(client: AsyncClient, database: Database) -> None:
+async def test_times_are_saved_in_kst(client: AsyncClient, database: Database) -> None:
     await seed.prepare_incident(database, department="품질팀")
     await login(client, seed.ENGINEER)
-    version = (await _report(client))["version"]
-    assert version.endswith("+09:00")
+    assert (await _report(client))["version"].endswith("+09:00")
 
-    # 브라우저의 toISOString()처럼 같은 순간을 UTC로 보내도 같은 version·같은 KST 시각이다
-    in_utc = datetime.fromisoformat(version).astimezone(UTC).isoformat()
-    response = await client.patch(
-        f"{URL}/report", json={"version": in_utc, "reported_at": "2021-01-22T01:00:00Z"}
-    )
+    # 브라우저의 toISOString()처럼 UTC로 보내도 KST 시각으로 저장한다
+    response = await client.patch(f"{URL}/report", json={"reported_at": "2021-01-22T01:00:00Z"})
     assert response.status_code == 200, response.text
     assert response.json()["sections"]["basic"]["reported_at"] == "2021-01-22T10:00:00+09:00"
     assert (await _incident(database)).reported_at == datetime(2021, 1, 22, 10)
@@ -111,7 +107,6 @@ async def test_save_writes_only_changed_fields(client: AsyncClient, database: Da
     response = await client.patch(
         f"{URL}/report",
         json={
-            "version": before["version"],
             "department": "품질팀",  # 같은 값 → 저장 안 함
             "field_check_result": "펀치 마모 확인",
             "input_mass_kg": "100.00",
@@ -134,17 +129,8 @@ async def test_save_writes_only_changed_fields(client: AsyncClient, database: Da
     assert incident.field_check_result == "펀치 마모 확인"
 
     # 바뀐 칸이 없으면 version도 그대로
-    same = await client.patch(
-        f"{URL}/report", json={"version": saved["version"], "department": "품질팀"}
-    )
+    same = await client.patch(f"{URL}/report", json={"department": "품질팀"})
     assert same.json()["version"] == saved["version"]
-
-    # 이전 version으로 저장 → 409 (다른 사람이 먼저 저장)
-    stale = await client.patch(
-        f"{URL}/report", json={"version": before["version"], "department": "생산팀"}
-    )
-    assert stale.status_code == 409
-    assert (await _incident(database)).department == "품질팀"
 
 
 async def test_save_rejects_wrong_person_and_bad_input(
@@ -156,7 +142,7 @@ async def test_save_rejects_wrong_person_and_bad_input(
 
     for person in (seed.OTHER_ENGINEER, seed.QA):
         await login(client, person)
-        response = await client.patch(f"{URL}/report", json={"version": version, "department": "x"})
+        response = await client.patch(f"{URL}/report", json={"department": "x"})
         assert response.status_code == 403, person
 
     await login(client, seed.ENGINEER)
@@ -165,34 +151,29 @@ async def test_save_rejects_wrong_person_and_bad_input(
         {"reporter_id": 999},  # 없는 사람
         {"disposition": "반품"},  # 허용 값 아님
     ):
-        response = await client.patch(f"{URL}/report", json={"version": version, **body})
+        response = await client.patch(f"{URL}/report", json=body)
         assert response.status_code == 422, body
     assert (await _report(client))["version"] == version
 
-    assert (
-        await client.patch("/api/v1/incidents/999/report", json={"version": version})
-    ).status_code == 404
+    assert (await client.patch("/api/v1/incidents/999/report", json={})).status_code == 404
 
 
 @pytest.mark.usefixtures("rca_registry")
 async def test_approve_starts_rca_once(client: AsyncClient, database: Database) -> None:
     await seed.prepare_incident(database)
     await login(client, seed.ENGINEER)
-    version = (await _report(client))["version"]
 
-    incomplete = await client.post(f"{URL}/approve", json={"version": version})
+    incomplete = await client.post(f"{URL}/approve")
     assert incomplete.status_code == 422
     assert incomplete.json()["missing_fields"] == list(FILLED)
 
-    version = (await client.patch(f"{URL}/report", json={"version": version, **FILLED})).json()[
-        "version"
-    ]
+    assert (await client.patch(f"{URL}/report", json=FILLED)).status_code == 200
 
     await login(client, seed.QA)
-    assert (await client.post(f"{URL}/approve", json={"version": version})).status_code == 403
+    assert (await client.post(f"{URL}/approve")).status_code == 403
 
     await login(client, seed.ENGINEER)
-    response = await client.post(f"{URL}/approve", json={"version": version})
+    response = await client.post(f"{URL}/approve")
     assert response.status_code == 202, response.text
     body = response.json()
     assert body["status"] == wf.RCA_RUNNING
@@ -210,37 +191,31 @@ async def test_approve_starts_rca_once(client: AsyncClient, database: Database) 
     assert [r.status for r in runs] == ["done"]
 
     # 같은 승인을 다시 → 409, 승인 뒤 저장 → 409
-    again = await client.post(f"{URL}/approve", json={"version": body["version"]})
+    again = await client.post(f"{URL}/approve")
     assert again.status_code == 409
-    latest = (await _report(client))["version"]
-    assert (await client.post(f"{URL}/approve", json={"version": latest})).status_code == 409
-    edit = await client.patch(f"{URL}/report", json={"version": latest, "department": "x"})
+    edit = await client.patch(f"{URL}/report", json={"department": "x"})
     assert edit.status_code == 409
     assert (await _report(client))["can_edit"] is False
 
 
-async def test_approve_with_stale_version_conflicts(
-    client: AsyncClient, database: Database
-) -> None:
-    filled = {
-        **FILLED,
-        "reported_at": datetime(2021, 1, 22, 10),
-        "initial_action_from": datetime(2021, 1, 22, 9),
-    }
-    await seed.prepare_incident(database, **filled)
-    await login(client, seed.ENGINEER)
-    report = await _report(client)
-    assert report["missing_fields"] == []
-    await client.patch(f"{URL}/report", json={"version": report["version"], "department": "B"})
+@pytest.mark.usefixtures("rca_registry")
+async def test_old_version_in_request_is_ignored(client: AsyncClient, database: Database) -> None:
+    """예전 클라이언트가 version을 보내도 저장·승인을 막지 않는다."""
+    await _prepare_approvable(client, database)
+    old = {"version": "2021-01-01T00:00:00+09:00"}
 
-    stale = await client.post(f"{URL}/approve", json={"version": report["version"]})
-    assert stale.status_code == 409
+    for department in ("A", "B"):  # 다시 읽지 않고 이어서 저장
+        saved = await client.patch(f"{URL}/report", json={**old, "department": department})
+        assert saved.status_code == 200, saved.text
+    approved = await client.post(f"{URL}/approve", json=old)
+    assert approved.status_code == 202, approved.text
+    await rca_runs.wait(seed.INCIDENT)
     incident = await _incident(database)
-    assert (incident.status, incident.approver_id) == (wf.INCIDENT_REVIEW, None)
+    assert (incident.department, incident.status) == ("B", wf.RCA_WRITING)
 
 
-async def _prepare_approvable(client: AsyncClient, db: Database, **values: object) -> dict:
-    """필수 칸이 찬 사건. 공정 엔지니어로 로그인하고 승인 요청 body를 돌려준다."""
+async def _prepare_approvable(client: AsyncClient, db: Database, **values: object) -> None:
+    """필수 칸이 찬 사건. 공정 엔지니어로 로그인한다."""
     filled = {
         **FILLED,
         "reported_at": datetime(2021, 1, 22, 10),
@@ -248,7 +223,6 @@ async def _prepare_approvable(client: AsyncClient, db: Database, **values: objec
     }
     await seed.prepare_incident(db, **{**filled, **values})
     await login(client, seed.ENGINEER)
-    return {"version": (await _report(client))["version"]}
 
 
 async def _run_statuses(db: Database) -> list[str]:
@@ -260,9 +234,9 @@ async def _run_statuses(db: Database) -> list[str]:
 async def test_approve_again_after_rca_failure_restarts_rca(
     client: AsyncClient, database: Database
 ) -> None:
-    body = await _prepare_approvable(client, database)
+    await _prepare_approvable(client, database)
     _use_graph(_fake_rca_graph(fail=True))
-    first = await client.post(f"{URL}/approve", json=body)
+    first = await client.post(f"{URL}/approve")
     assert first.status_code == 202, first.text
     await rca_runs.wait(seed.INCIDENT)
     assert await _run_statuses(database) == ["failed"]
@@ -275,13 +249,13 @@ async def test_approve_again_after_rca_failure_restarts_rca(
     for person in (seed.OTHER_ENGINEER, seed.QA):
         await login(client, person)
         assert (await _report(client))["can_approve"] is False
-        assert (await client.post(f"{URL}/approve", json=body)).status_code == 403
+        assert (await client.post(f"{URL}/approve")).status_code == 403
     assert await _run_statuses(database) == ["failed"]
 
-    # 처음 보낸 요청을 그대로 다시 → 승인 기록은 그대로, RCA만 다시
+    # 승인을 다시 호출 → 승인 기록은 그대로, RCA만 다시
     await login(client, seed.ENGINEER)
     _use_graph(_fake_rca_graph())
-    again = await client.post(f"{URL}/approve", json=body)
+    again = await client.post(f"{URL}/approve")
     assert again.status_code == 202, again.text
     assert again.json()["rca"]["run"]["run_no"] == 2
     assert again.json()["rca_error"] is None
@@ -297,7 +271,7 @@ async def test_approve_again_after_rca_failure_restarts_rca(
     )
     assert await _run_statuses(database) == ["failed", "done"]
     # 분석이 끝난 뒤에는 다시 시작하지 않는다
-    assert (await client.post(f"{URL}/approve", json=body)).status_code == 409
+    assert (await client.post(f"{URL}/approve")).status_code == 409
     assert await _run_statuses(database) == ["failed", "done"]
 
 
@@ -307,7 +281,7 @@ async def test_approve_again_by_rca_run_status(
     client: AsyncClient, database: Database, run_status: str | None
 ) -> None:
     """실행 중이면 409, 취소됐거나 시작도 못 했으면 다시 시작한다."""
-    body = await _prepare_approvable(
+    await _prepare_approvable(
         client,
         database,
         status=wf.RCA_RUNNING,
@@ -323,7 +297,7 @@ async def test_approve_again_by_rca_run_status(
             )
 
     assert (await _report(client))["can_approve"] is (run_status != "running")
-    response = await client.post(f"{URL}/approve", json=body)
+    response = await client.post(f"{URL}/approve")
     await rca_runs.wait(seed.INCIDENT)
     if run_status == "running":
         assert response.status_code == 409
@@ -336,10 +310,10 @@ async def test_approve_again_by_rca_run_status(
 
 @pytest.mark.usefixtures("rca_registry")
 async def test_approve_ignores_requested_model(client: AsyncClient, database: Database) -> None:
-    body = await _prepare_approvable(client, database)
+    await _prepare_approvable(client, database)
     seen: list[str] = []
     _use_graph(build_model_probe(seen))
-    response = await client.post(f"{URL}/approve", json={**body, "model": other_model()})
+    response = await client.post(f"{URL}/approve", json={"model": other_model()})
     assert response.status_code == 202, response.text
     await rca_runs.wait(seed.INCIDENT)
     assert seen == [get_settings().DEFAULT_MODEL]

@@ -1,11 +1,9 @@
-"""보고서 워크플로 규칙 (상태 전이·권한·버전·화면 문구). DB 불필요."""
-
-from datetime import UTC, datetime
+"""보고서 워크플로 규칙 (상태 전이·권한·화면 문구). DB 불필요."""
 
 import pytest
 
 from app.core.exceptions import PermissionDeniedError, ReportConflictError
-from app.core.timezone import KST
+from app.main import app
 from app.models.incident import INCIDENT_STATUSES
 from app.schemas.auth import UserProfile
 from app.services import report_workflow as wf
@@ -55,21 +53,11 @@ def test_assignee_needs_role_and_batch_assignment() -> None:
         wf.require_assignee(QA, wf.ROLE_ENGINEER, **ASSIGNED)
 
 
-def test_status_and_version_checks() -> None:
+def test_status_checks() -> None:
     step = wf.APPROVE_STEPS["incident.approve"]
     wf.require_status(wf.INCIDENT_REVIEW, step, "approve")
     with pytest.raises(ReportConflictError):
         wf.require_status(wf.RCA_RUNNING, step, "approve")  # 이미 승인됨
-
-    at = datetime(2021, 1, 22, 4, 10, 0, 123456)
-    wf.require_version(at, at)
-    with pytest.raises(ReportConflictError):
-        wf.require_version(at, at.replace(microsecond=0))
-    # 응답의 +09:00을 그대로 보내도, 같은 순간을 UTC로 바꿔 보내도 같은 버전이다
-    wf.require_version(at.replace(tzinfo=KST), at)
-    wf.require_version(at.replace(tzinfo=KST).astimezone(UTC), at)
-    with pytest.raises(ReportConflictError):
-        wf.require_version(at.replace(tzinfo=UTC), at)
 
 
 def test_can_do_matches_checks() -> None:
@@ -186,3 +174,33 @@ def test_evidence_lines() -> None:
         "시험 타정 기록",
     ]
     assert wf.evidence_lines(None) == []
+
+
+# ── 요청 본문 ────────────────────────────────────────────────────────────────
+
+APPROVALS = (
+    "/api/v1/incidents/{incident_id}/approve",
+    "/api/v1/rca/{incident_id}/report/submit",
+    "/api/v1/rca/{incident_id}/report/approve",
+    "/api/v1/capa/{incident_id}/approve",
+    "/api/v1/capa/{incident_id}/effectiveness/approve",
+    "/api/v1/completion/{incident_id}/approve",
+)
+
+
+def test_requests_do_not_take_version() -> None:
+    """승인·발송은 본문이 없고, 어떤 요청 본문에도 version 칸이 없다."""
+    spec = app.openapi()
+    for path in APPROVALS:
+        assert "requestBody" not in spec["paths"][path]["post"], path
+
+    bodies = {
+        schema.get("$ref", "").rpartition("/")[2]
+        for operations in spec["paths"].values()
+        for operation in operations.values()
+        for content in operation.get("requestBody", {}).get("content", {}).values()
+        for schema in (content["schema"], *content["schema"].get("anyOf", []))
+    } - {""}
+    assert "IncidentReportUpdate" in bodies
+    schemas = spec["components"]["schemas"]
+    assert [b for b in bodies if "version" in schemas[b].get("properties", {})] == []

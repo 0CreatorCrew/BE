@@ -1,7 +1,7 @@
 """보고서 관리 워크플로 규칙 (순수 함수, I/O 없음).
 
 사건(incident_report) 하나에 발생·RCA·CAPA·유효성 평가·완료 보고서가 1:1로 붙고, 진행 상태는
-`incident_report.status` 하나로 관리한다. 여기에는 상태 전이·권한·버전·화면 표시 규칙만 둔다.
+`incident_report.status` 하나로 관리한다. 여기에는 상태 전이·권한·화면 표시 규칙만 둔다.
 
 진행 순서 (화면 흐름 기준. schema.sql CHECK의 나열 순서와 CAPA 두 상태의 순서가 다르다):
 
@@ -16,11 +16,9 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Any, Literal
 
 from app.core.exceptions import PermissionDeniedError, ReportConflictError
-from app.core.timezone import to_naive_kst
 from app.schemas.auth import UserProfile
 from app.schemas.incident import ReportDocument, ReportKind, StageState
 
@@ -159,7 +157,7 @@ def evidence_lines(text: str | None) -> list[str]:
     return [line.strip() for line in (text or "").splitlines() if line.strip()]
 
 
-# ── 권한·상태·버전 검사 ──────────────────────────────────────────────────────
+# ── 권한·상태 검사 ──────────────────────────────────────────────────────────
 
 
 def is_assignee(
@@ -182,14 +180,6 @@ def require_status(status: str, step: Step, what: str) -> None:
         raise ReportConflictError(
             f"{what}: '{status}' 상태에서는 할 수 없습니다 "
             f"(가능한 상태: {', '.join(step.statuses)})"
-        )
-
-
-def require_version(expected: datetime, actual: datetime) -> None:
-    """낙관적 잠금. 화면이 읽은 version(incident_report.updated_at)이 지금 값과 같아야 한다."""
-    if to_naive_kst(expected) != to_naive_kst(actual):
-        raise ReportConflictError(
-            "다른 사람이 먼저 저장했습니다. 새로 불러온 뒤 다시 시도해 주세요."
         )
 
 

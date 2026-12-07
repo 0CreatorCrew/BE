@@ -167,7 +167,7 @@ class ReportNotFoundError(NotFoundError):
 
 
 class ReportConflictError(AppError):
-    """지금 상태에서 할 수 없는 저장·승인 (상태가 다름, 이미 승인됨, 다른 사람이 먼저 저장함)."""
+    """지금 상태에서 할 수 없는 저장·승인 (상태가 다름, 이미 승인됨, 끝나지 않은 조치 있음)."""
 
 
 class ReportIncompleteError(AppError):

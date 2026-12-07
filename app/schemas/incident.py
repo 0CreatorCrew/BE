@@ -226,8 +226,6 @@ def naive(value: object) -> object:
 class ReportUpdate(BaseModel):
     """보고서 저장 요청 공용: 바꿀 칸만 보낸다. 보낸 칸 중 값이 실제로 달라진 칸만 저장한다."""
 
-    version: datetime = Field(description="GET에서 받은 version")
-
     @field_validator("*", mode="after")
     @classmethod
     def _naive_datetimes(cls, value: object) -> object:
@@ -260,10 +258,6 @@ class IncidentReportUpdate(ReportUpdate):
     initial_action_person_id: int | None = Field(default=None, ge=1)
     disposition: Disposition | None = None
     disposition_note: str | None = None
-
-
-class ReportApproveRequest(BaseModel):
-    version: datetime = Field(description="GET에서 받은 version")
 
 
 class IncidentApproveResponse(CustomModel):

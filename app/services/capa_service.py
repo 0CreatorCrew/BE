@@ -37,7 +37,7 @@ from app.schemas.capa import (
     EvalBatch,
     LinkedCause,
 )
-from app.schemas.incident import PersonRef, ReportApproveRequest
+from app.schemas.incident import PersonRef
 from app.services import report_workflow as wf
 from app.services.report_access import lock_for
 
@@ -92,14 +92,7 @@ class CapaService:
         async with self._database.transaction() as session:
             incidents = self._incidents(session)
             capa = self._capa(session)
-            incident = await lock_for(
-                incidents,
-                incident_id,
-                profile,
-                _EDIT,
-                "CAPA 보고서 저장",
-                version=request.version,
-            )
+            incident = await lock_for(incidents, incident_id, profile, _EDIT, "CAPA 보고서 저장")
             plan = await self._plan(session, incident_id)
             actions = {
                 wf.action_code(a.action_type, a.cause_no): a
@@ -159,20 +152,13 @@ class CapaService:
                 )
             return await self._response(session, incident, plan, profile)
 
-    async def approve(
-        self, incident_id: int, request: ReportApproveRequest, profile: UserProfile
-    ) -> CapaReportResponse:
+    async def approve(self, incident_id: int, profile: UserProfile) -> CapaReportResponse:
         """작성 완료: 계획 승인(승인자·승인일) → 'CAPA 진행 중'."""
         async with self._database.transaction() as session:
             incidents = self._incidents(session)
             capa = self._capa(session)
             incident = await lock_for(
-                incidents,
-                incident_id,
-                profile,
-                _APPROVE,
-                "CAPA 보고서 작성 완료",
-                version=request.version,
+                incidents, incident_id, profile, _APPROVE, "CAPA 보고서 작성 완료"
             )
             plan = await self._plan(session, incident_id)
             actions = [r["action"] for r in await capa.list_actions(plan.rca_id)]

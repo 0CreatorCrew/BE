@@ -42,7 +42,7 @@ from app.schemas.effectiveness import (
     MetricCard,
     YieldPoint,
 )
-from app.schemas.incident import PersonRef, ReportApproveRequest
+from app.schemas.incident import PersonRef
 from app.schemas.investigation import InvestigationContext
 from app.services import report_workflow as wf
 from app.services.investigation_context_service import InvestigationContextService
@@ -102,14 +102,7 @@ class EffectivenessService:
         async with self._database.transaction() as session:
             incidents = self._incidents(session)
             capa = self._capa(session)
-            incident = await lock_for(
-                incidents,
-                incident_id,
-                profile,
-                _EDIT,
-                "유효성 평가 저장",
-                version=request.version,
-            )
+            incident = await lock_for(incidents, incident_id, profile, _EDIT, "유효성 평가 저장")
             plan = await self._plan(session, incident_id)
             current = await capa.get_review(plan.capa_id)
             review = current["review"] if current else None
@@ -129,21 +122,12 @@ class EffectivenessService:
                 )
             return await self._response(session, incident, plan, profile)
 
-    async def approve(
-        self, incident_id: int, request: ReportApproveRequest, profile: UserProfile
-    ) -> EffectivenessResponse:
+    async def approve(self, incident_id: int, profile: UserProfile) -> EffectivenessResponse:
         """평가 완료 → '완료보고서 작성 중' + 완료보고서 초안."""
         async with self._database.transaction() as session:
             incidents = self._incidents(session)
             capa = self._capa(session)
-            incident = await lock_for(
-                incidents,
-                incident_id,
-                profile,
-                _APPROVE,
-                "유효성 평가 완료",
-                version=request.version,
-            )
+            incident = await lock_for(incidents, incident_id, profile, _APPROVE, "유효성 평가 완료")
             plan = await self._plan(session, incident_id)
             actions = [r["action"] for r in await capa.list_actions(plan.rca_id)]
             pending = _pending(actions)

@@ -10,7 +10,7 @@ _DESCRIPTIONS = {
     status.HTTP_401_UNAUTHORIZED: "로그인 필요",
     status.HTTP_403_FORBIDDEN: "이 배치를 맡은 그 역할(공정 엔지니어·품질 담당자)이 아님",
     status.HTTP_404_NOT_FOUND: "사건 또는 보고서 없음",
-    status.HTTP_409_CONFLICT: "지금 상태에서 할 수 없음 (이미 승인됨 등) 또는 버전 불일치",
+    status.HTTP_409_CONFLICT: "지금 상태에서 할 수 없음 (이미 승인됨 등)",
     status.HTTP_422_UNPROCESSABLE_CONTENT: "입력 오류 또는 필수 칸 누락 (`missing_fields`)",
 }
 

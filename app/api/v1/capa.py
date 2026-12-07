@@ -14,7 +14,6 @@ from app.schemas.capa import (
     CapaReportUpdate,
 )
 from app.schemas.effectiveness import EffectivenessResponse, EffectivenessUpdate
-from app.schemas.incident import ReportApproveRequest
 
 router = APIRouter(prefix="/capa", tags=["capa"])
 
@@ -64,12 +63,9 @@ async def update_capa_report(
     responses=report_docs.responses(report_docs.WRITE),
 )
 async def approve_capa_report(
-    incident_id: int,
-    request: ReportApproveRequest,
-    profile: CurrentProfileDep,
-    service: CapaServiceDep,
+    incident_id: int, profile: CurrentProfileDep, service: CapaServiceDep
 ) -> CapaReportResponse:
-    return await service.approve(incident_id, request, profile)
+    return await service.approve(incident_id, profile)
 
 
 @router.get(
@@ -145,9 +141,6 @@ async def update_effectiveness(
     responses=report_docs.responses(report_docs.WRITE),
 )
 async def approve_effectiveness(
-    incident_id: int,
-    request: ReportApproveRequest,
-    profile: CurrentProfileDep,
-    service: EffectivenessServiceDep,
+    incident_id: int, profile: CurrentProfileDep, service: EffectivenessServiceDep
 ) -> EffectivenessResponse:
-    return await service.approve(incident_id, request, profile)
+    return await service.approve(incident_id, profile)
