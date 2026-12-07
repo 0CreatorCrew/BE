@@ -1,12 +1,15 @@
 -- CSV 검증과 실제 DB 적재를 담당한다. 기본은 여섯 배치 전체, 단계 실행 시에는 지정된 배치만 한 번에 커밋한다.
--- docker compose up -d로 띄운 로컬 DB(.env의 POSTGRES_*)에 data 폴더에서 psql -X -h localhost -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f dump.sql. 단계별 실행은 -v stage=1, 2, 3 중 하나를 지정한다.
+-- docker compose up -d로 DB를 띄운 뒤 docker compose run --rm seed 1, 2, 3 순서로 실행한다 (1: 716·717·718·850, 2: 851, 3: 852).
+-- psql로 직접 실행할 때는 data 폴더에서 SEED_ENGINEER_PWD_HASH·SEED_QA_PWD_HASH를 환경변수로 주고 -f dump.sql -v stage=1처럼 지정한다.
 -- 716~718(제품 17)·850~852(제품 13) 시연 시나리오 전용이다. 단계별 배치와 배치별 시나리오(알림·사건·비교 배치·용기 목록)는
 -- 아래 단계 정의와 seed_batch_spec에 모여 있다.
 -- 선택 변수(-v): stage=1|2|3 단계별 적재, batch_no=<번호> 배치 하나만, audit_only=1 쓰기 없이 CSV와 DB 대조,
 -- backfill_missing=1 이미 적재된 배치에 빠진 기록(IPC·타정 요약)을 채우고 사건 초안의 빈 칸을 보충한다
 -- (backfill_missing_ipc는 이전 이름이라 같은 뜻으로 받는다). 모두 생략하면 여섯 배치 전체를 적재한다.
 \set ON_ERROR_STOP on
-\set seed_verifier_id -71602
+-- 시연 계정: 공정 엔지니어(pro)와 품질 담당자(qa). 모든 시나리오 배치의 담당자다.
+\set seed_engineer_id 7
+\set seed_qa_id 8
 \set seed_equipment_name '테스트 타정기'
 \if :{?stage}
 \else
@@ -37,13 +40,13 @@ FROM mode
     DO $$ BEGIN RAISE EXCEPTION 'stage에는 1, 2, 3 또는 all을 지정하세요'; END $$;
 \endif
 \if :run_initial
-    \set seed_batches '716,850'
+    \set seed_batches '716,717,718,850'
 \elif :run_incident
-    \set seed_batches '717,851'
-    \set required_batches '716,850'
+    \set seed_batches '851'
+    \set required_batches '716,717,718,850'
 \elif :run_recovery
-    \set seed_batches '718,852'
-    \set required_batches '716,850,717,851'
+    \set seed_batches '852'
+    \set required_batches '716,717,718,850,851'
 \elif :{?seed_batches}
 \elif :{?batch_no}
     \set seed_batches :batch_no
@@ -59,6 +62,15 @@ FROM mode
         \ir schema.sql
     \endif
 \endif
+-- 예전 볼륨에는 schema.sql의 최근 변경이 없다. ALTER를 실행하지 않고 볼륨을 다시 만들게 한다.
+SELECT count(*) < 5 AS outdated_schema FROM information_schema.columns
+WHERE table_schema = 'public' AND (table_name, column_name) IN (
+    ('manufacturing_order','engineer_id'), ('manufacturing_order','qa_id'), ('people','department'),
+    ('incident_report','qa_id'), ('capa_effectiveness_review','overall_judgment'))
+\gset
+\if :outdated_schema
+    DO $$ BEGIN RAISE EXCEPTION 'DB 스키마가 현재 data/schema.sql과 다릅니다. docker compose down -v 후 docker compose up -d로 DB를 다시 만들고 1단계부터 실행하세요 (기존 데이터는 삭제됩니다)'; END $$;
+\endif
 BEGIN;
 SET LOCAL search_path = pg_temp, public;
 -- CURRENT_TIMESTAMP로 찍는 알림·발생보고서 시각을 CSV 공장 기록·API와 같은 KST로 저장한다.
@@ -66,16 +78,16 @@ SET LOCAL TIME ZONE 'Asia/Seoul';
 SELECT pg_advisory_xact_lock(hashtextextended('powder_trace.seed', 0));
 
 -- 배치별 고정 시나리오. last_seq: CSV 마지막 타정 순번, alerts: 하한 미달이면 일탈 알림, incident_no: 발생보고서 번호,
--- baseline_batch: 사건의 비교 배치, containers: 용기 측정 접미사(배치 번호-접미사가 용기 ID).
+-- baseline_batch: 사건의 비교 배치, closed: 종결된 사건(closed_incident_717.sql), containers: 용기 측정 접미사(배치 번호-접미사가 용기 ID).
 CREATE TEMP TABLE seed_batch_spec ON COMMIT DROP AS
 SELECT * FROM (VALUES
-    ('716','17',2447,false,NULL::text,NULL::text,ARRAY[]::text[]),
-    ('717','17',2546,true,'INC-POWDER-717','716',ARRAY['A','B','C','D','E']),
-    ('718','17',2437,false,NULL,NULL,ARRAY[]::text[]),
-    ('850','13',2139,false,NULL,NULL,ARRAY[]::text[]),
-    ('851','13',2359,true,'INC-POWDER-851','850',ARRAY['A','B','C','D','E']),
-    ('852','13',2127,true,NULL,NULL,ARRAY[]::text[])
-) v(batch,code,last_seq,alerts,incident_no,baseline_batch,containers);
+    ('716','17',2447,false,NULL::text,NULL::text,false,ARRAY[]::text[]),
+    ('717','17',2546,true,'INC-SIM-17-717','716',true,ARRAY['A','B','C','D','E']),
+    ('718','17',2437,false,NULL,NULL,false,ARRAY[]::text[]),
+    ('850','13',2139,false,NULL,NULL,false,ARRAY[]::text[]),
+    ('851','13',2359,true,'INC-POWDER-851','850',false,ARRAY['A','B','C','D','E']),
+    ('852','13',2127,true,NULL,NULL,false,ARRAY[]::text[])
+) v(batch,code,last_seq,alerts,incident_no,baseline_batch,closed,containers);
 
 \if :{?required_batches}
     SELECT NOT :'audit_only'::boolean
@@ -433,10 +445,10 @@ WHERE (i.process_id,i.unit) IS DISTINCT FROM (e.process_id,e.unit);
 
 CREATE TEMP VIEW seed_step_results AS
 SELECT scope.requested, o.batch_no, o.order_id, o.campaign_id, s.step_no,
-       :seed_verifier_id::integer AS verifier_id, s.work_start, s.work_end,
+       o.engineer_id, o.qa_id, s.work_start, s.work_end,
        m.process_id, p.process_name, s.yield_pct, m.yield_lower_limit, m.yield_upper_limit,
        format('%s 수율 %s, 하한 %s 아래', p.process_name, s.yield_pct, m.yield_lower_limit) AS deviation_summary,
-       sp.alerts, sp.incident_no, sp.baseline_batch,
+       sp.alerts, sp.incident_no, sp.baseline_batch, sp.closed,
        sp.alerts AND s.yield_pct < m.yield_lower_limit AS needs_alert,
        n.notification_id, n.notification_type, n.created_at AS notified_at,
        n.yield_pct AS notified_yield, n.yield_lower_limit AS notified_lower_limit,
@@ -445,7 +457,7 @@ FROM seed_batch_scope scope JOIN manufacturing_order o ON o.batch_no=scope.batch
 JOIN seed_batch_spec sp ON sp.batch=o.batch_no
 JOIN br_step s USING (order_id)
 JOIN mo_step m USING (order_id,step_no) JOIN process p USING (process_id)
-LEFT JOIN notification n ON (n.order_id,n.step_no,n.recipient_id)=(s.order_id,s.step_no,:seed_verifier_id)
+LEFT JOIN notification n ON (n.order_id,n.step_no,n.recipient_id)=(s.order_id,s.step_no,o.engineer_id)
                         AND n.notification_type='수율 일탈'
 LEFT JOIN incident_report i ON (i.order_id,i.step_no)=(s.order_id,s.step_no)
                            AND i.incident_type='수율 일탈' AND i.incident_no=sp.incident_no
@@ -469,7 +481,7 @@ SELECT s.requested, s.order_id, s.step_no, s.incident_id, s.notified_at AS repor
                         trim(trailing '.' from trim(trailing '0' from w.baseline_max::text)),
                         to_char(w.first_at,'HH24:MI'), to_char(w.last_at,'HH24:MI')) END AS initial_action,
        s.notified_at AS initial_action_from, '출하 보류 및 격리' AS disposition,
-       -71601 AS initial_action_person_id
+       s.engineer_id AS initial_action_person_id
 FROM seed_incident_report s
 LEFT JOIN LATERAL (
     SELECT b.baseline_max, min(l.observed_at) AS first_at, max(l.observed_at) AS last_at
@@ -551,6 +563,7 @@ WITH existing AS (
     SELECT b.batch, b.code, b.campaign, b.source_type, b.batch_size, b.chipped, b.good_qty, b.yield_pct, b.lower_limit,
            b.first_at, b.last_at,
            o.order_id AS stored_id, o.source_type AS stored_source, o.batch_size AS stored_size,
+           o.engineer_id, o.qa_id,
            o.batch_size_unit, p.product_code, c.campaign_no
     FROM import_batches b JOIN manufacturing_order o ON o.batch_no=b.batch
     JOIN product_standard ps USING (ps_id) JOIN product p USING (product_id)
@@ -591,7 +604,9 @@ WITH existing AS (
         ('chipped',to_jsonb(b.chipped),to_jsonb(loss.chipped)),
         ('actual_output',to_jsonb(b.good_qty),to_jsonb(s.actual_output)),
         ('work_start',to_jsonb(b.first_at),to_jsonb(s.work_start)),
-        ('verifier_id',to_jsonb(:seed_verifier_id),to_jsonb(s.verifier_id)),
+        ('verifier_id',to_jsonb(:seed_qa_id),to_jsonb(s.verifier_id)),
+        ('engineer_id',to_jsonb(:seed_engineer_id),to_jsonb(b.engineer_id)),
+        ('qa_id',to_jsonb(:seed_qa_id),to_jsonb(b.qa_id)),
         ('equipment_id',to_jsonb(ARRAY[(SELECT equipment_id FROM equipment WHERE equipment_name=:'seed_equipment_name')]),
             to_jsonb(ARRAY(SELECT eq.equipment_id FROM br_step_equipment eq
                            WHERE eq.order_id=b.stored_id AND eq.step_no=1 ORDER BY eq.equipment_id))),
@@ -684,24 +699,32 @@ BEGIN
     FROM seed_missing_alerts a JOIN seed_batch_spec sp ON sp.batch=a.batch_no
     WHERE sp.incident_no IS NOT NULL;
     IF missing_items IS NOT NULL THEN
-        RAISE EXCEPTION '배치 %: % 누락. 2단계를 다시 실행하세요.', incident_batches, missing_items;
+        RAISE EXCEPTION '배치 %: % 누락. 앞 단계를 다시 실행하세요.', incident_batches, missing_items;
     END IF;
 END $$;
 \endif
 DELETE FROM import_batches b USING manufacturing_order o WHERE o.batch_no = b.batch;
 SELECT EXISTS (SELECT FROM import_batches) AS has_new \gset
 -- 인증 정보는 백엔드에서 사용하는 Argon2id 해시를 외부에서 받는다.
-\set writer_hash ''
-\set reviewer_hash ''
-\getenv writer_hash POWDER_WRITER_HASH
-\getenv reviewer_hash POWDER_REVIEWER_HASH
+-- 해시가 없거나 잘못되면 로그인할 수 없는 계정이 생기므로 적재하지 않는다 (이미 비밀번호가 있는 계정은 그대로 둔다).
+\set engineer_hash ''
+\set qa_hash ''
+\getenv engineer_hash SEED_ENGINEER_PWD_HASH
+\getenv qa_hash SEED_QA_PWD_HASH
+SELECT bool_or(p.pwd_hash IS NULL AND v.hash NOT LIKE '$argon2id$%') AS hash_missing
+FROM (VALUES (:seed_engineer_id, :'engineer_hash'), (:seed_qa_id, :'qa_hash')) v(person_id, hash)
+LEFT JOIN people p USING (person_id)
+\gset
+\if :hash_missing
+    DO $$ BEGIN RAISE EXCEPTION '.env의 SEED_ENGINEER_PWD_HASH와 SEED_QA_PWD_HASH에 Argon2id 해시를 작은따옴표로 감싸 넣으세요'; END $$;
+\endif
 INSERT INTO people AS p (person_id, role, person_name, login_id, pwd_hash, department)
-VALUES (-71601, '작업자', '시연 작업자 716', 'powder-writer', nullif(:'writer_hash',''), '타정 공정팀'),
-       (:seed_verifier_id, '확인자', '시연 확인자 716', 'powder-reviewer', nullif(:'reviewer_hash',''), '품질보증팀')
-ON CONFLICT (person_id) DO UPDATE SET login_id = excluded.login_id, pwd_hash = coalesce(p.pwd_hash, excluded.pwd_hash),
+VALUES (:seed_engineer_id, '공정 엔지니어', '김민준', 'pro', nullif(:'engineer_hash',''), '타정 공정팀'),
+       (:seed_qa_id, '품질 담당자', '이서연', 'qa', nullif(:'qa_hash',''), '품질보증팀')
+ON CONFLICT (person_id) DO UPDATE SET pwd_hash = coalesce(p.pwd_hash, excluded.pwd_hash),
+    person_name = coalesce(p.person_name, excluded.person_name),
     department = coalesce(p.department, excluded.department)
-WHERE (p.role,p.person_name) = (excluded.role,excluded.person_name)
-  AND (p.login_id IS NULL OR p.login_id = excluded.login_id);
+WHERE (p.role,p.login_id) = (excluded.role,excluded.login_id);
 -- 충돌 조건에 걸려 건너뛴 계정은 INSERT의 처리 행 수에 포함되지 않는다.
 SELECT :ROW_COUNT <> 2 AS account_conflict \gset
 \if :account_conflict
@@ -733,8 +756,10 @@ INSERT INTO campaign (campaign_no) SELECT DISTINCT campaign FROM import_batches 
 
 WITH orders AS (
     INSERT INTO manufacturing_order
-        (batch_no, campaign_id, ps_id, batch_size, batch_size_unit, source_type, instructor_id, instructed_date)
-    SELECT b.batch, c.campaign_id, ps.ps_id, b.batch_size, '정', b.source_type, :seed_verifier_id, b.first_at::date - 1
+        (batch_no, campaign_id, ps_id, batch_size, batch_size_unit, source_type, instructor_id, instructed_date,
+         engineer_id, qa_id)
+    SELECT b.batch, c.campaign_id, ps.ps_id, b.batch_size, '정', b.source_type, :seed_engineer_id, b.first_at::date - 1,
+           :seed_engineer_id, :seed_qa_id
     FROM import_batches b JOIN product p ON p.product_code = b.code
     JOIN product_standard ps ON ps.product_id = p.product_id AND ps.standard_batch_size = b.batch_size
         AND ps.batch_size_unit = '정' AND ps.written_date = DATE '2020-01-01'
@@ -745,10 +770,10 @@ UPDATE import_batches b SET order_id = o.order_id FROM orders o WHERE b.batch = 
 INSERT INTO mo_step (order_id,step_no,process_id,yield_lower_limit,yield_upper_limit)
 SELECT order_id,1,1,lower_limit,100 FROM import_batches;
 INSERT INTO batch_record (order_id,recorder_id,mfg_date,batch_yield)
-SELECT order_id,-71601,last_at::date,yield_pct FROM import_batches;
+SELECT order_id,:seed_engineer_id,last_at::date,yield_pct FROM import_batches;
 INSERT INTO br_step (order_id,step_no,operator_id,verifier_id,work_desc,actual_output,yield_pct,
                      work_start,work_end,yield_basis_qty,yield_basis_unit,yield_basis_type,yield_out_reason)
-SELECT order_id,1,-71601,:seed_verifier_id,'타정 및 깨짐 선별',good_qty,yield_pct,
+SELECT order_id,1,:seed_engineer_id,:seed_qa_id,'타정 및 깨짐 선별',good_qty,yield_pct,
        first_at,last_at,batch_size,'정','제조지시 수량',
        CASE WHEN yield_pct < lower_limit THEN '깨짐 선별 후 수율 하한 미달' END
 FROM import_batches;
@@ -837,14 +862,16 @@ DO $$ BEGIN
     END IF;
 END $$;
 
--- 시연 단계에서 선택한 851·852의 실제 타정 수율로 확인자 알림을 만든다.
+-- 실제 타정 수율이 하한에 미달하면 배치 담당 공정 엔지니어에게 알림을 만든다. 종결된 사건의 알림은 작업이 끝난 때 온 것으로 둔다.
 \if :run_seed
 INSERT INTO notification (
-    notification_type, title, summary, recipient_id, order_id, step_no, yield_pct, yield_lower_limit
+    notification_type, title, summary, recipient_id, order_id, step_no, yield_pct, yield_lower_limit,
+    created_at
 )
 SELECT '수율 일탈', format('수율 일탈, Batch %s', batch_no),
        deviation_summary,
-       verifier_id, order_id, step_no, yield_pct, yield_lower_limit
+       engineer_id, order_id, step_no, yield_pct, yield_lower_limit,
+       CASE WHEN closed THEN work_end ELSE LOCALTIMESTAMP END
 FROM seed_step_results WHERE requested AND needs_alert AND notification_id IS NULL
 ON CONFLICT ON CONSTRAINT notification_dedup_key DO NOTHING;
 DO $$ BEGIN
@@ -853,7 +880,7 @@ DO $$ BEGIN
     END IF;
 END $$;
 
--- RCA 시작 API는 발생보고서 ID를 받는다. 사건 배치(seed_batch_spec.incident_no)만 준비하고 진행 상태는 보존한다.
+-- 담당자는 제조지시에서 복사한다. 엔지니어가 발생보고서를 승인하면 RCA가 시작된다. 사건 배치(seed_batch_spec.incident_no)만 준비하고 진행 상태는 보존한다.
 DO $$
 DECLARE missing record;
 BEGIN
@@ -868,16 +895,18 @@ INSERT INTO incident_report (
     compare_batch_count, compare_avg_yield, process_boundary, yield_lower_limit,
     yield_upper_limit, occurrence_detail, reporter_id, step_no, order_id, yield_calc_basis, status,
     reported_at, department, initial_assessment, initial_action, initial_action_from,
-    disposition, initial_action_person_id
+    disposition, initial_action_person_id, engineer_id, qa_id, equipment_id
 )
 SELECT s.incident_no, s.notification_type, s.work_start, s.work_end, s.notified_at,
        1, s.baseline_yield,
        s.process_name, s.yield_lower_limit,
-       s.yield_upper_limit, s.deviation_summary, s.verifier_id, s.step_no, s.order_id, 'COUNT', 'RCA 진행 중',
+       s.yield_upper_limit, s.deviation_summary, s.engineer_id, s.step_no, s.order_id, 'COUNT', '발생보고서 확인 중',
        d.reported_at, d.department, d.initial_assessment, d.initial_action, d.initial_action_from,
-       d.disposition, d.initial_action_person_id
+       d.disposition, d.initial_action_person_id, s.engineer_id, s.qa_id,
+       (SELECT equipment_id FROM equipment WHERE equipment_name=:'seed_equipment_name')
 FROM seed_incident_report s JOIN seed_incident_draft d ON (d.order_id,d.step_no)=(s.order_id,s.step_no)
 WHERE s.requested AND s.notification_id IS NOT NULL AND s.incident_id IS NULL;
+\ir closed_incident_717.sql
 \endif
 
 -- 보충 모드: 이미 있는 발생보고서의 비어 있는 초안 칸만 채운다. 사람이 적은 값은 덮어쓰지 않는다.
@@ -894,7 +923,7 @@ FROM seed_incident_draft d
 WHERE d.requested AND i.incident_id = d.incident_id;
 \endif
 
--- 이번 단계의 수율과 확인자 알림을 함께 출력한다. 851의 incident_id로 기존 RCA API를 열 수 있다.
+-- 이번 단계의 수율, 알림, 사건 상태를 함께 출력한다.
 SELECT batch_no, yield_pct, yield_lower_limit, notification_id, incident_id, status
 FROM seed_step_results WHERE requested ORDER BY batch_no;
 
@@ -911,8 +940,10 @@ COMMIT;
 \unset valid
 \unset account_conflict
 \unset import_equipment_id
-\unset writer_hash
-\unset reviewer_hash
+\unset engineer_hash
+\unset qa_hash
+\unset hash_missing
+\unset outdated_schema
 \unset powder_os
 \unset windows_client
 \unset at_repo_root
@@ -926,7 +957,8 @@ COMMIT;
 \unset run_seed
 \unset run_prepare_schema
 \unset run_empty_schema
-\unset seed_verifier_id
+\unset seed_engineer_id
+\unset seed_qa_id
 \unset seed_equipment_name
 \unset seed_batches
 \unset audit_only
