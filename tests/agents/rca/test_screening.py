@@ -78,3 +78,12 @@ async def test_without_lots_there_is_nothing_to_compare() -> None:
     ctx.focus.material_lots = []
     assert await rca_service.compare_similar_cases(ctx, []) == []
     assert rca_service.current_label("자재", ctx) == "이번"
+
+
+def test_environment_ipc_items_are_environment() -> None:
+    """작업실 온습도·외기 습도 IPC는 RCA 환경 칸, 나머지 IPC는 측정."""
+    from app.core.batch_variables import ipc_variable
+
+    assert ipc_variable("powder_room_temp", "작업실 온도", "°C").category_6m == "환경"
+    assert ipc_variable("powder_outdoor_rh", "외기 상대습도", "%").category_6m == "환경"
+    assert ipc_variable("powder_interval_chipped", "깨짐", "정").category_6m == "측정"

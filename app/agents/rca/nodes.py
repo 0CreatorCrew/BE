@@ -420,6 +420,19 @@ def rank_hypotheses(
         note = "" if guarded == status else f" (근거 규칙에 따라 {status} → {guarded})"
         rationales[h.code] = (rationale or _default_rationale(h, chains.get(h.code))) + note
 
+    if "채택" not in statuses.values():
+        # 채택 원인이 없으면 CAPA를 쓸 수 없다. 근거 규칙을 통과하는 최고 점수 가설을 채택한다.
+        eligible = [
+            h
+            for h in hypotheses
+            if statuses[h.code] == "보류"
+            and scoring.guard_status("채택", h, chains.get(h.code), scored[h.code]) == "채택"
+        ]
+        if eligible:
+            best = max(eligible, key=lambda h: scored[h.code].total)
+            statuses[best.code] = "채택"
+            rationales[best.code] += " (근거 규칙을 통과한 최고 점수 가설이라 채택)"
+
     order = scoring.priority_order(
         (h.code, statuses[h.code], scored[h.code].total) for h in hypotheses
     )

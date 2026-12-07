@@ -38,7 +38,7 @@ CATEGORY_PLAYBOOK: dict[Category6M, tuple[tuple[str, ...], str]] = {
     ),
     "측정": (
         ("detect_outliers", "correlate_with_outcome"),
-        "IPC 값(ipc_*)·정제 무게 편차·폐기 수를 본다. "
+        "IPC 값(ipc_*, 작업실 온습도·외기 습도는 환경)·정제 무게 편차·폐기 수를 본다. "
         "detect_outliers로 이번 배치의 측정 이상을 찾는다.",
     ),
     "인력": (
@@ -47,9 +47,11 @@ CATEGORY_PLAYBOOK: dict[Category6M, tuple[tuple[str, ...], str]] = {
         "배치와 아닌 배치를 견준다. 작업자 기록은 데이터에 없다.",
     ),
     "환경": (
-        ("detect_outliers",),
-        "작업실 온습도 등 환경 기록은 분석 데이터에 없을 수 있다. "
-        "없으면 추가 조사 항목으로 남긴다.",
+        ("detect_outliers", "correlate_with_outcome", "compare_groups"),
+        "작업실 온도(ipc_powder_room_temp)·작업실 상대습도(ipc_powder_room_rh)를 본다. "
+        "외기 상대습도(ipc_powder_outdoor_rh)는 작업실 습도가 바깥 날씨를 따라갔는지(공조가 "
+        "막지 못했는지) 보는 참고값이다. 외기 온도는 기록이 없다. 환경 변수가 없는 제품·공정이면 "
+        "추가 조사 항목으로 남긴다.",
     ),
 }
 
@@ -125,7 +127,7 @@ def hypothesize_prompt(ctx: InvestigationContext, screening: Screening) -> str:
         "평소와 크게 다른 변수(|z| 큼, 이상치)와 중요도 순위가 높은 변수를 우선한다.\n"
         "- key_variables는 아래 deviations_by_6m에 나온 variable 이름만 쓴다.\n"
         "- 데이터가 없는 범주(categories_with_data에 없음)는 key_variables를 비우고, 확인해야 할 "
-        "기록(예: 작업실 온습도 기록)을 title·statement로 남긴다.\n"
+        "기록(예: 외기 온도 기록, 작업자 설정 변경 기록)을 title·statement로 남긴다.\n"
         "- key_value는 화면 표시값(단위 포함, 예: 212분, 205 로트).\n\n"
         f"[조사 배치]\n{_json(focus_digest(ctx, screening))}\n\n"
         f"[1단계 분석]\n{_json(screening_digest(screening))}"
