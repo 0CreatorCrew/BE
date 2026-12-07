@@ -149,6 +149,11 @@ def parse_action_code(code: str) -> tuple[str, int] | None:
     return _ACTION_TYPES[prefix], int(cause)
 
 
+def related_causes(text: str | None) -> list[str]:
+    """조사 데이터의 관련 원인(한 칸, 쉼표 구분) → 목록. 'R1,R2' → ['R1', 'R2']."""
+    return [label.strip() for label in (text or "").split(",") if label.strip()]
+
+
 def evidence_lines(text: str | None) -> list[str]:
     """실행 증빙 참조(한 칸)를 줄 단위 항목으로 (화면: 실행 증빙 목록)."""
     return [line.strip() for line in (text or "").splitlines() if line.strip()]

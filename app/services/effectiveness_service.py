@@ -326,8 +326,7 @@ def _metrics(
     cards: list[MetricCard] = []
     seen: set[str] = set()
     for s in sources:
-        labels = [x.strip() for x in (s.related_causes or "").split(",") if x.strip()]
-        related = [x for x in labels if x in adopted]
+        related = [x for x in wf.related_causes(s.related_causes) if x in adopted]
         variable = s.variable_name
         if not related or not variable or variable in seen:
             continue

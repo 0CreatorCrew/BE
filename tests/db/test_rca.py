@@ -66,7 +66,7 @@ URL = f"/api/v1/rca/{INCIDENT}"
 
 
 def _result(ctx: Any, observed: str) -> RcaResult:
-    variable = ctx.factor_names()[0]
+    variable = "setup_duration_min"
     info = ctx.variables[variable]
     why = WhyStep(
         seq=1,
@@ -277,7 +277,12 @@ async def test_rca_start_progress_and_result(
     labels = [c["label"] for c in result["cause_candidates"]]
     assert labels == ["R1", "?", "?"]
     assert result["cause_candidates"][0]["hypothesis_codes"] == ["H2"]
+    values = [(c["value"], c["value_number"], c["value_unit"]) for c in result["cause_candidates"]]
+    assert values == [("212분", 212, "분"), (None, None, None), (None, None, None)]
+    assert result["focus"]["process_name"] == "타정"
     [factor] = result["factors"]
+    assert (factor["current_value"], factor["usual_value"]) == ("212분", "48분")
+    assert (factor["current_number"], factor["usual_number"], factor["unit"]) == (212, 48, "분")
     assert factor["related_causes"] == ["R1"]
     assert factor["series"] and factor["series"][-1]["is_focus"]
     assert [c["cause_label"] for c in result["six_m"] if c["cause_label"]] == ["R1"]
@@ -289,7 +294,12 @@ async def test_rca_start_progress_and_result(
     evidence = (await client.get(f"{URL}/evidence", params={"category_6m": "방법"})).json()
     assert evidence["summary"] == "셋업이 길어져 폐기가 늘었다"
     assert len(evidence["rows"]) == 1
+    assert evidence["rows"][0]["related_causes"] == ["R1"]
+    assert (evidence["current_label"], evidence["usual_label"]) == ("이번", "평소")
     assert evidence["series"][0]["points"]
+    material = (await client.get(f"{URL}/evidence", params={"category_6m": "자재"})).json()
+    assert (material["current_label"], material["usual_label"]) == ("로트 205", "평소")
+    assert material["rows"][0]["related_causes"] == ["보류"]
 
     async with database.transaction() as session:
         incident = await session.get(IncidentReport, INCIDENT)
@@ -304,6 +314,56 @@ async def test_rca_start_progress_and_result(
         assert float(h2.score) == 0.71
     assert await _count(database, RcaFiveWhy) == 2
     assert await _count(database, RcaDataSource) == 2
+
+
+async def test_rca_result_compares_similar_cases(
+    client: AsyncClient, database: Database, rca_registry: AgentRegistry
+) -> None:
+    await _prepare(database)
+    await _run(client)
+
+    cases = {c["batch_no"]: c for c in (await client.get(URL)).json()["similar_cases"]}
+    assert list(cases) == ["B5", "B6", "B7"]  # 같은 주성분 로트 205
+    case = cases["B7"]
+    assert case["reason"] == "같은 주성분 로트 205"
+    assert case["work_start"] == "2021-01-08T12:00:00+09:00"
+    blank = {"focus_text": None, "case_text": None}
+    assert case["rows"] == [
+        {
+            "variable": "yield_pct",
+            "label": "타정 수율",
+            "unit": "%",
+            "focus_value": 96.506,
+            "case_value": 99.0,
+            "usual_value": 99.0,
+            "diff": -2.494,
+            **blank,
+        },
+        {
+            "variable": "setup_duration_min",
+            "label": "셋업 시간",
+            "unit": "분",
+            "focus_value": 212.0,
+            "case_value": 48.0,
+            "usual_value": 48.0,
+            "diff": 164.0,
+            **blank,
+        },
+        {
+            "variable": None,
+            "label": "주성분 로트",
+            "unit": None,
+            "focus_value": None,
+            "case_value": None,
+            "usual_value": None,
+            "diff": None,
+            "focus_text": "205",
+            "case_text": "205",
+        },
+    ]
+    # B5는 타정 요약이 없다 → 0이 아니라 null
+    setup = cases["B5"]["rows"][1]
+    assert (setup["focus_value"], setup["case_value"], setup["diff"]) == (212.0, None, None)
 
 
 async def test_rca_rerun_keeps_edited_fields(

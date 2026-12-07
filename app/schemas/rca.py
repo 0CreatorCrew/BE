@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from app.core.llm_models import AllModelEnum
 from app.schemas.base import CustomModel
 from app.schemas.investigation import AgentStep, Category6M, SourceSystem
-from app.schemas.rca_agent import ReviewStatus, SimilarCase, WhyStep
+from app.schemas.rca_agent import ReviewStatus, WhyStep
 
 type RunStatus = Literal["running", "done", "failed", "cancelled"]
 type CellStatus = Literal[
@@ -91,7 +91,7 @@ class RcaProgressEvent(BaseModel):
 
 class FocusSummary(BaseModel):
     batch_no: str
-    process_name: str
+    process_name: str = Field(description="발생 공정 (예: 타정). 그래프 제목에도 쓴다")
     yield_pct: Decimal | None
     yield_lower_limit: Decimal
     shortfall_pct: Decimal | None
@@ -104,7 +104,11 @@ class CauseCandidate(BaseModel):
     process_tag: str = Field(description="자재면 원료, 그 외는 발생 공정명")
     title: str
     subtitle: str
-    value: str | None = Field(description="대표 값 (단위 포함)")
+    value: str | None = Field(description="대표 값 (단위 포함, 예: 212분)")
+    value_number: float | None = Field(
+        description="대표 값의 숫자 (예: 212). 나눌 수 없으면 null이고 value를 그대로 보인다"
+    )
+    value_unit: str | None = Field(description="대표 값의 단위 (예: 분)")
     review_status: ReviewStatus
     priority: int
     score: float
@@ -126,8 +130,10 @@ class Factor(BaseModel):
     label: str
     unit: str | None = None
     category_6m: Category6M
-    current_value: str | None
-    usual_value: str | None
+    current_value: str | None = Field(description="이번 값 (단위 포함, 예: 212분)")
+    usual_value: str | None = Field(description="평소 값 (단위 포함, 예: 48분)")
+    current_number: float | None = Field(description="이번 값의 숫자 (단위는 unit). 없으면 null")
+    usual_number: float | None = Field(description="평소 값의 숫자 (단위는 unit). 없으면 null")
     is_outlier: bool = False
     related_causes: list[str] = Field(description="예: ['R1', 'R2'], ['보류'], ['?']")
     series: list[SeriesPoint] = []
@@ -155,6 +161,33 @@ class HypothesisSummary(BaseModel):
     cause_label: str | None
 
 
+class SimilarCaseRow(BaseModel):
+    """유사 사례 비교 표 한 줄. 숫자 줄은 *_value, 글자 줄(주성분 로트)은 *_text를 쓴다."""
+
+    variable: str | None = Field(description="변수 이름. 글자 줄은 null")
+    label: str = Field(description="예: 타정 수율, 셋업 시간, 주성분 로트")
+    unit: str | None = None
+    focus_value: float | None = Field(default=None, description="이번 배치 값. 기록이 없으면 null")
+    case_value: float | None = Field(default=None, description="사례 배치 값. 기록이 없으면 null")
+    usual_value: float | None = Field(
+        default=None, description="평소 값 = 이번 배치를 뺀 비교 배치 중앙값 (조회 시점)"
+    )
+    diff: float | None = Field(
+        default=None, description="이번 − 사례. 둘 중 하나라도 기록이 없으면 null"
+    )
+    focus_text: str | None = None
+    case_text: str | None = None
+
+
+class SimilarCaseComparison(CustomModel):
+    """유사 사례 하나와 이번 배치의 비교."""
+
+    batch_no: str
+    reason: str = Field(description="예: 같은 주성분 로트 205")
+    work_start: datetime | None = Field(description="사례 배치의 공정 시작 시각")
+    rows: list[SimilarCaseRow] = Field(description="공정 수율 → 영향을 준 인자 순서 → 주성분 로트")
+
+
 class RcaResultResponse(BaseModel):
     incident_id: int
     rca_id: int
@@ -166,7 +199,7 @@ class RcaResultResponse(BaseModel):
     six_m: list[SixMCell]
     five_whys: list[FiveWhyCard] = Field(description="채택 원인 순서, 그다음 보류")
     hypotheses: list[HypothesisSummary] = Field(description="기각·보류 포함, 우선순위 순서")
-    similar_cases: list[SimilarCase] = []
+    similar_cases: list[SimilarCaseComparison] = []
     limitations: str | None = None
 
 
@@ -176,7 +209,7 @@ class EvidenceItem(BaseModel):
     usual_value: str | None
     source_system: SourceSystem
     data_detail: str | None = None
-    related_causes: str | None = None
+    related_causes: list[str] = Field(description="예: ['R1', 'R2'], ['보류'], ['?'], 없으면 []")
     variable: str | None = None
 
 
@@ -193,5 +226,9 @@ class RcaEvidenceResponse(BaseModel):
     incident_id: int
     category_6m: Category6M
     summary: str | None = Field(description="요약 한 줄 (가설 내용)")
+    current_label: str = Field(
+        description="표의 current_value 열 제목. 자재 탭은 로트 번호 (예: 로트 205), 그 밖은 이번"
+    )
+    usual_label: str = Field(description="표의 usual_value 열 제목 (평소 = 비교 배치 중앙값)")
     series: list[EvidenceSeries]
     rows: list[EvidenceItem]
