@@ -1,11 +1,13 @@
 """유효성 평가 조회·임시 저장·평가 완료(→ 완료보고서 초안) — 실제 PostgreSQL 18 (testcontainers)."""
 
+from uuid import uuid4
+
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.db import Database
-from app.models import CapaEffectivenessReview, CompletionReport
+from app.models import CapaAgentRun, CapaEffectivenessReview, CompletionReport
 from app.services import report_workflow as wf
 from tests.db import report_seed as seed
 from tests.db.accounts import login
@@ -135,3 +137,37 @@ async def test_save_and_complete_review(client: AsyncClient, database: Database)
     assert again.status_code == 409
     edit = await client.patch(URL, json={"version": body["version"], "review_opinion": "x"})
     assert edit.status_code == 409
+
+
+async def test_complete_blocked_while_capa_agent_runs(
+    client: AsyncClient, database: Database
+) -> None:
+    """Agent가 평가를 쓰는 중에 완료하면 그 결과가 버려지므로 409. 끝나면 완료할 수 있다."""
+    await _prepare(database)
+    async with database.transaction() as session:
+        session.add(CapaAgentRun(run_id=uuid4(), rca_id=seed.RCA, run_no=1, status="running"))
+    await login(client, seed.QA)
+    body = await _view(client)
+    version = (
+        await client.patch(
+            URL,
+            json={
+                "version": body["version"],
+                "review_opinion": "재발 없음",
+                "overall_judgment": "효과적",
+            },
+        )
+    ).json()["version"]
+
+    body = await _view(client)
+    assert (body["capa_running"], body["can_approve"]) == (True, False)
+    running = await client.post(f"{URL}/approve", json={"version": version})
+    assert running.status_code == 409
+    assert running.json()["code"] == "capa_running"
+
+    async with database.transaction() as session:
+        await session.execute(update(CapaAgentRun).values(status="done"))
+    body = await _view(client)
+    assert (body["capa_running"], body["can_approve"]) == (False, True)
+    done = await client.post(f"{URL}/approve", json={"version": version})
+    assert done.status_code == 200, done.text

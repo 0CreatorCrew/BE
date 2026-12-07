@@ -285,8 +285,12 @@ async def get_capa_service(db: DatabaseDep, capa: CapaAgentServiceDep) -> CapaSe
 CapaServiceDep = Annotated[CapaService, Depends(get_capa_service)]
 
 
-async def get_effectiveness_service(db: DatabaseDep) -> EffectivenessService:
-    return EffectivenessService(db, context_service_factory=_investigation_context_service)
+async def get_effectiveness_service(db: DatabaseDep, settings: SettingsDep) -> EffectivenessService:
+    return EffectivenessService(
+        db,
+        context_service_factory=_investigation_context_service,
+        capa_run_timeout_seconds=settings.CAPA_RUN_TIMEOUT_SECONDS,
+    )
 
 
 EffectivenessServiceDep = Annotated[EffectivenessService, Depends(get_effectiveness_service)]

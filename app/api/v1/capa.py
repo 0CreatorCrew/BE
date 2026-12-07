@@ -137,6 +137,7 @@ async def update_effectiveness(
     "/{incident_id}/effectiveness/approve",
     summary="유효성 평가 완료 → 완료보고서 작성",
     description=(
+        "CAPA Agent가 평가를 작성 중이면 409(`capa_running`). "
         "평가 의견·종합 판정이 비어 있으면 422와 "
         "`missing_fields`. 완료하면 '완료보고서 작성 중'이 되고 완료보고서 초안"
         "(CR-…)이 만들어진다. 이미 완료했으면 409."

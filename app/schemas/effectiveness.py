@@ -84,7 +84,10 @@ class EffectivenessResponse(CustomModel):
     status_label: str = Field(description="유효성 평가 상태 문구 (평가 중, 평가 완료 …)")
     version: datetime
     can_edit: bool = Field(description="임시 저장 (담당 품질 담당자, 'CAPA 진행 중')")
-    can_approve: bool = Field(description="유효성 평가 완료 (담당 품질 담당자, 'CAPA 진행 중')")
+    can_approve: bool = Field(
+        description="유효성 평가 완료 (담당 품질 담당자, 'CAPA 진행 중', CAPA Agent 실행 중 아님)"
+    )
+    capa_running: bool = Field(description="CAPA Agent가 유효성 평가를 작성 중 (끝나야 완료 가능)")
     missing_fields: list[str] = Field(description="평가 완료 전에 채워야 하는 칸 중 빈 칸")
     documents: list[ReportDocument]
     yield_chart: list[YieldPoint]

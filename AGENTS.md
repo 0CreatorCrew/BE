@@ -717,7 +717,7 @@ GET  /notifications/events      SSE (DB 폴링, Last-Event-ID → after_id → �
 - **RCA 보고서 편집**: 서술 칸(`REPORT_FIELDS`)과 `root_cause:{n}:cause_desc`만. 고친 칸은 `rca_report_field_edit`에 남고
   (`state = edited`) RCA를 다시 분석해도 덮어쓰지 않는다. 가설·5 Why·채택 근거는 `locked` (편집 시 422). RCA 실행 중이면 409.
 - **조치 ID**: `CA-R{n}-01`(시정)·`PA-R{n}-01`(예방) — 원인 1개당 유형별 1건 (`wf.action_code`·`parse_action_code`).
-- **유효성 평가**: 조치가 하나라도 완료가 아니면 평가 완료 409. 지표 카드는 채택 원인(R*)과 연결된 `rca_data_source` 변수를
+- **유효성 평가**: CAPA 작성 완료(승인) = 모든 조치 완료라 조치 대기 없이 바로 평가한다. CAPA Agent가 평가를 쓰는 중이면 평가 완료 409(`capa_running`, 끝나기 전 완료하면 Agent 결과가 버려짐). 지표 카드는 채택 원인(R*)과 연결된 `rca_data_source` 변수를
   `InvestigationContext`(평가 배치 포함)에서 일탈 배치 값 → 조치 후 배치 값으로 보여 준다. 합격기준 충족(`met`)은 자동 판정하지 않는다(null).
 - 응답의 `documents`(보고서 5종 상태 문구·문서 번호)는 `wf.report_documents(row)` 하나로 만든다.
 - 오류: `PermissionDeniedError` 403, `ReportNotFoundError` 404, `ReportConflictError` 409, `ReportIncompleteError`·`ReportInputError` 422.

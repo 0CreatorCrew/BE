@@ -19,12 +19,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import (
     BatchDataNotFoundError,
+    CapaConflictError,
     IncidentNotFoundError,
     ReportIncompleteError,
     ReportNotFoundError,
 )
 from app.db import Database
 from app.models import CapaAction, CapaPlan, IncidentReport, RcaRootCause
+from app.repositories.capa_agent_repository import CapaAgentRepository
 from app.repositories.capa_repository import CapaRepository
 from app.repositories.completion_repository import CompletionRepository
 from app.repositories.incident_repository import IncidentRepository
@@ -77,6 +79,8 @@ class EffectivenessService:
         capa_repository: Factory[CapaRepository] = CapaRepository,
         rca_repository: Factory[RcaRepository] = RcaRepository,
         completion_repository: Factory[CompletionRepository] = CompletionRepository,
+        capa_agent_repository: Factory[CapaAgentRepository] = CapaAgentRepository,
+        capa_run_timeout_seconds: int = 600,
     ) -> None:
         self._database = database
         self._context = context_service_factory
@@ -84,6 +88,8 @@ class EffectivenessService:
         self._capa = capa_repository
         self._rca = rca_repository
         self._completion = completion_repository
+        self._capa_agent = capa_agent_repository
+        self._capa_run_timeout = capa_run_timeout_seconds
 
     async def get(self, incident_id: int, profile: UserProfile) -> EffectivenessResponse:
         async with self._database.transaction() as session:
@@ -148,6 +154,12 @@ class EffectivenessService:
             missing = wf.missing({f: getattr(review, f, None) for f in REQUIRED_FIELDS})
             if missing:
                 raise ReportIncompleteError(missing)
+            # Agent 평가가 끝나기 전에 완료하면 그 결과(조치 후 배치·평가)가 버려진다
+            if await self._capa_running(session, plan.rca_id):
+                raise CapaConflictError(
+                    "CAPA Agent가 유효성 평가를 작성 중입니다. 끝난 뒤 완료해 주세요.",
+                    code="capa_running",
+                )
 
             await capa.upsert_review(
                 plan.capa_id,
@@ -170,6 +182,12 @@ class EffectivenessService:
             return await self._response(session, incident, plan, profile)
 
     # ── 내부 ─────────────────────────────────────────────────────────────────
+
+    async def _capa_running(self, session: AsyncSession, rca_id: int) -> bool:
+        """CAPA Agent 실행 중인지. 워커가 죽어 남은 running은 먼저 failed로 정리한다."""
+        runs = self._capa_agent(session)
+        await runs.expire_stale_runs(rca_id, self._capa_run_timeout)
+        return await runs.get_running_run(rca_id) is not None
 
     async def _plan(self, session: AsyncSession, incident_id: int) -> CapaPlan:
         plan = await self._capa(session).get_plan(incident_id)
@@ -209,6 +227,7 @@ class EffectivenessService:
         assignees = {"engineer_id": incident.engineer_id, "qa_id": incident.qa_id}
         missing = wf.missing({f: getattr(review, f, None) for f in REQUIRED_FIELDS})
         eval_batch_nos = [p["batch_no"] for p in points if p["order_id"] in eval_orders]
+        capa_running = await self._capa_running(session, plan.rca_id)
 
         def phase(order_id: int) -> Any:
             if order_id == incident.order_id:
@@ -225,7 +244,9 @@ class EffectivenessService:
             status_label=documents[3].status_label,
             version=incident.updated_at,
             can_edit=wf.can_do(profile, _EDIT, incident.status, **assignees),
-            can_approve=wf.can_do(profile, _APPROVE, incident.status, **assignees),
+            can_approve=not capa_running
+            and wf.can_do(profile, _APPROVE, incident.status, **assignees),
+            capa_running=capa_running,
             missing_fields=missing,
             documents=documents,
             yield_chart=[
