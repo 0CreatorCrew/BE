@@ -17,6 +17,7 @@
 uv sync                                  # 의존성 설치 (.venv 생성)
 uv run uvicorn app.main:app --reload     # 개발 서버 (http://localhost:8000)
 docker compose up -d                     # 로컬 PostgreSQL 18 (첫 기동 시 data/schema.sql 적용)
+docker compose run --rm seed 1           # 시연 데이터 적재 (1 → 2 → 3, data/dump.sql)
 uv run pytest                            # 테스트 (Docker가 켜져 있으면 DB 통합 테스트 포함)
 uv run ruff check --fix .                # 린트
 uv run ruff format .                     # 포맷
@@ -184,6 +185,9 @@ app/
     └── vector.py        # VectorDatabase 홀더 (AsyncQdrantClient) + vector_database 싱글톤
 data/
 ├── schema.sql           # PostgreSQL DDL 정본 (ERDCloud ERD261123에서 생성)
+├── dump.sql             # 시연 데이터 (1: 716·717·718·850, 2: 851, 3: 852). compose의 seed 서비스가 실행
+├── closed_incident_717.sql # 종결된 717 사건 (dump.sql이 포함)
+├── csv/                 # 시연 타정 원본
 └── alter/               # 이미 데이터가 있는 DB용 ALTER 스크립트 (날짜_설명.sql)
 compose.yaml             # 로컬 postgres:18
 tests/
@@ -201,6 +205,7 @@ tests/
 ├── vector/              # 실제 Qdrant Cloud + 실제 임베딩 모델 테스트 (QDRANT_* 없으면 skip, 읽기 전용)
 └── db/                  # testcontainers postgres:18 통합 테스트 (Docker 없으면 skip)
     ├── conftest.py      # postgres_url(세션 스코프), database(get_database override + TRUNCATE)
+    ├── test_seed.py     # 시연 데이터 1 → 2 → 3단계 적재, 717 종결 보고서, 851 알림 → RCA 승인
     ├── test_schema.py   # schema.sql ↔ ORM 일치 검사
     ├── test_rca.py      # RCA API — 대본 RCA 그래프로 시작·진행·저장·다시 분석
     ├── test_agent_memory.py # Postgres checkpointer — 새 풀에서도 이어지는 thread, agent_memory 스키마
@@ -639,7 +644,7 @@ POST …/messages {"message": "...", "model": "..."}
 ### 흐름
 ```
 수율 감지 모듈 ─ POST /api/v1/notifications/yield-events  (또는 NotificationService.notify_yield_event)
-   {notification_type: 수율 일탈|수율 이상, order_id, step_no, yield_pct, yield_lower_limit?, detected_at?, recipient_ids}
+   {notification_type: 수율 일탈|수율 이상, order_id, step_no, yield_pct, yield_lower_limit?, detected_at?, recipient_ids?}
    → [tx] mo_step·수신자 확인(없으면 422) → 수신자별 INSERT … ON CONFLICT DO NOTHING (notification_dedup_key) → 커밋
 GET  /notifications          최신순 목록 + unread_count (종 배지)
 GET  /notifications/unread-count
@@ -648,7 +653,7 @@ GET  /notifications/events      SSE (DB 폴링, Last-Event-ID → after_id → �
 ```
 | 규칙 | 내용 |
 |---|---|
-| 생성 | 수율 알림(`수율 일탈`·`수율 이상`)은 **수율 감지 결과로만** 만든다. 수신자는 감지 모듈이 정한다(`recipient_ids`). 보고서 알림은 `RCA 보고서`(검토 요청) 하나 — `RcaReportService.submit`이 발송과 같은 트랜잭션에서 담당 품질 담당자(`qa_id`)에게 1건. 그 밖의 RCA·CAPA 서비스(재실행 포함)는 알림을 만들거나 지우지 않는다 |
+| 생성 | 수율 알림(`수율 일탈`·`수율 이상`)은 **수율 감지 결과로만** 만든다. 수신자는 감지 모듈이 정하고(`recipient_ids`), 생략하면 그 배치의 담당 공정 엔지니어(`manufacturing_order.engineer_id`, 없으면 422)다. 보고서 알림은 `RCA 보고서`(검토 요청) 하나 — `RcaReportService.submit`이 발송과 같은 트랜잭션에서 담당 품질 담당자(`qa_id`)에게 1건. 그 밖의 RCA·CAPA 서비스(재실행 포함)는 알림을 만들거나 지우지 않는다 |
 | 중복 | `notification_dedup_key` = (수신자, 배치, 공정, 유형) UNIQUE NULLS NOT DISTINCT. 같은 감지 결과 재전송·RCA 재실행 → 건수·읽음 그대로. 이상 추세 → 수율 일탈은 2건 |
 | 스냅샷 | `step_no`·`yield_pct`·`yield_lower_limit`는 **감지 당시 값**. 하한을 생략하면 mo_step 하한. 공정 이름·배치 번호는 조인 |
 | 부족분 | `yield_detail.shortfall` = 적용 하한 − 실제 수율 (Decimal, 단위 `%p`). 수율 일탈만, 이상 추세는 null |
@@ -694,7 +699,7 @@ GET  /notifications/events      SSE (DB 폴링, Last-Event-ID → after_id → �
   schema.sql CHECK의 상태 나열 순서와 진행 순서(`LIFECYCLE`)는 CAPA 두 상태가 다르다.
 - 역할 문자열은 `people.role`의 `'공정 엔지니어'`·`'품질 담당자'` (`ROLE_ENGINEER`·`ROLE_QA`).
   **역할만으로는 안 된다** — 그 배치의 담당자(`incident_report.engineer_id`/`qa_id`)여야 한다. 담당자가 NULL이면 아무도 못 한다(403).
-  담당자는 발생보고서를 만드는 쪽(수율 감지)이 채운다.
+  배치 담당자는 제조지시(`manufacturing_order.engineer_id`/`qa_id`)에 있고, 발생보고서를 만드는 쪽(수율 감지, 시연 데이터)이 사건으로 복사한다.
 - 목록(`GET /incidents`)은 내가 담당자인 사건만 보인다. 조회(GET)는 로그인만, 저장·승인은 역할 + 담당자.
 
 ### 저장·승인 규칙

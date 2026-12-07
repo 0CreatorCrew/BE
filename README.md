@@ -63,27 +63,38 @@ LANGSMITH_API_KEY=lsv2_...
 | 로컬 재생성 | `docker compose down -v && docker compose up -d` (**데이터 삭제**) |
 | RDS | `psql "host=<endpoint> dbname=<db> user=<user> sslmode=require" -v ON_ERROR_STOP=1 -f data/schema.sql` (빈 DB에 1회) |
 
-시연용 배치 데이터를 적재하려면 스키마를 적용한 빈 DB에 저장소 루트에서 `psql -X -h localhost -U p8_3 -d p8_3 -f data/dump.sql`을 한 번 실행합니다. 제품 17의 716·717·718번 배치와 제품 13의 850·851·852번 배치를 [data/csv](data/csv)에서 읽습니다. 이미 쓰던 DB라면 `data/alter/2026-12-07_people_department.sql`을 먼저 적용합니다.
+시연 데이터는 아래 [시연 환경 만들기](#시연-환경-만들기)를 따릅니다.
 
 배포 환경 `.env`/환경변수: `POSTGRES_HOST`(RDS 엔드포인트), `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_SSLMODE=require`
 
 스키마 변경 절차: ERDCloud → `data/schema.sql` → `app/models/` → `uv run pytest tests/db` (SQL과 ORM 일치 검사). 데이터가 있는 RDS에는 별도 `ALTER` 스크립트로 반영합니다.
 
-### 타정 시나리오 실행
+### 시연 환경 만들기
 
-시나리오 계정 인증을 위해 저장소 루트에서 `uv sync`를 실행합니다. Bash에서는 아래 함수를 사용하면 실행할 때마다 시나리오 계정 비밀번호를 숨겨 입력할 수 있습니다.
+Docker만 있으면 어느 컴퓨터에서나 같은 수율 일탈 시나리오를 만들 수 있습니다. 호스트에 psql은 필요 없습니다.
+
+1. `cp .env.example .env` 후 `POSTGRES_USER`·`POSTGRES_PASSWORD`·`POSTGRES_DB`와 `SEED_ENGINEER_PWD_HASH`·`SEED_QA_PWD_HASH`를 채웁니다. 해시는 슬랙에 공유된 값을 작은따옴표로 감싸 넣습니다.
+2. DB를 띄우고 단계별로 적재합니다.
 
 ```bash
-powder_psql() (
-    printf '계정 비밀번호: ' >&2
-    IFS= read -rs POWDER_TRACE_PASSWORD || return 1
-    printf '\n' >&2
-    export POWDER_TRACE_PASSWORD
-    psql -X -h localhost -U p8_3 -d p8_3 "$@"
-)
+docker compose up -d
+docker compose run --rm seed 1   # 716·717·718·850 (717은 종결된 일탈 사건)
+docker compose run --rm seed 2   # 851 수율 일탈 → 공정 엔지니어 알림 + 발생보고서
+docker compose run --rm seed 3   # 852 수율 회복
 ```
 
-계정 등록과 조회 예시는 [선행 정상 배치](data/powder_trace/01_normal_716_850.sql)와 [후속 정상 배치](data/powder_trace/03_normal_718_852.sql) 파일 첫머리에 있습니다.
+같은 단계를 다시 실행해도 데이터가 늘지 않습니다. 스키마가 바뀌었다는 안내가 나오면 `docker compose down -v`(**데이터 삭제**) 후 처음부터 실행합니다. `data/alter`의 SQL은 RDS용이므로 실행하지 않습니다.
+
+| 로그인 ID | 역할 | 시연에서 하는 일 |
+|---|---|---|
+| `pro` | 공정 엔지니어 | 851 일탈 알림 확인 → 발생보고서 승인 → RCA 보고서 작성·발송 |
+| `qa` | 품질 담당자 | RCA 검토 요청 알림 확인 → RCA 승인 |
+
+비밀번호를 직접 정하려면 해시를 만들어 두 키에 넣습니다.
+
+```bash
+uv run python -c "from argon2 import PasswordHasher; from getpass import getpass; print(PasswordHasher().hash(getpass()))"
+```
 
 ## Product API (샘플 도메인)
 
@@ -206,7 +217,7 @@ curl -N -b "$COOKIE_JAR" "http://localhost:8000/api/v1/notifications/events" &
 
 curl -s -X POST http://localhost:8000/api/v1/notifications/yield-events \
   -H 'Content-Type: application/json' \
-  -d '{"notification_type": "수율 일탈", "order_id": 851, "step_no": 3, "yield_pct": 96.506, "recipient_ids": [7, 8]}'
+  -d '{"notification_type": "수율 일탈", "order_id": 851, "step_no": 3, "yield_pct": 96.506}'
 ```
 
 ```
