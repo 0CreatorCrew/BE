@@ -145,11 +145,14 @@ class NotificationService:
             step = await repo.get_step(event.order_id, event.step_no)
             if step is None:
                 raise NotificationInputError(
-                    f"Batch step not found (order_id={event.order_id}, step_no={event.step_no})"
+                    "배치 공정을 찾을 수 없습니다 "
+                    f"(제조 ID {event.order_id}, 공정 순서 {event.step_no})"
                 )
             missing = set(event.recipient_ids) - await repo.existing_people(event.recipient_ids)
             if missing:
-                raise NotificationInputError(f"Recipients not found: {sorted(missing)}")
+                raise NotificationInputError(
+                    f"없는 수신자입니다: {', '.join(map(str, sorted(missing)))}"
+                )
 
             lower = (
                 event.yield_lower_limit

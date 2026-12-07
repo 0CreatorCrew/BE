@@ -69,7 +69,7 @@ class CompletionService:
         async with self._database.transaction() as session:
             incident = await self._incidents(session).get(incident_id)
             if incident is None:
-                raise ReportNotFoundError(incident_id, "Incident")
+                raise ReportNotFoundError(incident_id, "사건")
             report = await self._report(session, incident_id)
             return await self._response(session, incident, report, profile)
 
@@ -83,13 +83,13 @@ class CompletionService:
                 incident_id,
                 profile,
                 _EDIT,
-                "edit the completion report",
+                "완료보고서 저장",
                 version=request.version,
             )
             report = await self._report(session, incident_id)
             fields = request.model_fields_set & set(QA_FIELDS)
             if any(getattr(request, f) is None for f in fields):
-                raise ReportInputError(f"These fields cannot be null: {sorted(fields)}")
+                raise ReportInputError(f"비울 수 없는 칸입니다: {', '.join(sorted(fields))}")
             changes = {
                 f: getattr(request, f)
                 for f in sorted(fields)
@@ -117,7 +117,7 @@ class CompletionService:
                 incident_id,
                 profile,
                 _APPROVE,
-                "complete the completion report",
+                "완료보고서 작성 완료",
                 version=request.version,
             )
             report = await self._report(session, incident_id)
@@ -141,7 +141,7 @@ class CompletionService:
     async def _report(self, session: AsyncSession, incident_id: int) -> CompletionReport:
         report = await self._completion(session).get(incident_id)
         if report is None:
-            raise ReportNotFoundError(incident_id, "Completion report")
+            raise ReportNotFoundError(incident_id, "완료보고서")
         return report
 
     async def _response(

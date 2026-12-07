@@ -65,7 +65,7 @@ REQUIRED_FIELDS = ("department", "investigation_scope", "observed_problem")
 
 MAX_LENGTH = {"department": 50}
 _CAUSE_KEY = re.compile(r"^root_cause:(\d+):(cause_desc|adoption_evidence)$")
-_LOCKED_HINT = "adoption_evidence, hypotheses and 5 Why rows come from the analysis"
+_LOCKED_HINT = "채택 근거·가설·5 Why는 분석 결과라 잠겨 있습니다"
 
 _EDIT = wf.EDIT_STEPS["rca"]
 _SUBMIT = wf.APPROVE_STEPS["rca.submit"]
@@ -92,7 +92,7 @@ class RcaReportService:
         async with self._database.transaction() as session:
             incident = await self._incidents(session).get(incident_id)
             if incident is None:
-                raise ReportNotFoundError(incident_id, "Incident")
+                raise ReportNotFoundError(incident_id, "사건")
             report = await self._report(session, incident_id)
             return await self._response(session, incident, report, profile)
 
@@ -107,7 +107,7 @@ class RcaReportService:
                 incident_id,
                 profile,
                 _EDIT,
-                "edit the RCA report",
+                "RCA 보고서 저장",
                 version=request.version,
             )
             report = await self._report(session, incident_id)
@@ -123,14 +123,14 @@ class RcaReportService:
                     continue
                 match = _CAUSE_KEY.match(key)
                 if match is None:
-                    raise ReportInputError(f"Unknown or locked field: {key} ({_LOCKED_HINT})")
+                    raise ReportInputError(f"없거나 고칠 수 없는 칸입니다: {key} ({_LOCKED_HINT})")
                 cause_no, column = int(match[1]), match[2]
                 if column != "cause_desc":
-                    raise ReportInputError(f"Locked field: {key} ({_LOCKED_HINT})")
+                    raise ReportInputError(f"고칠 수 없는 칸입니다: {key} ({_LOCKED_HINT})")
                 if cause_no not in causes:
-                    raise ReportInputError(f"Unknown root cause: {key}")
+                    raise ReportInputError(f"없는 근본원인입니다: {key}")
                 if value is None or not value.strip():
-                    raise ReportInputError(f"Root cause description cannot be empty: {key}")
+                    raise ReportInputError(f"근본원인 내용은 비울 수 없습니다: {key}")
                 if value != causes[cause_no].cause_desc:
                     cause_changes[cause_no] = value
 
@@ -166,7 +166,7 @@ class RcaReportService:
                 incident_id,
                 profile,
                 _SUBMIT,
-                "submit the RCA report",
+                "RCA 보고서 보내기",
                 version=request.version,
             )
             report = await self._report(session, incident_id)
@@ -219,7 +219,7 @@ class RcaReportService:
                 incident_id,
                 profile,
                 _APPROVE,
-                "approve the RCA report",
+                "RCA 보고서 승인",
                 version=request.version,
             )
             report = await self._report(session, incident_id)
@@ -235,7 +235,7 @@ class RcaReportService:
     async def _report(self, session: AsyncSession, incident_id: int) -> RcaReport:
         report = await self._rca(session).get_report(incident_id)
         if report is None:
-            raise ReportNotFoundError(incident_id, "RCA report")
+            raise ReportNotFoundError(incident_id, "RCA 보고서")
         return report
 
     async def _response(
@@ -385,4 +385,4 @@ class RcaReportService:
 def _check_length(key: str, value: str | None) -> None:
     limit = MAX_LENGTH.get(key)
     if limit is not None and value is not None and len(value) > limit:
-        raise ReportInputError(f"{key} must be at most {limit} characters")
+        raise ReportInputError(f"{limit}자까지 쓸 수 있습니다: {key}")

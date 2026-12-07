@@ -375,12 +375,19 @@ async def test_rca_failure_is_recorded(
         assert (await session.get(IncidentReport, INCIDENT)).status == "RCA 진행 중"
 
 
+async def _assert_conflict(client: AsyncClient, code: str) -> None:
+    """RCA를 시작할 수 없는 원인은 문구가 아니라 code로 구별한다."""
+    response = await client.post(URL)
+    assert response.status_code == 409
+    assert response.json()["code"] == code
+
+
 @pytest.mark.parametrize("status", ["발생보고서 작성 중", "CAPA 진행 중"])
 async def test_rca_start_rejects_wrong_status(
     client: AsyncClient, database: Database, rca_registry: AgentRegistry, status: str
 ) -> None:
     await _prepare(database, status=status)
-    assert (await client.post(URL)).status_code == 409
+    await _assert_conflict(client, "rca_invalid_status")
 
 
 async def test_rca_start_rejects_running_and_capa(
@@ -392,7 +399,7 @@ async def test_rca_start_rejects_running_and_capa(
             insert(RcaAgentRun),
             [{"run_id": uuid.uuid4(), "incident_id": INCIDENT, "run_no": 1, "status": "running"}],
         )
-    assert (await client.post(URL)).status_code == 409
+    await _assert_conflict(client, "rca_running")
 
     async with database.transaction() as session:
         await session.execute(update(RcaAgentRun).values(status="done"))
@@ -411,7 +418,7 @@ async def test_rca_start_rejects_running_and_capa(
                 }
             ],
         )
-    assert (await client.post(URL)).status_code == 409
+    await _assert_conflict(client, "rca_locked")
 
 
 async def test_rca_stale_run_expires(

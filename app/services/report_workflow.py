@@ -169,20 +169,23 @@ def require_assignee(
     profile: UserProfile, role: Role, *, engineer_id: int | None, qa_id: int | None
 ) -> None:
     if not is_assignee(profile, role, engineer_id=engineer_id, qa_id=qa_id):
-        raise PermissionDeniedError(f"Only the {role} assigned to this batch can do this")
+        raise PermissionDeniedError(f"이 배치를 맡은 {role}만 할 수 있습니다.")
 
 
 def require_status(status: str, step: Step, what: str) -> None:
     if status not in step.statuses:
         raise ReportConflictError(
-            f"Cannot {what} while incident is '{status}' (allowed: {list(step.statuses)})"
+            f"{what}: '{status}' 상태에서는 할 수 없습니다 "
+            f"(가능한 상태: {', '.join(step.statuses)})"
         )
 
 
 def require_version(expected: datetime, actual: datetime) -> None:
     """낙관적 잠금. 화면이 읽은 version(incident_report.updated_at)이 지금 값과 같아야 한다."""
     if to_naive_kst(expected) != to_naive_kst(actual):
-        raise ReportConflictError("The report was changed by someone else; reload it and try again")
+        raise ReportConflictError(
+            "다른 사람이 먼저 저장했습니다. 새로 불러온 뒤 다시 시도해 주세요."
+        )
 
 
 def can_do(

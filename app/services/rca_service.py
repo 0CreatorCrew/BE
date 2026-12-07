@@ -63,6 +63,7 @@ from app.services.investigation_context_service import InvestigationContextServi
 logger = logging.getLogger(__name__)
 
 AGENT_ID = "rca"
+ALREADY_RUNNING = "이미 RCA 분석이 진행 중입니다."
 START_STATUSES = ("RCA 진행 중", "RCA 보고서 작성 중")
 """RCA를 시작(다시 분석)할 수 있는 발생보고서 상태."""
 RUNNING_STATUS = "RCA 진행 중"
@@ -156,16 +157,17 @@ class RcaService:
                     raise IncidentNotFoundError(incident_id)
                 if incident.status not in START_STATUSES:
                     raise RcaConflictError(
-                        f"Incident {incident_id} is '{incident.status}'; "
-                        f"RCA can start only in {list(START_STATUSES)}"
+                        f"'{incident.status}' 상태에서는 RCA를 시작할 수 없습니다 "
+                        f"(가능한 상태: {', '.join(START_STATUSES)})",
+                        code="rca_invalid_status",
                     )
                 await repo.expire_stale_runs(incident_id, self._settings.RCA_RUN_TIMEOUT_SECONDS)
                 if await repo.get_running_run(incident_id) is not None:
-                    raise RcaConflictError(f"RCA for incident {incident_id} is already running")
+                    raise RcaConflictError(ALREADY_RUNNING, code="rca_running")
                 report = await repo.get_report(incident_id)
                 if report is not None and await repo.has_capa_plan(report.rca_id):
                     raise RcaConflictError(
-                        f"RCA for incident {incident_id} is locked by a CAPA plan"
+                        "CAPA 계획이 있어 RCA를 다시 분석할 수 없습니다.", code="rca_locked"
                     )
                 investigator_id = (
                     request.investigator_id
@@ -174,14 +176,16 @@ class RcaService:
                     or incident.reporter_id
                 )
                 if investigator_id is None:
-                    raise RcaInputError("investigator_id is required (incident has no approver)")
+                    raise RcaInputError(
+                        "조사자를 지정해 주세요 (발생보고서에 승인자와 보고자가 없습니다)."
+                    )
                 run = await repo.insert_run(incident_id, uuid4())
                 if incident.status != RUNNING_STATUS:
                     await repo.set_incident_status(incident_id, RUNNING_STATUS)
                 accepted = RcaRunAccepted(incident_id=incident_id, run=_run(run, 0.0))
                 discovered_at = incident.discovered_at
         except IntegrityError as exc:  # 다른 워커와 동시에 시작 (run_no UNIQUE)
-            raise RcaConflictError(f"RCA for incident {incident_id} is already running") from exc
+            raise RcaConflictError(ALREADY_RUNNING, code="rca_running") from exc
 
         self._runs.spawn(
             incident_id,
@@ -313,7 +317,7 @@ class RcaService:
             await repo.expire_stale_runs(incident_id, self._settings.RCA_RUN_TIMEOUT_SECONDS)
             marker = await repo.progress_marker(incident_id)
             if marker is None:
-                raise RcaNotFoundError(incident_id, "RCA run")
+                raise RcaNotFoundError(incident_id, "RCA 실행 기록")
             run = await repo.get_run(marker["run_id"])
             return _progress_key(run), fold_progress(incident_id, run, marker["elapsed_sec"])
 

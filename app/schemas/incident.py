@@ -22,13 +22,6 @@ type ReportKind = Literal["incident", "rca", "capa", "effectiveness", "completio
 type StageState = Literal["done", "current", "waiting"]
 
 
-class ErrorResponse(BaseModel):
-    """보고서 API 오류 본문. 필수 칸이 비어 승인할 수 없으면 `missing_fields`가 붙는다."""
-
-    detail: str
-    missing_fields: list[str] | None = None
-
-
 class ReportDocument(BaseModel):
     """목록 행을 펼치면 보이는 보고서 한 종."""
 

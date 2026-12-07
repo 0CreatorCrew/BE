@@ -3,11 +3,17 @@ from typing import Annotated
 from fastapi import APIRouter, Query, status
 
 from app.api.deps import ProductServiceDep
+from app.schemas.error import ErrorResponse
 from app.schemas.product import ProductListResponse, ProductResponse
 
 router = APIRouter(prefix="/products", tags=["products"])
 
-_DB_UNAVAILABLE = {status.HTTP_503_SERVICE_UNAVAILABLE: {"description": "DB 미설정"}}
+_DB_UNAVAILABLE = {
+    status.HTTP_503_SERVICE_UNAVAILABLE: {
+        "model": ErrorResponse,
+        "description": "DB 미설정·접속 실패",
+    }
+}
 
 
 @router.get("", summary="제품 목록", responses=_DB_UNAVAILABLE)
@@ -22,7 +28,10 @@ async def list_products(
 @router.get(
     "/{product_id}",
     summary="제품 단건 조회",
-    responses={status.HTTP_404_NOT_FOUND: {"description": "제품 없음"}, **_DB_UNAVAILABLE},
+    responses={
+        status.HTTP_404_NOT_FOUND: {"model": ErrorResponse, "description": "제품 없음"},
+        **_DB_UNAVAILABLE,
+    },
 )
 async def get_product(product_id: int, service: ProductServiceDep) -> ProductResponse:
     return await service.get_product(product_id)

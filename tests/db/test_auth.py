@@ -51,6 +51,11 @@ async def test_rejected_credentials(client: AsyncClient, database: Database) -> 
     invalid = await client.post(f"{AUTH}/login", json={"password": PASSWORD})
     assert invalid.status_code == 422
     assert PASSWORD not in invalid.text
+    # 다른 API의 입력 오류와 같은 모양
+    assert invalid.json()["detail"] == "입력값이 올바르지 않습니다: login_id"
+    assert invalid.json()["errors"] == [
+        {"loc": ["body", "login_id"], "type": "missing", "msg": "Field required"}
+    ]
 
 
 async def test_invalid_sessions(client: AsyncClient, database: Database, monkeypatch) -> None:
