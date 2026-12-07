@@ -10,7 +10,7 @@ from app.core.exceptions import AuthenticationError
 from app.core.tracing import tracing
 from app.db import Database, database
 from app.repositories.batch_analysis_repository import BatchAnalysisRepository
-from app.repositories.capa_repository import CapaRepository
+from app.repositories.capa_agent_repository import CapaAgentRepository
 from app.repositories.chat_thread_repository import ChatThreadRepository
 from app.repositories.health_repository import HealthRepository
 from app.repositories.notification_repository import NotificationRepository
@@ -20,7 +20,7 @@ from app.repositories.rca_repository import RcaRepository
 from app.schemas.auth import UserProfile
 from app.services.agent_service import AgentService
 from app.services.auth_service import AuthService
-from app.services.capa_service import CapaService
+from app.services.capa_agent_service import CapaAgentService
 from app.services.chat_service import ChatService
 from app.services.health_service import HealthService
 from app.services.investigation_context_service import InvestigationContextService
@@ -189,21 +189,21 @@ RcaServiceDep = Annotated[RcaService, Depends(get_rca_service)]
 # --- CAPA -------------------------------------------------------------------
 
 
-async def get_capa_service(
+async def get_capa_agent_service(
     db: DatabaseDep, agent_service: AgentServiceDep, settings: SettingsDep
-) -> CapaService:
+) -> CapaAgentService:
     """CAPA도 RCA처럼 요청 단위 세션 대신 단계마다 짧은 트랜잭션을 연다 (백그라운드 작성)."""
-    return CapaService(
+    return CapaAgentService(
         db,
         agent_service,
         settings,
-        repository_factory=CapaRepository,
+        repository_factory=CapaAgentRepository,
         rca_repository_factory=RcaRepository,
         context_service_factory=_investigation_context_service,
     )
 
 
-CapaServiceDep = Annotated[CapaService, Depends(get_capa_service)]
+CapaAgentServiceDep = Annotated[CapaAgentService, Depends(get_capa_agent_service)]
 
 
 # --- Chat (물어보기) ----------------------------------------------------------

@@ -14,7 +14,7 @@ from app.core.exceptions import (
     ProductNotFoundError,
 )
 from app.models.incident import CAPA_ACTION_TYPES, CAPA_REVISION_STAGES, CAPA_REVISION_STATUSES
-from app.schemas import capa, capa_agent
+from app.schemas import capa_agent, capa_review
 
 
 def _finalize_action(**overrides) -> dict:
@@ -32,7 +32,7 @@ def test_literals_match_orm_constants() -> None:
     # schema.sql CHECK와 같은 값이어야 저장이 거부되지 않는다
     assert get_args(capa_agent.ActionType.__value__) == CAPA_ACTION_TYPES
     assert get_args(capa_agent.Stage.__value__) == CAPA_REVISION_STAGES
-    assert get_args(capa.RevisionStatus.__value__) == CAPA_REVISION_STATUSES
+    assert get_args(capa_review.RevisionStatus.__value__) == CAPA_REVISION_STATUSES
 
 
 def test_every_action_type_has_a_code() -> None:
@@ -41,18 +41,19 @@ def test_every_action_type_has_a_code() -> None:
 
 def test_reject_requires_reason() -> None:
     with pytest.raises(ValidationError):
-        capa.RejectRequest(expected_revision=1, reason="   ")
-    assert capa.RejectRequest(expected_revision=1, reason=" 범위 명시 ").reason == "범위 명시"
+        capa_review.RejectRequest(expected_revision=1, reason="   ")
+    request = capa_review.RejectRequest(expected_revision=1, reason=" 범위 명시 ")
+    assert request.reason == "범위 명시"
 
 
 @pytest.mark.parametrize("revision", [0, -1])
 def test_expected_revision_starts_at_one(revision: int) -> None:
     with pytest.raises(ValidationError):
-        capa.ApproveRequest(expected_revision=revision)
+        capa_review.ApproveRequest(expected_revision=revision)
 
 
 def test_finalize_requires_acceptance_criteria_and_people() -> None:
-    capa.FinalizeRequest(actions=[_finalize_action()])
+    capa_review.FinalizeRequest(actions=[_finalize_action()])
     for bad in (
         {"acceptance_criteria": " "},
         {"department": "x" * 51},
@@ -60,15 +61,16 @@ def test_finalize_requires_acceptance_criteria_and_people() -> None:
         {"action_type": "CA"},
     ):
         with pytest.raises(ValidationError):
-            capa.FinalizeRequest(actions=[_finalize_action(**bad)])
+            capa_review.FinalizeRequest(actions=[_finalize_action(**bad)])
 
 
 def test_finalize_rejects_empty_and_duplicate_actions() -> None:
     with pytest.raises(ValidationError):
-        capa.FinalizeRequest(actions=[])
+        capa_review.FinalizeRequest(actions=[])
     with pytest.raises(ValidationError):
-        capa.FinalizeRequest(actions=[_finalize_action(), _finalize_action()])
-    capa.FinalizeRequest(actions=[_finalize_action(), _finalize_action(action_type="예방조치")])
+        capa_review.FinalizeRequest(actions=[_finalize_action(), _finalize_action()])
+    both = [_finalize_action(), _finalize_action(action_type="예방조치")]
+    capa_review.FinalizeRequest(actions=both)
 
 
 def test_llm_output_rejects_screen_codes_and_empty_text() -> None:

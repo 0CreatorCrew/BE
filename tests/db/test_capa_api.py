@@ -10,15 +10,13 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy import select, update
 
-from app.agents import Agent, AgentRegistry
-from app.agents.capa.graph import build_capa_graph
 from app.api.deps import get_agent_registry
 from app.db import Database
 from app.main import app
 from app.models import CapaActionRevision, People
 from app.schemas.capa_agent import ActionDraft, PlanDraft
-from app.services.capa_service import capa_runs
-from tests.agents.capa.fake_model import ScriptedCapaModel
+from app.services.capa_agent_service import capa_runs
+from tests.agents.capa.fake_model import ScriptedCapaModel, capa_registry
 from tests.db.accounts import PASSWORD, password_hash
 from tests.db.test_capa import (
     ASSIGNEE,
@@ -34,17 +32,13 @@ from tests.db.test_capa import (
 
 pytestmark = pytest.mark.anyio
 
-BASE = f"/api/v1/capa/{INCIDENT}"
+BASE = f"/api/v1/capa/{INCIDENT}/agent"
 
 
 @pytest.fixture(autouse=True)
 def scripted_graph() -> Iterator[None]:
     model = ScriptedCapaModel({ActionDraft: _action, PlanDraft: _plan}, _no_search)
-    registry = AgentRegistry()
-    registry.register(
-        "capa",
-        Agent(description="test", graph_like=build_capa_graph(lambda _n: model), chat=False),
-    )
+    registry = capa_registry(model)
     app.dependency_overrides[get_agent_registry] = lambda: registry
     yield
     app.dependency_overrides.pop(get_agent_registry, None)
@@ -57,7 +51,7 @@ async def rca_id(database: Database) -> int:
         await session.execute(
             update(People)
             .where(People.person_id == REVIEWER)
-            .values(login_id="reviewer", pwd_hash=password_hash())
+            .values(login_id="reviewer", pwd_hash=password_hash(), role="품질 담당자")
         )
     return rca_id
 
@@ -70,7 +64,7 @@ async def sign_in(client: AsyncClient) -> None:
 
 
 def action_url(code: str, cause_no: int, stage: str, verb: str) -> str:
-    return f"{BASE}/actions/{code}/{cause_no}/{stage}/{verb}"
+    return f"{BASE}/actions/{code}-R{cause_no}-01/{stage}/{verb}"
 
 
 async def revision_count(database: Database) -> int:
@@ -138,7 +132,7 @@ async def test_start_review_approve_reject_and_finalize_over_http(
         action_url("PA", 9, "draft", "approve"), json={"expected_revision": 1}
     )
     assert missing.status_code == 404
-    assert (await client.get("/api/v1/capa/999")).status_code == 404
+    assert (await client.get("/api/v1/capa/999/agent")).status_code == 404
 
     # 반려 → 새 버전
     rejected = await client.post(
@@ -189,7 +183,7 @@ async def test_start_review_approve_reject_and_finalize_over_http(
     assert done.json()["capa_no"] == "CAPA-2021-0102-850" and done.json()["owner_id"] == REVIEWER
     assert (await client.get(BASE)).json()["capa_no"] == "CAPA-2021-0102-850"
     assert (await client.post(f"{BASE}/finalize", json=body)).status_code == 409
-    assert (await client.post(BASE)).status_code == 409  # 이미 확정
+    assert (await client.post(BASE)).status_code == 409  # 확정 뒤 조치 대기 (CAPA 보고서 승인 전)
 
 
 async def test_model_must_be_a_known_model(client: AsyncClient, rca_id: int) -> None:

@@ -1,6 +1,7 @@
 """CAPA API 요청·응답 DTO (`/api/v1/capa`).
 
-흐름: 초안 시작 → 조치별 승인·반려(초안, 평가 계획 각각) → 확정(담당자·부서·기한·합격기준).
+흐름: 초안 시작 → 조치별 승인·반려(초안, 평가 계획 각각) → 확정(담당자·부서·기한·합격기준,
+조치 완료로 가정) → 유효성 평가(조치 후 배치로 판정) 승인·반려.
 그래프 내부 모델은 `app.schemas.capa_agent`.
 """
 
@@ -11,9 +12,9 @@ from uuid import UUID
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 from app.core.llm_models import AllModelEnum
-from app.schemas.capa_agent import ActionType, Stage
+from app.schemas.capa_agent import ActionType, Effectiveness, EvalBatch, Stage
 from app.schemas.investigation import Category6M, EvidenceRef
-from app.schemas.rca import RunStatus
+from app.schemas.rca import RcaRun
 
 type RevisionStatus = Literal["검토 대기", "승인", "반려"]
 
@@ -24,16 +25,8 @@ class CapaStartRequest(BaseModel):
     model: AllModelEnum | None = Field(default=None, description="생략하면 기본 모델")
 
 
-class CapaRun(BaseModel):
-    run_id: UUID
-    run_no: int
-    status: RunStatus
-    started_at: datetime
-    finished_at: datetime | None = None
-    duration_sec: float | None = Field(default=None, description="끝난 실행의 걸린 초")
-    elapsed_sec: float | None = Field(
-        default=None, description="시작부터 지금(끝났으면 종료)까지 초. DB 시계 기준"
-    )
+class CapaRun(RcaRun):
+    """CAPA 실행 한 건 (RCA 실행과 같은 칸)."""
 
 
 class CapaRunAccepted(BaseModel):
@@ -42,7 +35,7 @@ class CapaRunAccepted(BaseModel):
     run: CapaRun
 
 
-type TaskState = Literal["writing", "done", "failed"]
+type TaskState = Literal["writing", "written", "done", "failed"]
 
 
 class CapaTaskProgress(BaseModel):
@@ -53,7 +46,9 @@ class CapaTaskProgress(BaseModel):
     action_type: ActionType
     code: Literal["CA", "PA"]
     stage: Stage
-    state: TaskState = Field(description="writing 작성 중 · done 검토 대기로 저장 · failed 실패")
+    state: TaskState = Field(
+        description="writing 작성 중 · written 작성 끝(저장 전) · done 검토 대기 저장 · failed 실패"
+    )
 
 
 class CapaProgressResponse(BaseModel):
@@ -70,7 +65,7 @@ class CapaProgressResponse(BaseModel):
 
 
 class CapaProgressEvent(BaseModel):
-    """진행 SSE(`GET /capa/{id}/events`)의 `data:` 한 줄. content는 매번 전체 스냅샷."""
+    """진행 SSE(`GET /capa/{id}/agent/events`)의 `data:` 한 줄. content는 매번 전체 스냅샷."""
 
     type: Literal["progress"] = "progress"
     content: CapaProgressResponse
@@ -91,6 +86,14 @@ class RevisionFields(BaseModel):
     acceptance_criteria: str | None = Field(
         default=None, description="사전 합격기준 제안. 확정 요청에서 사람이 정한다"
     )
+    eval_result: str | None = Field(default=None, description="유효성 평가 결과 / 증빙")
+    effectiveness: Effectiveness | None = Field(
+        default=None, description="유효성 판정. 서버가 조치 후 배치 수율로 정한 값"
+    )
+    judgment_basis: str | None = Field(default=None, description="판정 근거")
+    eval_batches: list[EvalBatch] | None = Field(
+        default=None, description="평가에 쓴 조치 후 배치 (수율·하한·하한 이상 여부)"
+    )
     rationale: str | None = Field(default=None, description="제안 이유")
     evidence: list[EvidenceRef] = Field(default_factory=list, description="문서 근거")
 
@@ -109,7 +112,7 @@ class RevisionEvent(BaseModel):
 
 
 class StageReview(BaseModel):
-    """한 단계(초안 또는 평가 계획)의 현재 상태."""
+    """한 단계(초안·평가 계획·유효성 평가)의 현재 상태."""
 
     stage: Stage
     revision: int | None = Field(default=None, description="가장 최근 버전. 아직 없으면 null")
@@ -129,6 +132,7 @@ class ActionReview(BaseModel):
     cause_desc: str
     draft: StageReview
     plan: StageReview
+    evaluation: StageReview = Field(description="확정 뒤 조치 후 배치로 한 유효성 평가")
     confirmed: bool = Field(description="capa_action으로 확정됐는가")
 
 

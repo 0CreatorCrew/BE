@@ -110,6 +110,7 @@ def _register_agents() -> None:
             description="CAPA 시정·예방조치 초안과 유효성 평가 계획 (문서 근거 검증, 수치 가드)",
             graph_like=capa_graph,
             chat=False,  # 입력 state(근본원인·배치 컨텍스트)를 서비스가 만든다
+            memory=True,  # 안마다 thread 하나: 사람 검토(interrupt)에서 멈췄다 이어 간다
         ),
     )
     # 이름과 달리 chat=False: 입력 state(배치 컨텍스트)가 필요해 /agents/*로는 열지 않고

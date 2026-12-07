@@ -21,11 +21,11 @@ from app.core.exceptions import CapaNotFoundError
 from app.db import Database
 from app.models import CapaAgentRun, People
 from app.repositories.batch_analysis_repository import BatchAnalysisRepository
-from app.repositories.capa_repository import CapaRepository
+from app.repositories.capa_agent_repository import CapaAgentRepository
 from app.repositories.rca_repository import RcaRepository
-from app.schemas.capa import CapaProgressResponse
+from app.schemas.capa_review import CapaProgressResponse
 from app.services.agent_service import AgentService
-from app.services.capa_service import CapaService, capa_runs, fold_progress
+from app.services.capa_agent_service import CapaAgentService, capa_runs, fold_progress
 from app.services.investigation_context_service import InvestigationContextService
 from tests.db.accounts import password_hash
 from tests.db.test_capa import INCIDENT, REVIEWER, prepare
@@ -89,7 +89,7 @@ def test_fold_turns_step_events_into_task_states() -> None:
     assert progress.writing and progress.running_runs == 1 and progress.run.elapsed_sec == 3.0
     assert states(progress) == {
         (1, "CA", "초안"): "writing",
-        (1, "PA", "초안"): "done",
+        (1, "PA", "초안"): "written",  # 작성은 끝났지만 저장 전
         (2, "CA", "초안"): "failed",
     }
     assert [t.cause_label for t in progress.tasks] == ["R1", "R1", "R2"]  # 원인·조치 순
@@ -122,7 +122,25 @@ def test_fold_does_not_leave_tasks_writing_after_the_run_ended(status: str) -> N
     )
     progress = fold_progress(1, 1, ended, [], latest_elapsed_sec=1.0)
     assert not progress.writing
-    assert states(progress) == {(1, "CA", "초안"): "failed", (1, "PA", "초안"): "done"}
+    # 작성만 끝나고 저장되지 않은 안도 실패다
+    assert states(progress) == {(1, "CA", "초안"): "failed", (1, "PA", "초안"): "failed"}
+
+
+def test_fold_marks_only_saved_tasks_done() -> None:
+    finished = run_row(
+        1,
+        "done",
+        [
+            step("start", 1, "시정조치", "초안"),
+            step("done", 1, "시정조치", "초안", ok=True),
+            step("start", 1, "예방조치", "초안"),
+            step("done", 1, "예방조치", "초안", ok=True),
+            step("done", 1, "시정조치", "초안", ok=True, saved=True),
+            step("failed", 1, "예방조치", "초안"),  # 저장할 차례가 아니어서 버림
+        ],
+    )
+    progress = fold_progress(1, 1, finished, [], latest_elapsed_sec=1.0)
+    assert states(progress) == {(1, "CA", "초안"): "done", (1, "PA", "초안"): "failed"}
 
 
 def test_fold_without_a_run_is_not_found() -> None:
@@ -133,15 +151,15 @@ def test_fold_without_a_run_is_not_found() -> None:
 # ── 구독 (DB 기록을 따라간다) ────────────────────────────────────────────────
 
 
-def make_service(database: Database, timeout: int = 600) -> CapaService:
+def make_service(database: Database, timeout: int = 600) -> CapaAgentService:
     settings = get_settings().model_copy(
         update={"CAPA_PROGRESS_POLL_SECONDS": 0.05, "CAPA_RUN_TIMEOUT_SECONDS": timeout}
     )
-    return CapaService(
+    return CapaAgentService(
         database,
         AgentService(None, settings),  # type: ignore[arg-type]  # 진행 읽기에는 쓰지 않는다
         settings,
-        repository_factory=CapaRepository,
+        repository_factory=CapaAgentRepository,
         rca_repository_factory=RcaRepository,
         context_service_factory=lambda s: InvestigationContextService(BatchAnalysisRepository(s)),
     )
@@ -149,7 +167,7 @@ def make_service(database: Database, timeout: int = 600) -> CapaService:
 
 async def start_run(database: Database, rca_id: int) -> UUID:
     async with database.transaction() as session:
-        run = await CapaRepository(session).insert_run(rca_id, uuid4())
+        run = await CapaAgentRepository(session).insert_run(rca_id, uuid4())
         return run.run_id
 
 
@@ -157,7 +175,7 @@ async def record(
     database: Database, run_id: UUID, *steps: dict[str, Any], finish: str | None = None
 ):
     async with database.transaction() as session:
-        repo = CapaRepository(session)
+        repo = CapaAgentRepository(session)
         if finish is None:
             for s in steps:
                 await repo.append_step(run_id, s)
@@ -185,10 +203,14 @@ async def test_snapshots_follow_the_stored_progress_and_end_when_nothing_is_writ
     second = await take(stream)
     assert second is not None and states(second) == {(1, "CA", "초안"): "writing"}
 
+    await record(database, run_id, step("done", 1, "시정조치", "초안", ok=True))
+    written = await take(stream)
+    assert written is not None and states(written) == {(1, "CA", "초안"): "written"}
+
     await record(
         database,
         run_id,
-        step("done", 1, "시정조치", "초안", ok=True),
+        step("done", 1, "시정조치", "초안", ok=True, saved=True),
         finish="done",
     )
     last = await take(stream)
@@ -257,7 +279,7 @@ async def rca_id(database: Database) -> int:
         await session.execute(
             update(People)
             .where(People.person_id == REVIEWER)
-            .values(login_id="reviewer", pwd_hash=password_hash())
+            .values(login_id="reviewer", pwd_hash=password_hash(), role="품질 담당자")
         )
     return rca_id
 
@@ -268,7 +290,7 @@ async def test_progress_endpoints_need_a_login_and_a_run(client: AsyncClient, rc
     await sign_in(client)
     assert (await client.get(f"{BASE}/progress")).status_code == 404
     assert (await client.get(f"{BASE}/events")).status_code == 404  # 스트림이 열리기 전에
-    assert (await client.get("/api/v1/capa/999/progress")).status_code == 404
+    assert (await client.get("/api/v1/capa/999/agent/progress")).status_code == 404
 
 
 async def test_progress_and_events_after_a_real_run(client: AsyncClient, rca_id: int) -> None:

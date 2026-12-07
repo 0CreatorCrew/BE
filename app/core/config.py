@@ -60,7 +60,8 @@ class Settings(BaseSettings):
     # 동시에 쓰는 조치 수.
     CAPA_MAX_TOOL_CALLS_PER_ACTION: int = Field(default=6, ge=1, le=20)
     CAPA_MAX_CONCURRENCY: int = Field(default=3, ge=1, le=8)
-    # running으로 남은 실행을 실패로 볼 시간(워커가 죽은 경우).
+    # 진행 기록 없이 이만큼 지난 running 실행을 실패로 본다(워커가 죽은 경우).
+    # 전체 경과 시간이 아니다.
     CAPA_RUN_TIMEOUT_SECONDS: int = Field(default=600, ge=60)
     # 진행 SSE(GET /capa/{id}/events)가 DB의 진행 기록을 확인하는 간격(초).
     CAPA_PROGRESS_POLL_SECONDS: float = Field(default=1.0, gt=0, le=10)

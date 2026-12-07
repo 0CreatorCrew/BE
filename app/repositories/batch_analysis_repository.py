@@ -192,6 +192,36 @@ class BatchAnalysisRepository:
         )
         return [dict(r) for r in (await self._session.execute(stmt)).mappings()]
 
+    async def list_next_batches(self, focus: Row, *, limit: int) -> list[Row]:
+        """일탈 배치(`get_focus_batch` 행) 다음에 같은 제품·공정에서 만든 배치를 만든 순으로
+        `limit`개. 수율이 기록된(끝난) 공정만. CAPA 유효성 평가의 조치 후 배치."""
+        if focus.get("work_end") is None:
+            return []
+        stmt = (
+            select(
+                mo.c.order_id,
+                mo.c.batch_no,
+                bs.c.step_no,
+                bs.c.yield_pct,
+                ms.c.yield_lower_limit,
+                bs.c.work_end,
+            )
+            .select_from(bs)
+            .join(ms, and_(ms.c.step_no == bs.c.step_no, ms.c.order_id == bs.c.order_id))
+            .join(mo, mo.c.order_id == bs.c.order_id)
+            .join(pstd, pstd.c.ps_id == mo.c.ps_id)
+            .where(
+                pstd.c.product_id == focus["product_id"],
+                ms.c.process_id == focus["process_id"],
+                mo.c.order_id != focus["order_id"],
+                bs.c.yield_pct.is_not(None),
+                bs.c.work_end > focus["work_end"],
+            )
+            .order_by(bs.c.work_end, mo.c.order_id)
+            .limit(limit)
+        )
+        return [dict(r) for r in (await self._session.execute(stmt)).mappings()]
+
     async def get_batch_rows(self, *, order_ids: Sequence[int], process_id: int) -> list[Row]:
         """지정한 배치의 같은 공정 행. focus 배치, CAPA 조치 후 배치 등 (수율 미기록이어도 포함)."""
         if not order_ids:
