@@ -20,8 +20,7 @@ from app.agents.messages import (
 )
 from app.agents.progress import SKIP_STREAM_TAG
 from app.core.config import Settings
-from app.core.exceptions import ModelNotAvailableError, ReservedConfigKeyError
-from app.core.llm_models import AllModelEnum
+from app.core.exceptions import ReservedConfigKeyError
 from app.core.logging_config import bind_log_context, get_log_context
 from app.schemas.agent import (
     AgentInfo,
@@ -108,8 +107,6 @@ class AgentService:
                 AgentInfo(key=agent_id, description=agent.description)
                 for agent_id, agent in self._registry.items(chat_only=True)
             ],
-            models=sorted(self._settings.available_models),
-            default_model=self._settings.DEFAULT_MODEL,
         )
 
     async def invoke(self, agent_id: str, user_input: UserInput, end_user: EndUser) -> ChatMessage:
@@ -145,7 +142,7 @@ class AgentService:
     async def stream(
         self, agent_id: str, user_input: StreamInput, end_user: EndUser
     ) -> AsyncIterator[StreamEvent]:
-        """검증(에이전트/모델/config)을 먼저 끝낸 뒤 이벤트 이터레이터를 돌려준다."""
+        """검증(에이전트/config)을 먼저 끝낸 뒤 이벤트 이터레이터를 돌려준다."""
         run = await self._prepare(agent_id, user_input, end_user)
         return self._stream_events(run, user_input)
 
@@ -208,7 +205,6 @@ class AgentService:
         input_state: dict[str, Any],
         *,
         end_user: EndUser,
-        model: AllModelEnum | None = None,
         thread_id: str | None = None,
         run_id: UUID | None = None,
         on_custom: Callable[[Any], Awaitable[None]] | None = None,
@@ -221,12 +217,9 @@ class AgentService:
         로그·LangSmith 설정은 대화형 실행과 같다 (`agent run finished`, mode=background).
         """
         graph = self._registry.get(agent_id)
-        if model is not None and model not in self._settings.available_models:
-            raise ModelNotAvailableError(model)
         run = self._build_run(
             graph,
             agent_id,
-            model=model,
             thread_id=thread_id,
             run_id=run_id,
             end_user=end_user,
@@ -257,14 +250,12 @@ class AgentService:
             self._log_run(run, mode="background", status=status, error=error)
         return last
 
-    def check_runnable(self, agent_id: str, model: AllModelEnum | None) -> None:
-        """에이전트가 있고(404) 로드됐고(503) 모델을 쓸 수 있는지(400).
+    def check_runnable(self, agent_id: str) -> None:
+        """에이전트가 있고(404) 로드됐는지(503).
 
         입력 state를 만들기(DB 조회 등) 전에 부른다.
         """
         self._registry.get(agent_id)
-        if model is not None and model not in self._settings.available_models:
-            raise ModelNotAvailableError(model)
 
     def prepare_state(
         self,
@@ -272,7 +263,6 @@ class AgentService:
         input_state: dict[str, Any],
         *,
         end_user: EndUser,
-        model: AllModelEnum | None = None,
         agent_config: dict[str, Any] | None = None,
         thread_id: str | None = None,
         durability: Durability | None = None,
@@ -282,13 +272,12 @@ class AgentService:
         `thread_id`를 주면 checkpointer가 있는 에이전트는 그 thread의 state에 이어서 실행한다.
         `durability="exit"`면 실행이 끝날 때 한 번만 저장한다 (중간 state·실패한 실행은 남지 않음).
 
-        스트림을 열기 전에 끝내므로 검증 오류는 일반 JSON 응답(404/400)으로 나간다.
+        스트림을 열기 전에 끝내므로 검증 오류는 일반 JSON 응답(404/503)으로 나간다.
         """
-        self.check_runnable(agent_id, model)
+        self.check_runnable(agent_id)
         run = self._build_run(
             self._registry.get(agent_id),
             agent_id,
-            model=model,
             thread_id=thread_id,
             run_id=None,
             end_user=end_user,
@@ -385,17 +374,12 @@ class AgentService:
     ) -> PreparedRun:
         graph = self._registry.get_chat(agent_id)
 
-        if user_input.model is not None and user_input.model not in (
-            self._settings.available_models
-        ):
-            raise ModelNotAvailableError(user_input.model)
         if overlap := RESERVED_CONFIG_KEYS & user_input.agent_config.keys():
             raise ReservedConfigKeyError(overlap)
 
         run = self._build_run(
             graph,
             agent_id,
-            model=user_input.model,
             thread_id=user_input.thread_id,
             run_id=None,
             end_user=end_user,
@@ -414,7 +398,6 @@ class AgentService:
         graph: AgentGraph,
         agent_id: str,
         *,
-        model: AllModelEnum | None,
         thread_id: str | None,
         run_id: UUID | None,
         end_user: EndUser,
@@ -424,7 +407,7 @@ class AgentService:
         """RunnableConfig(configurable·LangSmith 메타데이터·콜백) 조립, log context 묶기."""
         run_id = run_id or uuid4()
         thread_id = thread_id or str(uuid4())
-        model = model or self._settings.DEFAULT_MODEL
+        model = self._settings.DEFAULT_MODEL  # 요청이 고를 수 없다
         # 장기 메모리(store) 네임스페이스. 익명 사용자끼리 메모리가 섞이지 않게 실행마다 분리한다.
         memory_user_id = (
             f"{ANONYMOUS_USER_ID}:{uuid4()}" if end_user.source == "anonymous" else end_user.id

@@ -32,7 +32,7 @@ from app.schemas.completion import (
     CompletionYieldSection,
     LinkedDocument,
 )
-from app.schemas.incident import IncidentLossItem, PersonRef, ReportApproveRequest
+from app.schemas.incident import IncidentLossItem, PersonRef
 from app.schemas.notification import TYPE_LABELS
 from app.services import report_workflow as wf
 from app.services.incident_report_service import actual_yield, judge
@@ -78,14 +78,7 @@ class CompletionService:
     ) -> CompletionResponse:
         async with self._database.transaction() as session:
             incidents = self._incidents(session)
-            incident = await lock_for(
-                incidents,
-                incident_id,
-                profile,
-                _EDIT,
-                "완료보고서 저장",
-                version=request.version,
-            )
+            incident = await lock_for(incidents, incident_id, profile, _EDIT, "완료보고서 저장")
             report = await self._report(session, incident_id)
             fields = request.model_fields_set & set(QA_FIELDS)
             if any(getattr(request, f) is None for f in fields):
@@ -106,19 +99,12 @@ class CompletionService:
                 )
             return await self._response(session, incident, report, profile)
 
-    async def approve(
-        self, incident_id: int, request: ReportApproveRequest, profile: UserProfile
-    ) -> CompletionResponse:
+    async def approve(self, incident_id: int, profile: UserProfile) -> CompletionResponse:
         """작성 완료 → QA 종결 승인 → 사건 '완료'."""
         async with self._database.transaction() as session:
             incidents = self._incidents(session)
             incident = await lock_for(
-                incidents,
-                incident_id,
-                profile,
-                _APPROVE,
-                "완료보고서 작성 완료",
-                version=request.version,
+                incidents, incident_id, profile, _APPROVE, "완료보고서 작성 완료"
             )
             report = await self._report(session, incident_id)
             missing = wf.missing({f: getattr(report, f) for f in QA_FIELDS})
@@ -179,7 +165,7 @@ class CompletionService:
             completion_no=report.completion_no,
             status=incident.status,
             status_label=documents[4].status_label,
-            version=incident.updated_at,
+            updated_at=incident.updated_at,
             can_edit=wf.can_do(profile, _EDIT, incident.status, **assignees),
             can_approve=wf.can_do(profile, _APPROVE, incident.status, **assignees),
             missing_fields=missing,

@@ -206,20 +206,18 @@ async def test_851_from_alert_to_rca_approval(
     assert alert["target"]["batch_no"] == "851"
     incident_id = alert["target"]["incident_id"]
 
-    version = (await _ok(client, "GET", f"/incidents/{incident_id}/report"))["version"]
-    await _ok(client, "POST", f"/incidents/{incident_id}/approve", {"version": version})
+    await _ok(client, "POST", f"/incidents/{incident_id}/approve")
     await rca_runs.wait(incident_id)
 
     url = f"/rca/{incident_id}/report"
     report = await _ok(client, "GET", url)
     assert report["status"] == wf.RCA_WRITING
-    body = {"version": report["version"], "fields": {"department": "타정 공정팀"}}
-    report = await _ok(client, "PATCH", url, body)
-    report = await _ok(client, "POST", f"{url}/submit", {"version": report["version"]})
+    assert report["missing_fields"] == []  # 담당부서까지 Agent가 채워 바로 보낼 수 있다
+    report = await _ok(client, "POST", f"{url}/submit")
 
     await _login(client, "qa")
     notices = await _ok(client, "GET", "/notifications")
     assert notices["unread_count"] == 1
     assert notices["items"][0]["title"] == "RCA 보고서 검토 요청, Batch 851"
-    report = await _ok(client, "POST", f"{url}/approve", {"version": report["version"]})
+    report = await _ok(client, "POST", f"{url}/approve")
     assert report["status"] == wf.CAPA_WRITING

@@ -26,6 +26,7 @@ from app.models import (
     Process,
     Product,
     ProductStandard,
+    RcaAgentRun,
     RcaReport,
 )
 from app.models.incident import CAPA_ACTION_DONE
@@ -40,6 +41,7 @@ proc = Process.__table__
 pstd = ProductStandard.__table__
 prod = Product.__table__
 rr = RcaReport.__table__
+run = RcaAgentRun.__table__
 cp = CapaPlan.__table__
 ca = CapaAction.__table__
 cr = CompletionReport.__table__
@@ -68,6 +70,19 @@ def _sort_column(
             )
         case "updated_at":
             return ir.c.updated_at
+
+
+def _latest_run_status():
+    """최신 RCA 실행 상태 (없으면 null). 실행이 여러 번이어도 행이 늘지 않게 JOIN하지 않는다."""
+    return (
+        select(run.c.status)
+        .where(run.c.incident_id == ir.c.incident_id)
+        .order_by(run.c.run_no.desc())
+        .limit(1)
+        .correlate(ir)
+        .scalar_subquery()
+        .label("rca_run_status")
+    )
 
 
 def _actions_subquery():
@@ -107,6 +122,7 @@ class IncidentRepository:
                 proc.c.process_name,
                 rr.c.rca_id,
                 rr.c.rca_no,
+                _latest_run_status(),
                 cp.c.capa_id,
                 cp.c.capa_no,
                 cr.c.completion_no,
@@ -283,9 +299,9 @@ class IncidentRepository:
             )
 
     async def update_incident(self, incident_id: int, values: dict[str, Any]) -> datetime:
-        """칸을 바꾸고 version(updated_at)을 올린다. 새 version을 돌려준다.
+        """칸을 바꾸고 최근 갱신 일시(updated_at)를 지금으로 올린다. 새 값을 돌려준다.
 
-        `clock_timestamp()`: 같은 트랜잭션 안에서도 호출마다 다른 값이라 version이 겹치지 않는다.
+        다른 표(RCA·CAPA·완료 보고서)만 바뀐 저장은 빈 `values`로 불러 갱신 일시만 올린다.
         """
         stmt = (
             update(IncidentReport)

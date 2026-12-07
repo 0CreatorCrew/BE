@@ -5,7 +5,7 @@
   작성 완료 → 계획 승인(승인자·승인일) + 'CAPA 진행 중'.
 - 조치 수행 결과(상태·완료일·증빙)는 DB에 기록된다. 여기서는 읽기만 한다.
 
-version은 사건(`incident_report.updated_at`)의 것을 쓴다 (보고서 관리 공통 규칙).
+응답의 updated_at은 사건(`incident_report.updated_at`)의 것이다 (보고서 관리 공통 규칙).
 """
 
 import logging
@@ -37,7 +37,7 @@ from app.schemas.capa import (
     EvalBatch,
     LinkedCause,
 )
-from app.schemas.incident import PersonRef, ReportApproveRequest
+from app.schemas.incident import PersonRef
 from app.services import report_workflow as wf
 from app.services.report_access import lock_for
 
@@ -92,14 +92,7 @@ class CapaService:
         async with self._database.transaction() as session:
             incidents = self._incidents(session)
             capa = self._capa(session)
-            incident = await lock_for(
-                incidents,
-                incident_id,
-                profile,
-                _EDIT,
-                "CAPA 보고서 저장",
-                version=request.version,
-            )
+            incident = await lock_for(incidents, incident_id, profile, _EDIT, "CAPA 보고서 저장")
             plan = await self._plan(session, incident_id)
             actions = {
                 wf.action_code(a.action_type, a.cause_no): a
@@ -159,20 +152,13 @@ class CapaService:
                 )
             return await self._response(session, incident, plan, profile)
 
-    async def approve(
-        self, incident_id: int, request: ReportApproveRequest, profile: UserProfile
-    ) -> CapaReportResponse:
+    async def approve(self, incident_id: int, profile: UserProfile) -> CapaReportResponse:
         """작성 완료: 계획 승인(승인자·승인일) → 'CAPA 진행 중'."""
         async with self._database.transaction() as session:
             incidents = self._incidents(session)
             capa = self._capa(session)
             incident = await lock_for(
-                incidents,
-                incident_id,
-                profile,
-                _APPROVE,
-                "CAPA 보고서 작성 완료",
-                version=request.version,
+                incidents, incident_id, profile, _APPROVE, "CAPA 보고서 작성 완료"
             )
             plan = await self._plan(session, incident_id)
             actions = [r["action"] for r in await capa.list_actions(plan.rca_id)]
@@ -289,7 +275,7 @@ class CapaService:
             capa_no=plan.capa_no,
             status=incident.status,
             status_label=documents[2].status_label,
-            version=incident.updated_at,
+            updated_at=incident.updated_at,
             can_edit=wf.can_do(profile, _EDIT, incident.status, **assignees),
             can_approve=wf.can_do(profile, _APPROVE, incident.status, **assignees),
             missing_fields=missing,

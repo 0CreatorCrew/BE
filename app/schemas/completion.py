@@ -117,7 +117,7 @@ class CompletionResponse(CustomModel):
     completion_no: str
     status: str
     status_label: str = Field(description="완료보고서 상태 문구 (품질 담당자 작성 중, 종결)")
-    version: datetime
+    updated_at: datetime = Field(description="사건의 최근 갱신 일시 (목록의 updated_at과 같은 값)")
     can_edit: bool
     can_approve: bool = Field(description="작성 완료(사건 종결) — 담당 품질 담당자")
     missing_fields: list[str]

@@ -27,12 +27,10 @@ from app.agents.tools import lookup
 from app.core.config import Settings
 from app.core.exceptions import (
     IncidentNotFoundError,
-    ModelNotAvailableError,
     RcaConflictError,
     RcaInputError,
     RcaNotFoundError,
 )
-from app.core.llm_models import AllModelEnum
 from app.core.logging_config import bind_log_context
 from app.db import Database
 from app.models import RcaAgentRun, RcaDataSource, RcaFiveWhy, RcaHypothesis, RcaRootCause
@@ -144,25 +142,25 @@ class RcaService:
 
     # ── 시작 ─────────────────────────────────────────────────────────────────
 
-    def validate_model(self, model: AllModelEnum | None) -> None:
-        """허용되지 않은 모델이면 ModelNotAvailableError(400). 발생보고서 승인 전에도 쓴다."""
-        if model is not None and model not in self._settings.available_models:
-            raise ModelNotAvailableError(model)
-
     async def start(
-        self, incident_id: int, request: RcaStartRequest, end_user: EndUser
+        self,
+        incident_id: int,
+        request: RcaStartRequest,
+        end_user: EndUser,
+        *,
+        statuses: Sequence[str] = START_STATUSES,
     ) -> RcaRunAccepted:
-        self.validate_model(request.model)
+        """RCA를 백그라운드로 시작한다. `statuses`는 시작할 수 있는 발생보고서 상태."""
         try:
             async with self._database.transaction() as session:
                 repo = self._repository(session)
                 incident = await repo.lock_incident(incident_id)
                 if incident is None:
                     raise IncidentNotFoundError(incident_id)
-                if incident.status not in START_STATUSES:
+                if incident.status not in statuses:
                     raise RcaConflictError(
                         f"'{incident.status}' 상태에서는 RCA를 시작할 수 없습니다 "
-                        f"(가능한 상태: {', '.join(START_STATUSES)})",
+                        f"(가능한 상태: {', '.join(statuses)})",
                         code="rca_invalid_status",
                     )
                 await repo.expire_stale_runs(incident_id, self._settings.RCA_RUN_TIMEOUT_SECONDS)
@@ -200,7 +198,6 @@ class RcaService:
                 started_at=accepted.run.started_at,
                 investigator_id=investigator_id,
                 discovered_at=discovered_at,
-                model=request.model,
                 end_user=end_user,
             ),
         )
@@ -215,7 +212,6 @@ class RcaService:
         started_at: datetime,
         investigator_id: int,
         discovered_at: datetime,
-        model: AllModelEnum | None,
         end_user: EndUser,
     ) -> None:
         bind_log_context(incident_id=incident_id)
@@ -233,7 +229,6 @@ class RcaService:
                 AGENT_ID,
                 {CONTEXT_KEY: ctx},
                 end_user=end_user,
-                model=model,
                 thread_id=f"rca:{incident_id}:{run_no}",
                 run_id=run_id,
                 on_custom=on_custom,
@@ -274,6 +269,7 @@ class RcaService:
             investigator_id=investigator_id,
             started_at=started_at,
             fields={
+                "department": result.department,
                 "observed_problem": result.report.observed_problem,
                 "investigation_scope": result.report.investigation_scope,
                 "five_why": result.report.five_why,

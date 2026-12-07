@@ -307,6 +307,9 @@ class RcaResult(BaseModel):
     root_causes: list[RootCauseResult]
     evidence_rows: list[EvidenceRow]
     report: ReportDraft
+    department: str | None = Field(
+        default=None, description="담당부서 (rca_report.department). 발생보고서의 관할 부서 그대로"
+    )
     evidence_ref: str = Field(description="근거 자료 출처 목록 (rca_report.evidence_ref)")
     similar_cases: list[SimilarCase] = []
     summary: str

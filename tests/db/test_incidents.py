@@ -1,11 +1,13 @@
 """보고서 관리 목록·상단 카드·배치 라이프사이클 — 실제 PostgreSQL 18 (testcontainers)."""
 
+import uuid
+
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import update
+from sqlalchemy import insert, update
 
 from app.db import Database
-from app.models import CapaAction, IncidentReport
+from app.models import CapaAction, IncidentReport, RcaAgentRun
 from app.services import report_workflow as wf
 from tests.db import report_seed as seed
 from tests.db.accounts import login
@@ -168,3 +170,24 @@ async def test_lifecycle_with_capa_actions(client: AsyncClient, database: Databa
     assert body["documents"][3]["status_label"] == "평가 중"
 
     assert (await client.get(f"{URL}/999/lifecycle")).status_code == 404
+
+
+async def test_list_shows_latest_rca_run_once(client: AsyncClient, database: Database) -> None:
+    """RCA를 여러 번 돌려도 사건은 한 행이고, 최신 실행의 상태를 보여 준다."""
+    await seed.prepare_incident(database, status=wf.RCA_RUNNING)
+    await login(client, seed.ENGINEER)
+    for run_no, (run_status, label) in enumerate(
+        [("failed", "RCA 분석 실패"), ("running", "RCA 분석 중")], start=1
+    ):
+        async with database.transaction() as session:
+            await session.execute(
+                insert(RcaAgentRun).values(
+                    run_id=uuid.uuid4(),
+                    incident_id=seed.INCIDENT,
+                    run_no=run_no,
+                    status=run_status,
+                )
+            )
+        body = (await client.get(URL)).json()
+        assert (body["total"], _ids(body)) == (1, [seed.INCIDENT])
+        assert body["items"][0]["documents"][1]["status_label"] == label

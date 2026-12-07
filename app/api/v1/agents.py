@@ -12,7 +12,7 @@ router = APIRouter(prefix="/agents", tags=["agents"])
 _SSE_RESPONSE = sse.response_doc("SSE. 각 줄은 `data: <StreamEvent JSON>`, 마지막은 `data: [DONE]`")
 
 
-@router.get("", summary="사용 가능한 에이전트/모델 목록")
+@router.get("", summary="사용 가능한 에이전트 목록")
 async def list_agents(service: AgentServiceDep) -> AgentsInfoResponse:
     return service.list_agents()
 

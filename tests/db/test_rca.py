@@ -56,6 +56,7 @@ from app.services import rca_service
 from app.services.agent_service import AgentService
 from app.services.investigation_context_service import InvestigationContextService
 from app.services.rca_service import RcaService, rca_runs
+from tests.conftest import build_model_probe, other_model
 from tests.db.accounts import login, password_hash
 from tests.db.test_investigation_context import _seed
 
@@ -161,6 +162,7 @@ def _result(ctx: Any, observed: str) -> RcaResult:
             other_hypotheses="자재 보류",
             limitations="환경 기록 없음",
         ),
+        department=ctx.focus.department,
         evidence_ref="MES 배치 기록",
         summary="R1 셋업 장기화",
     )
@@ -421,6 +423,30 @@ async def test_rca_rerun_keeps_edited_fields(
     assert listed.json()["unread_count"] == 1
 
 
+@pytest.mark.parametrize("department", ["타정 공정팀", None])
+async def test_rca_fills_department_from_incident(
+    client: AsyncClient, database: Database, rca_registry: AgentRegistry, department: str | None
+) -> None:
+    await _prepare(database)
+    async with database.transaction() as session:
+        await session.execute(update(IncidentReport).values(department=department))
+
+    await _run(client)
+    async with database.transaction() as session:
+        report = await session.scalar(select(RcaReport))
+        assert report.department == department
+        # 사람이 고친 부서는 다시 분석해도 그대로
+        report.department = "품질보증팀"
+        await session.execute(
+            insert(RcaReportFieldEdit),
+            [{"rca_id": report.rca_id, "field_key": "department", "editor_id": 7}],
+        )
+
+    await _run(client)
+    async with database.transaction() as session:
+        assert (await session.scalar(select(RcaReport))).department == "품질보증팀"
+
+
 async def test_rca_failure_is_recorded(
     client: AsyncClient, database: Database, rca_registry: AgentRegistry
 ) -> None:
@@ -679,3 +705,13 @@ async def test_rca_events_leave_and_return_match_live_progress(
     assert final == await service.get_progress(INCIDENT)  # 끝난 뒤에는 경과 시간까지 같다
     # A가 끊긴 뒤에도 분석은 끝까지 돌아 결과가 저장됐다
     assert await _count(database, RcaHypothesis) == 3
+
+
+async def test_requested_model_is_ignored(
+    client: AsyncClient, database: Database, rca_registry: AgentRegistry
+) -> None:
+    await _prepare(database)
+    seen: list[str] = []
+    _use_graph(build_model_probe(seen))
+    await _run(client, {"model": other_model()})
+    assert seen == [get_settings().DEFAULT_MODEL]

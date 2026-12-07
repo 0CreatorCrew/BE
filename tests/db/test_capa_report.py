@@ -76,12 +76,11 @@ async def test_get_capa_report(client: AsyncClient, database: Database) -> None:
 async def test_edit_capa_report(client: AsyncClient, database: Database) -> None:
     await _prepare(database)
     await login(client, seed.QA)
-    version = (await _report(client))["version"]
+    before = (await _report(client))["updated_at"]
 
     response = await client.patch(
         URL,
         json={
-            "version": version,
             "plan_version": "v1.1",
             "actions": [
                 {
@@ -95,7 +94,7 @@ async def test_edit_capa_report(client: AsyncClient, database: Database) -> None
     )
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body["version"] != version
+    assert body["updated_at"] > before
     assert body["sections"]["plan"]["plan_version"] == "v1.1"
     corrective = body["sections"]["plan"]["actions"][0]
     assert corrective["action_desc"] == "펀치 셋업 SOP 개정"
@@ -109,13 +108,11 @@ async def test_edit_capa_report(client: AsyncClient, database: Database) -> None
         [{"action_id": "CA-R1-01", "due_date": None}],  # NOT NULL
         [{"action_id": "CA-R1-01", "assignee_id": 999}],  # 없는 사람
     ):
-        response = await client.patch(URL, json={"version": body["version"], "actions": actions})
+        response = await client.patch(URL, json={"actions": actions})
         assert response.status_code == 422, actions
 
-    stale = await client.patch(URL, json={"version": version, "plan_version": "v2"})
-    assert stale.status_code == 409
     await login(client, seed.ENGINEER)
-    forbidden = await client.patch(URL, json={"version": body["version"], "plan_version": "v2"})
+    forbidden = await client.patch(URL, json={"plan_version": "v2"})
     assert forbidden.status_code == 403
 
 
@@ -128,22 +125,14 @@ async def test_approve_capa_report(client: AsyncClient, database: Database) -> N
             .values(acceptance_criteria="")
         )
     await login(client, seed.QA)
-    version = (await _report(client))["version"]
 
-    incomplete = await client.post(f"{URL}/approve", json={"version": version})
+    incomplete = await client.post(f"{URL}/approve")
     assert incomplete.status_code == 422
     assert incomplete.json()["missing_fields"] == ["CA-R1-01.acceptance_criteria"]
 
-    version = (
-        await client.patch(
-            URL,
-            json={
-                "version": version,
-                "actions": [{"action_id": "CA-R1-01", "acceptance_criteria": "폐기 1만 정 이하"}],
-            },
-        )
-    ).json()["version"]
-    response = await client.post(f"{URL}/approve", json={"version": version})
+    actions = [{"action_id": "CA-R1-01", "acceptance_criteria": "폐기 1만 정 이하"}]
+    assert (await client.patch(URL, json={"actions": actions})).status_code == 200
+    response = await client.post(f"{URL}/approve")
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["status"] == wf.CAPA_RUNNING
@@ -158,9 +147,9 @@ async def test_approve_capa_report(client: AsyncClient, database: Database) -> N
     assert plan is not None and plan.approver_id == seed.QA
     assert incident is not None and incident.status == wf.CAPA_RUNNING
 
-    again = await client.post(f"{URL}/approve", json={"version": body["version"]})
+    again = await client.post(f"{URL}/approve")
     assert again.status_code == 409
-    edit = await client.patch(URL, json={"version": body["version"], "plan_version": "v2"})
+    edit = await client.patch(URL, json={"plan_version": "v2"})
     assert edit.status_code == 409
 
 
