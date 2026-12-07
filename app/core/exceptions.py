@@ -52,7 +52,7 @@ class IncidentNotFoundError(NotFoundError):
 
 class RcaNotFoundError(NotFoundError):
     def __init__(self, incident_id: int, what: str = "RCA 결과") -> None:
-        super().__init__(f"{what}이(가) 없습니다 (사건 ID {incident_id})")
+        super().__init__(f"찾을 수 없습니다: {what} (사건 ID {incident_id})")
         self.incident_id = incident_id
 
 
@@ -161,7 +161,7 @@ class ReportNotFoundError(NotFoundError):
     """보고서가 아직 없다 (발생보고서는 있지만 RCA·CAPA·완료보고서가 만들어지기 전 등)."""
 
     def __init__(self, incident_id: int, report: str) -> None:
-        super().__init__(f"{report}이(가) 없습니다 (사건 ID {incident_id})")
+        super().__init__(f"찾을 수 없습니다: {report} (사건 ID {incident_id})")
         self.incident_id = incident_id
         self.report = report
 
