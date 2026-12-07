@@ -159,7 +159,7 @@
     "/api/v1/agents": {
       "get": {
         "tags": ["agents"],
-        "summary": "사용 가능한 에이전트/모델 목록",
+        "summary": "사용 가능한 에이전트 목록",
         "operationId": "list_agents_api_v1_agents_get",
         "responses": {
           "200": {
@@ -1758,7 +1758,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/IncidentApproveRequest"
+                "$ref": "#/components/schemas/ReportApproveRequest"
               }
             }
           }
@@ -1776,16 +1776,6 @@
           },
           "422": {
             "description": "입력 오류 또는 필수 칸 누락 (`missing_fields`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "허용되지 않은 모델",
             "content": {
               "application/json": {
                 "schema": {
@@ -2859,28 +2849,11 @@
             },
             "type": "array",
             "title": "Agents"
-          },
-          "models": {
-            "items": {
-              "$ref": "#/components/schemas/OpenAIModelName"
-            },
-            "type": "array",
-            "title": "Models",
-            "description": "현재 사용 가능한 LLM (API 키가 설정된 것만)"
-          },
-          "default_model": {
-            "$ref": "#/components/schemas/OpenAIModelName"
           }
         },
         "type": "object",
-        "required": ["agents", "models", "default_model"],
+        "required": ["agents"],
         "title": "AgentsInfoResponse"
-      },
-      "AllModelEnum": {
-        "type": "string",
-        "enum": ["gpt-6-luna", "gpt-6.1-terra"],
-        "title": "OpenAIModelName",
-        "description": "https://developers.openai.com/api/docs/models"
       },
       "AppliedAction": {
         "properties": {
@@ -3936,17 +3909,6 @@
             "minLength": 1,
             "title": "Message",
             "examples": ["850번과 851번의 타정 수율을 비교해 줘"]
-          },
-          "model": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/OpenAIModelName"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "사용할 LLM. 없으면 서버의 DEFAULT_MODEL"
           }
         },
         "type": "object",
@@ -5800,30 +5762,6 @@
         "title": "IncidentActionSection",
         "description": "5 초기 조치 및 담당자, 실시 현황."
       },
-      "IncidentApproveRequest": {
-        "properties": {
-          "version": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Version",
-            "description": "GET에서 받은 version"
-          },
-          "model": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/AllModelEnum"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "자동으로 시작하는 RCA의 모델. 생략하면 기본 모델"
-          }
-        },
-        "type": "object",
-        "required": ["version"],
-        "title": "IncidentApproveRequest"
-      },
       "IncidentApproveResponse": {
         "properties": {
           "incident_id": {
@@ -7281,12 +7219,6 @@
         "type": "string",
         "enum": ["수율 일탈", "수율 이상", "RCA 보고서"]
       },
-      "OpenAIModelName": {
-        "type": "string",
-        "enum": ["gpt-6-luna", "gpt-6.1-terra"],
-        "title": "OpenAIModelName",
-        "description": "https://developers.openai.com/api/docs/models"
-      },
       "OverallJudgment": {
         "type": "string",
         "enum": ["효과적", "미흡", "추가 관찰"]
@@ -7970,17 +7902,6 @@
       },
       "RcaStartRequest": {
         "properties": {
-          "model": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/AllModelEnum"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "생략하면 기본 모델"
-          },
           "investigator_id": {
             "anyOf": [
               {
@@ -8427,17 +8348,6 @@
             "title": "Message",
             "examples": ["What is the weather in Tokyo?"]
           },
-          "model": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/OpenAIModelName"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "사용할 LLM. 없으면 서버의 DEFAULT_MODEL"
-          },
           "thread_id": {
             "anyOf": [
               {
@@ -8553,17 +8463,6 @@
             "type": "string",
             "title": "Message",
             "examples": ["What is the weather in Tokyo?"]
-          },
-          "model": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/OpenAIModelName"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "사용할 LLM. 없으면 서버의 DEFAULT_MODEL"
           },
           "thread_id": {
             "anyOf": [

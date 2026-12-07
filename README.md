@@ -111,11 +111,12 @@ DB 계층(repository → service → api) 패턴 예시입니다.
 
 | Method | Path | 설명 |
 |---|---|---|
-| GET | `/api/v1/agents` | 등록된 에이전트, 사용 가능한 모델, 기본 모델 |
+| GET | `/api/v1/agents` | 등록된 에이전트 |
 | POST | `/api/v1/agents/{agent_id}/invoke` | 실행 후 최종 메시지 반환 |
 | POST | `/api/v1/agents/{agent_id}/stream` | SSE 스트리밍 (`data: {...}` … `data: [DONE]`) |
 
-요청 본문: `{"message": "...", "thread_id": "...(선택)", "model": "gpt-6-luna(선택)", "agent_config": {}}`
+요청 본문: `{"message": "...", "thread_id": "...(선택)", "agent_config": {}}`
+LLM 모델은 요청에서 고를 수 없고 서버 설정 `DEFAULT_MODEL`로 정합니다 (바꾸면 서버 재시작).
 같은 `thread_id`로 요청하면 대화가 이어집니다. 대화 메모리는 `AGENT_MEMORY_BACKEND`로 고릅니다:
 `memory`(기본, 재시작 시 사라짐) / `postgres`(`POSTGRES_*` DB의 `agent_memory` 스키마에 저장, 물어보기 세션 유지에 권장).
 
@@ -197,7 +198,7 @@ data: {"type":"done","content":{"answer":"...","intent":"compare","session":{"fo
 - 재시작 뒤에도 대화를 이어 가려면 `AGENT_MEMORY_BACKEND=postgres`로 띄웁니다.
 - `issues[].kind`로 없는 배치(`batch_not_found`)·범위 밖 배치·확인 못 한 번호(`batch_unchecked`)·측정값 누락(`missing_value`)·
   문헌 결과 없음(`no_documents`)·도구 실패(`tool_failed`)·근거 부족(`insufficient_evidence`)을 구별합니다.
-- 에이전트·모델·입력 오류(404/400/422), 남의 대화(404), 앞 질문에 답하는 중(409)은 스트림 전에 일반 JSON으로 응답합니다.
+- 에이전트·입력 오류(404/422), 남의 대화(404), 앞 질문에 답하는 중(409)은 스트림 전에 일반 JSON으로 응답합니다.
 
 ## Notifications API (알림)
 

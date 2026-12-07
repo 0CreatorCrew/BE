@@ -266,7 +266,7 @@ from app.core.config import get_settings
 ```
 POST /api/v1/agents/{agent_id}/invoke | /stream
   → api/v1/agents.py            (SSE 포맷팅만)
-  → services/agent_service.py   (_prepare: 에이전트 조회, 모델/agent_config 검증, RunnableConfig 구성,
+  → services/agent_service.py   (_prepare: 에이전트 조회, agent_config 검증, RunnableConfig 구성,
                                  interrupt 상태면 Command(resume=...))
   → agents/registry.py          (agent_id → 컴파일된 그래프)
   → graph.ainvoke / astream(stream_mode=["updates", "messages", "custom"])
@@ -274,7 +274,7 @@ POST /api/v1/agents/{agent_id}/invoke | /stream
 - `RunnableConfig.configurable`에 `thread_id`, `user_id`, `model`이 들어간다 (`agent_config`에서 이 키는 예약어 → 422).
 - 그래프 안에서 모델은 `get_model(config["configurable"]["model"])`로 얻는다.
 - SSE: `data: {"type": "message"|"token"|"error", "content": ...}` 줄들, 마지막은 `data: [DONE]`.
-- 에이전트/모델 검증은 스트림 시작 **전에** 끝나므로 404/400은 일반 JSON 에러로 응답된다.
+- 에이전트/agent_config 검증은 스트림 시작 **전에** 끝나므로 404/422는 일반 JSON 에러로 응답된다.
 
 ### 새 에이전트 추가 체크리스트 (예: `chatbot`)
 1. `app/agents/chatbot.py` — `StateGraph(...).compile()` 또는 `@entrypoint` 함수. 모델은 `get_model()`로만 생성.
@@ -306,7 +306,9 @@ chatbot = builder.compile()
 - `get_model(model_name)`만 사용한다 (`@cache`로 모델 인스턴스 재사용). `ChatOpenAI(...)`를 직접 만들지 않는다.
 - API 키는 `Settings`에서 명시적으로 넘긴다. pydantic-settings는 `.env`를 `os.environ`에 넣지 않으므로
   LangChain의 환경변수 자동 탐색에 기대지 않는다.
-- 허용 모델은 `settings.available_models` (키가 설정된 프로바이더만). 허용 안 된 모델 요청 → 400.
+- **모델은 서버가 정한다.** 모든 실행이 `settings.DEFAULT_MODEL`을 쓴다. 요청 본문에 `model` 칸을 만들지 않고(보내면 무시),
+  `agent_config`의 `model`은 예약어라 422다. `tests/test_agents.py::test_no_request_body_accepts_model`이 검사한다.
+- 허용 모델은 `settings.available_models` (키가 설정된 프로바이더만). 아니면 `get_model()`이 `ModelNotAvailableError`.
 - 프로바이더 추가: `llm_models.py`에 enum 추가 → `AllModelEnum`에 union → `config.py`에 키·`available_models` 분기 →
   `llm.py`에 생성 분기 → `.env.example`.
 
@@ -603,8 +605,8 @@ START → understand → resolve ─┬→ answer_directly ───────
 | POST | `/api/v1/chat/threads/{thread_id}/messages` | 질문 → SSE `status`·`delta` … `done`/`error` |
 
 ```
-POST …/messages {"message": "...", "model": "..."}
-  → ChatService.prepare  [function 스코프 세션] 에이전트·모델 검증(404/400) → 소유 확인(404) → 대화 차지(409)
+POST …/messages {"message": "..."}
+  → ChatService.prepare  [function 스코프 세션] 에이전트 확인(404/503) → 소유 확인(404) → 대화 차지(409)
                           → 세션 읽기 → 배치 적재 → chat_thread 최근 질문 일시·제목 → 턴 태스크 시작 → 세션 종료
   → 턴 태스크            [DB 세션 없음] AgentService.stream_state("chat", durability="exit") → 큐에 ChatStreamEvent
                           → result가 나오면(finalize 직후) done + 스트림 끝 → compact·저장은 그 뒤에 계속
@@ -747,7 +749,7 @@ SSE는 HTTP 표현 형식이라 **api 레이어에서만** 만든다. 레이어�
 
 - 라우터끼리 SSE 도우미를 import하지 않는다 (`from app.api.v1.rca import _progress_sse` ✗). 공용은 `app.api.sse`에 둔다.
 - 헤더 `Cache-Control: no-cache`, `X-Accel-Buffering: no`는 `sse_response`가 붙인다 (프록시 버퍼링 방지).
-- 검증(404/400/422)은 스트림을 열기 **전에** 끝내 일반 JSON 에러로 응답한다. 스트림이 시작된 뒤의 오류는 각 형식의 error 이벤트로.
+- 검증(404/422)은 스트림을 열기 **전에** 끝내 일반 JSON 에러로 응답한다. 스트림이 시작된 뒤의 오류는 각 형식의 error 이벤트로.
 - 스트리밍 라우트에서 DB가 필요하면 `FunctionDbSessionDep`(`Depends(get_db_session, scope="function")`)로 받아
   엔드포인트 함수 안에서 적재를 끝낸다. `DbSessionDep`는 응답 전송이 끝난 뒤 정리되므로 스트림 내내 트랜잭션이 열려 있다.
 
