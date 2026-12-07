@@ -5,6 +5,7 @@
   계산은 `lookup` 모듈.
 - 둘 다: `build_investigation_tools(context_key)`.
 - 여러 제품·공정: `build_cross_scope_tools(contexts_key)` — 컨텍스트 목록에서 기록값 비교.
+- 지난 사건: `build_case_tools(cases_key)` — 근본원인과 실제 수행한 CAPA (`get_past_cases`).
 - 문서 툴: `search_regulation` — KGMP 고시 검색 (state 불필요).
 
 컨텍스트 툴은 state[context_key]의 InvestigationContext만 읽는다.
@@ -12,6 +13,7 @@ DB 조회는 서비스가 미리 해서 넘긴다.
 툴은 `app.core.stats`, `app.schemas`, `vector_search_repository`만 쓴다.
 
 툴 오류는 `[code] 설명` 형식 (`format_tool_error` / `parse_tool_error`).
+ToolNode의 예상 못한 툴 예외는 `tool_error_message`(`[tool_failed]`)로 LLM에 돌려준다.
 """
 
 from langchain_core.tools import BaseTool
@@ -21,7 +23,9 @@ from app.agents.tools._tooling import (
     as_context,
     format_tool_error,
     parse_tool_error,
+    tool_error_message,
 )
+from app.agents.tools.case_tools import build_case_tools
 from app.agents.tools.context_tools import build_context_tools, build_cross_scope_tools
 from app.agents.tools.document_tools import search_regulation
 from app.agents.tools.stats_tools import build_stats_tools
@@ -35,6 +39,7 @@ def build_investigation_tools(context_key: str = DEFAULT_CONTEXT_KEY) -> list[Ba
 __all__ = [
     "DEFAULT_CONTEXT_KEY",
     "as_context",
+    "build_case_tools",
     "build_context_tools",
     "build_cross_scope_tools",
     "build_investigation_tools",
@@ -42,4 +47,5 @@ __all__ = [
     "format_tool_error",
     "parse_tool_error",
     "search_regulation",
+    "tool_error_message",
 ]

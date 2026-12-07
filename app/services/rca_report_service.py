@@ -10,7 +10,7 @@
 
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from sqlalchemy import func
@@ -20,7 +20,6 @@ from app.core.exceptions import ReportIncompleteError, ReportInputError, ReportN
 from app.db import Database
 from app.models import IncidentReport, RcaReport
 from app.repositories.incident_repository import IncidentRepository
-from app.repositories.notification_repository import NotificationRepository
 from app.repositories.rca_repository import RcaRepository
 from app.schemas.auth import UserProfile
 from app.schemas.incident import PersonRef
@@ -44,7 +43,7 @@ from app.schemas.rca_report import (
     WhyItem,
 )
 from app.services import report_workflow as wf
-from app.services.notification_service import build_report_text
+from app.services.notification_service import notify_report
 from app.services.report_access import lock_for
 
 logger = logging.getLogger(__name__)
@@ -81,12 +80,13 @@ class RcaReportService:
         *,
         incident_repository: Factory[IncidentRepository] = IncidentRepository,
         rca_repository: Factory[RcaRepository] = RcaRepository,
-        notification_repository: Factory[NotificationRepository] = NotificationRepository,
+        on_approved: Callable[[int], Awaitable[None]] | None = None,
     ) -> None:
+        """`on_approved(incident_id)`: 승인이 커밋된 뒤 부른다 (CAPA Agent 자동 시작)."""
         self._database = database
+        self._on_approved = on_approved
         self._incidents = incident_repository
         self._rca = rca_repository
-        self._notifications = notification_repository
 
     async def get(self, incident_id: int, profile: UserProfile) -> RcaReportResponse:
         async with self._database.transaction() as session:
@@ -157,6 +157,9 @@ class RcaReportService:
             missing = wf.missing({f: getattr(report, f) for f in REQUIRED_FIELDS})
             if incident.qa_id is None:
                 missing.append("qa_id")
+            if not await self._rca(session).list_root_causes(report.rca_id):
+                # 채택 원인이 없으면 CAPA를 시작할 수 없다 → RCA를 다시 분석한다 (POST /rca/{id})
+                missing.append("root_causes")
             if missing:
                 raise ReportIncompleteError(missing)
             if report.ended_at is None:
@@ -165,24 +168,8 @@ class RcaReportService:
                 )
             assert _SUBMIT.next_status is not None
             await incidents.update_incident(incident_id, {"status": _SUBMIT.next_status})
-            row = await incidents.get_row(incident_id)
-            assert row is not None
-            title, summary = build_report_text(
-                batch_no=row["batch_no"],
-                process_name=row["process_name"],
-                document_no=report.rca_no,
-            )
-            created = await self._notifications(session).insert_ignore_duplicates(
-                [
-                    {
-                        "notification_type": RCA_REPORT,
-                        "title": title,
-                        "summary": summary,
-                        "order_id": incident.order_id,
-                        "step_no": incident.step_no,
-                        "recipient_id": incident.qa_id,
-                    }
-                ]
+            created = await notify_report(
+                session, incident, RCA_REPORT, report.rca_no, [incident.qa_id]
             )
             await session.refresh(incident)
             await session.refresh(report)
@@ -193,7 +180,7 @@ class RcaReportService:
             return await self._response(session, incident, report, profile)
 
     async def approve(self, incident_id: int, profile: UserProfile) -> RcaReportResponse:
-        """품질 담당자 승인 → 'CAPA 보고서 작성 중'."""
+        """품질 담당자 승인 → 'CAPA 보고서 작성 중'. 커밋 뒤 `on_approved`(CAPA Agent 시작)."""
         async with self._database.transaction() as session:
             incidents = self._incidents(session)
             incident = await lock_for(incidents, incident_id, profile, _APPROVE, "RCA 보고서 승인")
@@ -205,7 +192,10 @@ class RcaReportService:
                 "rca report approved",
                 extra={"incident_id": incident_id, "status": _APPROVE.next_status},
             )
-            return await self._response(session, incident, report, profile)
+            response = await self._response(session, incident, report, profile)
+        if self._on_approved is not None:
+            await self._on_approved(incident_id)
+        return response
 
     async def _report(self, session: AsyncSession, incident_id: int) -> RcaReport:
         report = await self._rca(session).get_report(incident_id)
@@ -286,7 +276,10 @@ class RcaReportService:
             can_edit=wf.can_do(profile, _EDIT, incident.status, **assignees),
             can_submit=wf.can_do(profile, _SUBMIT, incident.status, **assignees),
             can_approve=wf.can_do(profile, _APPROVE, incident.status, **assignees),
-            missing_fields=wf.missing({f: getattr(report, f) for f in REQUIRED_FIELDS}),
+            missing_fields=[
+                *wf.missing({f: getattr(report, f) for f in REQUIRED_FIELDS}),
+                *([] if causes else ["root_causes"]),
+            ],
             unconfirmed_count=sum(h.review_status == "미확인" for h in hypotheses),
             documents=documents,
             sections=RcaReportSections(

@@ -39,7 +39,7 @@ BEGIN
         updated_at = '2020-09-08 11:00'
     WHERE incident_id = inc.incident_id;
     UPDATE notification SET read_at = '2020-08-26 17:15'
-    WHERE order_id = inc.order_id AND step_no = inc.step_no AND recipient_id = inc.engineer_id
+    WHERE order_id = inc.order_id AND step_no = inc.step_no AND recipient_id IN (inc.engineer_id, inc.qa_id)
       AND notification_type = '수율 일탈' AND read_at IS NULL;
 
     -- 2. RCA 보고서
@@ -103,7 +103,7 @@ BEGIN
         (rca, 'MES', '타정 설정 변경', '설정 변경을 확인할 기록 없음', '인력', '기록 없음', NULL, NULL, '미확인', NULL);
 
     INSERT INTO notification (notification_type, title, summary, created_at, read_at, recipient_id, order_id, step_no)
-    VALUES ('RCA 보고서', 'RCA 보고서 검토 요청, Batch 717', '타정 RCA-SIM-17-717 검토를 요청했습니다',
+    VALUES ('RCA 보고서', 'RCA 보고서 작성 완료, Batch 717', '타정 RCA-SIM-17-717 작성이 끝났습니다. 검토·승인해 주세요',
             '2020-08-28 15:00', '2020-08-28 16:00', inc.qa_id, inc.order_id, inc.step_no)
     ON CONFLICT ON CONSTRAINT notification_dedup_key DO NOTHING;
 

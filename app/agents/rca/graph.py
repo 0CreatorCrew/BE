@@ -7,7 +7,6 @@ START → gather → hypothesize ─Send×가설→ five_why → relate → cons
 checkpointer는 붙이지 않는다 (한 번에 끝까지 도는 실행, AGENTS.md).
 """
 
-from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send
 
@@ -17,7 +16,7 @@ from app.agents.rca.state import CONTEXT_KEY, RcaState
 from app.core.llm import get_model
 
 
-def _fan_out(state: RcaState, config: RunnableConfig) -> list[Send]:
+def _fan_out(state: RcaState) -> list[Send]:
     return [
         Send(
             "five_why",
@@ -37,7 +36,7 @@ def build_rca_graph(model_factory: ModelFactory = get_model):
     builder = StateGraph(RcaState)
     builder.add_node("gather", nodes.gather)
     builder.add_node("hypothesize", nodes.make_hypothesize(model_factory))
-    builder.add_node("five_why", nodes.make_five_why(model_factory, five_why_graph))
+    builder.add_node("five_why", nodes.make_five_why(five_why_graph))
     builder.add_node("relate", nodes.relate)
     builder.add_node("consolidate", nodes.make_consolidate(model_factory))
     builder.add_node("prioritize", nodes.make_prioritize(model_factory))

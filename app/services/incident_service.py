@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from app.core.exceptions import ReportInputError, ReportNotFoundError
-from app.models.incident import CAPA_ACTION_DONE, INCIDENT_TYPES
+from app.models.incident import INCIDENT_TYPES
 from app.repositories.incident_repository import IncidentRepository
 from app.schemas.auth import UserProfile
 from app.schemas.incident import (
@@ -125,8 +125,6 @@ class IncidentService:
                 )
                 for a in actions
             ],
-            effectiveness_ready=bool(actions)
-            and all(a["status"] == CAPA_ACTION_DONE for a in actions),
         )
 
 

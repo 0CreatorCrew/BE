@@ -45,6 +45,7 @@ from app.core.config import Settings
 from app.core.exceptions import ChatThreadBusyError, ChatThreadNotFoundError
 from app.models import ChatThread
 from app.repositories.chat_thread_repository import ChatThreadRepository
+from app.repositories.incident_repository import IncidentRepository
 from app.schemas.agent import EndUser
 from app.schemas.chat import (
     DEFAULT_THREAD_TITLE,
@@ -64,10 +65,14 @@ from app.schemas.chat import (
     ChatThreadDetail,
     ChatThreadResponse,
 )
+from app.services import report_workflow as wf
 from app.services.agent_service import AgentService, PreparedRun
 from app.services.investigation_context_service import InvestigationContextService
 
 logger = logging.getLogger(__name__)
+PAST_CASES_LIMIT = 20
+PAST_CASE_STATUSES = (wf.CAPA_WRITING, wf.CAPA_RUNNING, wf.COMPLETION_WRITING, wf.CLOSED)
+"""지난 사건 = RCA 보고서가 승인된 사건 (근본원인이 확정됨)."""
 
 AGENT_ID = "chat"
 ERROR_MESSAGE = "답변을 만드는 중 오류가 났습니다. 잠시 후 다시 시도해 주세요."
@@ -182,7 +187,12 @@ class ChatService:
         agent_service: AgentService,
         settings: Settings,
         turns: ChatTurnRegistry = chat_turns,
+        *,
+        incidents: IncidentRepository | None = None,
     ) -> None:
+        """`incidents`: 지난 사건(근본원인·실제 수행한 CAPA)을 읽는다.
+        없으면 지난 사건 없이 답한다."""
+        self._incidents = incidents
         self._context_service = context_service
         self._threads = threads
         self._agent_service = agent_service
@@ -211,6 +221,49 @@ class ChatService:
             answering=self._turns.is_running(str(thread_id)),
         )
 
+    async def _past_cases(self) -> list[dict[str, Any]]:
+        """지난 사건(RCA 승인 뒤) 최근 `PAST_CASES_LIMIT`건 → `get_past_cases`가 읽는 JSON 값."""
+        if self._incidents is None:
+            return []
+        rows = await self._incidents.list_cases(PAST_CASE_STATUSES, limit=PAST_CASES_LIMIT)
+        return [
+            {
+                "incident_no": r["incident_no"],
+                "batch_no": r["batch_no"],
+                "product_code": r["product_code"],
+                "process_name": r["process_name"],
+                "incident_type": r["incident_type"],
+                "status": r["status"],
+                "rca_no": r["rca_no"],
+                "capa_no": r["capa_no"],
+                "root_causes": [
+                    {
+                        "cause": f"R{c['cause_no']}",
+                        "category_6m": c["category_6m"],
+                        "cause_desc": c["cause_desc"],
+                    }
+                    for c in r["root_causes"]
+                ],
+                "capa_actions": [
+                    {
+                        "action_id": wf.action_code(a["action_type"], a["cause_no"]),
+                        "action_type": a["action_type"],
+                        "cause": f"R{a['cause_no']}",
+                        "action_desc": a["action_desc"],
+                        "status": a["status"],
+                        "actual_done_date": a["actual_done_date"].isoformat()
+                        if a["actual_done_date"]
+                        else None,
+                        "execution_evidence": a["execution_evidence"],
+                        "effectiveness": a["effectiveness"],
+                        "judgment_basis": a["judgment_basis"],
+                    }
+                    for a in r["actions"]
+                ],
+            }
+            for r in rows
+        ]
+
     async def _owned_thread(self, thread_id: UUID, person_id: int) -> ChatThread:
         thread = await self._threads.get(thread_id)
         if thread is None or thread.owner_person_id != person_id:
@@ -221,7 +274,7 @@ class ChatService:
         self, thread_id: UUID, request: ChatMessageRequest, person_id: int
     ) -> PreparedChat:
         """스트림 전에 끝낼 일: 검증(404/503) → 소유 확인(404) → 대화 차지(409) → 세션 읽기
-        → 배치 데이터 적재 → 최근 질문 일시·제목 → 턴 태스크 시작.
+        → 배치 데이터·지난 사건 적재 → 최근 질문 일시·제목 → 턴 태스크 시작.
         이벤트는 태스크가 큐에 쌓고 `stream`이 읽는다."""
         self._agent_service.check_runnable(AGENT_ID)
         thread = await self._owned_thread(thread_id, person_id)
@@ -234,11 +287,12 @@ class ChatService:
                 process_name=session.focus.process_name if session.focus else None,
                 max_batches=self._settings.CHAT_MAX_REFERENCE_BATCHES,
             )
+            past_cases = await self._past_cases()
             first = session.turn == 0 and thread.title == DEFAULT_THREAD_TITLE
             await self._threads.touch(thread_id, title=_title(request.message) if first else None)
             run = self._agent_service.prepare_state(
                 AGENT_ID,
-                turn_input(request.message, data),
+                turn_input(request.message, data, past_cases),
                 end_user=EndUser(id=str(person_id), source="auth"),
                 agent_config={
                     MAX_TOOL_CALLS_KEY: self._settings.CHAT_MAX_TOOL_CALLS,

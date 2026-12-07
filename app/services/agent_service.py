@@ -54,6 +54,17 @@ class StateStreamItem:
     data: Any
 
 
+@dataclass(frozen=True)
+class ThreadState:
+    """checkpointer에 남은 thread 하나 (`AgentService.get_thread`)."""
+
+    values: dict[str, Any] = field(default_factory=dict)
+    interrupts: list[Any] = field(default_factory=list)
+    """멈춘 곳의 `interrupt()` 값들. 비어 있으면 멈춰 있지 않다."""
+    next: tuple[str, ...] = ()
+    """다음에 돌 노드. 멈추지도 끝나지도 않았는데 남아 있으면 실행 도중 실패한 thread다."""
+
+
 @dataclass
 class PreparedRun:
     """검증·구성이 끝난 실행 1건. 입력 state 실행은 서비스가 들고 있다가 `stream_state`에 넘긴다."""
@@ -202,7 +213,7 @@ class AgentService:
     async def run_state(
         self,
         agent_id: str,
-        input_state: dict[str, Any],
+        input_state: dict[str, Any] | Command | None,
         *,
         end_user: EndUser,
         thread_id: str | None = None,
@@ -210,10 +221,14 @@ class AgentService:
         on_custom: Callable[[Any], Awaitable[None]] | None = None,
         max_concurrency: int | None = None,
         agent_config: dict[str, Any] | None = None,
+        durability: Durability | None = None,
     ) -> dict[str, Any]:
-        """서비스가 만든 입력 state로 그래프를 끝까지 돌리고 마지막 state를 돌려준다.
+        """서비스가 만든 입력 state로 그래프를 끝까지(또는 `interrupt`까지) 돌리고 마지막 state를
+        돌려준다. `input_state`가 `Command`면 그 thread의 멈춘 곳에서, `None`이면 다음 노드부터
+        이어 간다.
 
         RCA처럼 백그라운드로 도는 에이전트용. 진행 단계(`emit_step`)는 `on_custom`으로 받는다.
+        멈춘 곳(interrupt)은 `get_thread`로 읽는다.
         로그·LangSmith 설정은 대화형 실행과 같다 (`agent run finished`, mode=background).
         """
         graph = self._registry.get(agent_id)
@@ -233,7 +248,10 @@ class AgentService:
         last: dict[str, Any] = {}
         try:
             async for mode, event in run.graph.astream(
-                run.input, config=run.config, stream_mode=["custom", "values"]
+                run.input,
+                config=run.config,
+                stream_mode=["custom", "values"],
+                durability=durability if run.graph.checkpointer else None,
             ):
                 if mode == "values":
                     last = event
@@ -290,11 +308,35 @@ class AgentService:
 
     async def get_state(self, agent_id: str, thread_id: str) -> dict[str, Any]:
         """checkpointer에 저장된 thread의 마지막 state 값. 없거나 메모리가 없는 에이전트면 {}."""
+        return (await self.get_thread(agent_id, thread_id)).values
+
+    async def get_thread(self, agent_id: str, thread_id: str) -> ThreadState:
+        """thread의 state·멈춘 곳(interrupt 값)·다음 노드. 없는 thread는 빈 값."""
         graph = self._registry.get(agent_id)
         if not graph.checkpointer:
-            return {}
+            return ThreadState()
         snapshot = await graph.aget_state({"configurable": {"thread_id": thread_id}})
-        return dict(snapshot.values or {})
+        return ThreadState(
+            values=dict(snapshot.values or {}),
+            interrupts=[i.value for i in snapshot.interrupts],
+            next=tuple(snapshot.next),
+        )
+
+    async def put_thread(
+        self, agent_id: str, thread_id: str, values: dict[str, Any], *, as_node: str
+    ) -> None:
+        """thread에 state를 쓴다. `as_node`가 낸 값처럼 기록되어 다음 노드는 그 노드의 엣지가
+        정한다.
+        이어 가려면 `run_state(None)`(그대로) 또는 `run_state(Command(update=…))`."""
+        graph = self._registry.get(agent_id)
+        if graph.checkpointer:
+            config = {"configurable": {"thread_id": thread_id}}
+            await graph.aupdate_state(config, values, as_node=as_node)
+
+    async def delete_thread(self, agent_id: str, thread_id: str) -> None:
+        graph = self._registry.get(agent_id)
+        if graph.checkpointer:
+            await graph.checkpointer.adelete_thread(thread_id)
 
     async def stream_state(self, run: PreparedRun) -> AsyncIterator[StateStreamItem]:
         """`prepare_state`로 만든 실행을 돌리며 진행(custom)·답변 토큰·단계별 state를 내보낸다.
@@ -402,7 +444,7 @@ class AgentService:
         run_id: UUID | None,
         end_user: EndUser,
         agent_config: dict[str, Any],
-        run_input: Command | dict[str, Any],
+        run_input: Command | dict[str, Any] | None,
     ) -> PreparedRun:
         """RunnableConfig(configurable·LangSmith 메타데이터·콜백) 조립, log context 묶기."""
         run_id = run_id or uuid4()

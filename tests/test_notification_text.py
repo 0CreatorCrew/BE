@@ -64,6 +64,7 @@ def test_deviation_shortfall_is_lower_minus_actual_in_pp() -> None:
         "step_no": 3,
         "process_name": "타정",
         "incident_id": 51,
+        "report": "incident",
     }
     assert item.popup_title == "Batch 851 수율 일탈"
 
@@ -88,10 +89,33 @@ def test_sse_event_with_id() -> None:
     assert sse.event("delta", "x") == "event: delta\ndata: x\n\n"
 
 
-def test_rca_report_text_has_no_yield_detail() -> None:
+def test_progress_text_and_report_button() -> None:
     assert build_report_text(
-        batch_no="851", process_name="타정", document_no="RCA-2021-0122-851"
-    ) == ("RCA 보고서 검토 요청, Batch 851", "타정 RCA-2021-0122-851 검토를 요청했습니다")
-    item = to_item(_row("RCA 보고서", yield_pct=None, yield_lower_limit=None))
-    assert item.type_label == "RCA 보고서 검토 요청"
-    assert item.yield_detail is None
+        batch_no="851",
+        process_name="타정",
+        document_no="RCA-2021-0122-851",
+        notification_type="RCA 완료",
+    ) == (
+        "RCA 분석 완료, Batch 851",
+        "타정 RCA-2021-0122-851 분석이 끝났습니다. RCA 보고서를 확인해 주세요",
+    )
+    assert build_report_text(
+        batch_no="851",
+        process_name="타정",
+        document_no="CR-2021-0122-851",
+        notification_type="완료 보고서",
+    ) == (
+        "유효성 평가 완료, Batch 851",
+        "타정 CR-2021-0122-851 유효성 평가가 끝났습니다. 완료 보고서를 승인해 주세요",
+    )
+    expected = {
+        "RCA 완료": ("RCA 분석 완료", "rca"),
+        "RCA 보고서": ("RCA 보고서 작성 완료", "rca"),
+        "CAPA 보고서": ("CAPA 보고서 작성 완료", "capa"),
+        "CAPA 수행 완료": ("CAPA 수행 완료", "capa"),
+        "완료 보고서": ("유효성 평가 완료", "completion"),
+    }
+    for notification_type, (label, report) in expected.items():
+        item = to_item(_row(notification_type, yield_pct=None, yield_lower_limit=None))
+        assert (item.type_label, item.target.report) == (label, report)
+        assert item.yield_detail is None

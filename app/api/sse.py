@@ -12,7 +12,7 @@ yield sse.event("delta", event)                   # event: delta / data: {...}
 ```
 """
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 from fastapi import status
@@ -69,3 +69,19 @@ def response_doc(description: str) -> dict[int | str, dict[str, Any]]:
 
 def sse_response(lines: AsyncIterator[str]) -> StreamingResponse:
     return StreamingResponse(lines, media_type=MEDIA_TYPE, headers=SSE_HEADERS)
+
+
+async def snapshots[S](
+    events: AsyncIterator[S | None],
+    to_event: Callable[[S], BaseModel],
+    finished: Callable[[S], bool],
+) -> AsyncIterator[str]:
+    """진행 스냅샷 구독(RCA·CAPA) → `retry` · `data: <스냅샷>` … `[DONE]`. `None`은 `: ping`."""
+    yield retry()
+    async for snapshot in events:
+        if snapshot is None:
+            yield PING
+            continue
+        yield data(to_event(snapshot))
+        if finished(snapshot):
+            yield DONE

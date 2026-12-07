@@ -70,6 +70,39 @@ class RcaConflictError(AppError):
         self.code = code
 
 
+class CapaNotFoundError(NotFoundError):
+    """없는 CAPA 조치·검토 이력 (발생보고서에 RCA나 채택 근본원인이 없는 경우 포함)."""
+
+    def __init__(self, incident_id: int, what: str = "CAPA 검토 이력") -> None:
+        super().__init__(f"찾을 수 없습니다: {what} (사건 ID {incident_id})")
+        self.incident_id = incident_id
+
+
+type CapaConflictCode = Literal[
+    "capa_invalid_status",
+    "capa_running",
+    "capa_nothing_to_write",
+    "capa_not_approved",
+    "capa_finalized",
+]
+
+
+class CapaConflictError(AppError):
+    """지금 상태에서 CAPA 요청을 처리할 수 없음. 화면은 문구가 아니라 `code`로 원인을 구별한다.
+
+    `capa_invalid_status`(사건 상태), `capa_running`(작성 중), `capa_nothing_to_write`(할 일 없음),
+    `capa_not_approved`(앞 단계 미승인), `capa_finalized`(CAPA 보고서가 이미 있음).
+    """
+
+    def __init__(self, message: str, *, code: CapaConflictCode) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class CapaInputError(AppError):
+    """CAPA 요청 입력이 부족하거나 맞지 않음 (없는 담당자, 없는 원인·조치 등)."""
+
+
 class ChatThreadNotFoundError(NotFoundError):
     """없는 대화이거나 다른 사용자의 대화 (존재 여부를 드러내지 않는다)."""
 
@@ -167,7 +200,7 @@ class ReportNotFoundError(NotFoundError):
 
 
 class ReportConflictError(AppError):
-    """지금 상태에서 할 수 없는 저장·승인 (상태가 다름, 이미 승인됨, 끝나지 않은 조치 있음)."""
+    """지금 상태에서 할 수 없는 저장·승인 (상태가 다름, 이미 승인됨)."""
 
 
 class ReportIncompleteError(AppError):

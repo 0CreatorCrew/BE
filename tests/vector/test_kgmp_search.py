@@ -163,8 +163,15 @@ async def test_filter_on_unindexed_field_is_rejected(
     assert exc_info.value.status_code == 400
 
 
-async def test_lifespan_connects_shared_client(qdrant_settings: Settings) -> None:
+async def test_lifespan_connects_shared_client(
+    qdrant_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """lifespan이 공용 클라이언트를 열고, 그것으로 조립한 repository가 동작하고, 종료 시 닫힌다."""
+    # Qdrant만 실제로. DB·Postgres 메모리는 끈다 (로컬 DB 상태와 무관하게).
+    settings = qdrant_settings.model_copy(
+        update={"POSTGRES_HOST": None, "AGENT_MEMORY_BACKEND": "memory"}
+    )
+    monkeypatch.setattr("app.main.get_settings", lambda: settings)
     async with lifespan(app):
         assert vector_database.configured
         repository = get_vector_search_repository(qdrant_settings)

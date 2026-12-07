@@ -56,6 +56,14 @@ class Settings(BaseSettings):
     # 진행 SSE(GET /rca/{id}/events)가 DB의 진행 기록을 확인하는 간격(초).
     RCA_PROGRESS_POLL_SECONDS: float = Field(default=1.0, gt=0, le=10)
 
+    # CAPA Agent. 조치 한 건(원인 × 조치 유형 × 단계)을 쓰는 동안 부를 수 있는 툴 호출 수,
+    # 동시에 쓰는 조치 수.
+    CAPA_MAX_TOOL_CALLS_PER_ACTION: int = Field(default=6, ge=1, le=20)
+    CAPA_MAX_CONCURRENCY: int = Field(default=3, ge=1, le=8)
+    # 진행 기록 없이 이만큼 지난 running 실행을 실패로 본다(워커가 죽은 경우).
+    # 전체 경과 시간이 아니다.
+    CAPA_RUN_TIMEOUT_SECONDS: int = Field(default=600, ge=60)
+
     # 물어보기(Chat). 질문 하나의 툴 호출 한도, 배치 비교 표에 넣을 같은 제품·공정 최근 배치 수.
     CHAT_MAX_TOOL_CALLS: int = Field(default=8, ge=1, le=20)
     CHAT_MAX_REFERENCE_BATCHES: int = Field(default=200, ge=10, le=1000)
@@ -107,10 +115,6 @@ class Settings(BaseSettings):
         if self.OPENAI_API_KEY:
             models.update(OpenAIModelName)
         return models
-
-    @property
-    def langsmith_enabled(self) -> bool:
-        return self.LANGSMITH_TRACING and self.LANGSMITH_API_KEY is not None
 
     @property
     def langsmith_project(self) -> str:

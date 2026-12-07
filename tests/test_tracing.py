@@ -37,14 +37,8 @@ def fake_client(monkeypatch: pytest.MonkeyPatch) -> type[FakeClient]:
 def test_settings_defaults() -> None:
     settings = _settings()
 
-    assert settings.langsmith_enabled is False
     assert settings.langsmith_project == "creatorcrew-be-local"
     assert settings.langsmith_hide_content is False
-
-
-def test_tracing_requires_api_key() -> None:
-    assert _settings(LANGSMITH_TRACING=True).langsmith_enabled is False
-    assert _settings(LANGSMITH_TRACING=True, LANGSMITH_API_KEY="k").langsmith_enabled is True
 
 
 def test_hide_content_defaults_to_prod_only_and_can_be_overridden() -> None:

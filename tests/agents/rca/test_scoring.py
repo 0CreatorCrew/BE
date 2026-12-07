@@ -95,3 +95,20 @@ def test_priority_order() -> None:
         [("H3", "보류", 0.9), ("H1", "채택", 0.5), ("H2", "채택", 0.7), ("H10", "기각", 1.0)]
     )
     assert order == ["H2", "H1", "H3", "H10"]
+
+
+def test_rank_adopts_the_best_eligible_hypothesis_when_none_was_adopted() -> None:
+    """LLM이 모두 보류해도 근거 규칙을 통과한 최고 점수 가설은 R1이 된다 (CAPA가 쓸 원인)."""
+    from app.agents.rca.nodes import rank_hypotheses
+    from app.schemas.rca_agent import CauseGroup
+
+    strong, weak = _hyp("H1"), _hyp("H2")
+    chain = _chain(["확인", "확인", "확인"])
+    support = _support(z=4.0, spearman_significant=True, shap_rank=1)
+    groups = [CauseGroup(hypothesis_codes=[c], title=c, cause_desc=c) for c in ("H1", "H2")]
+    proposed = {"H1": ("보류", "원자료 확인 필요"), "H2": ("보류", "")}
+
+    ranked = rank_hypotheses([strong, weak], {"H1": chain}, {"H1": support}, groups, proposed)
+    by_code = {a.hypothesis_code: a for a in ranked}
+    assert (by_code["H1"].review_status, by_code["H1"].cause_label) == ("채택", "R1")
+    assert (by_code["H2"].review_status, by_code["H2"].cause_label) == ("보류", None)

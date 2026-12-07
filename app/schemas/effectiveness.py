@@ -1,6 +1,6 @@
-"""유효성 평가 보고서 DTO (화면: 유효성 평가, 품질 담당자).
+"""유효성 평가 보고서 DTO (화면: 유효성 평가, 읽기 전용).
 
-평가 칸(평가 근거 요약·평가 의견·종합 판정)은 `capa_effectiveness_review`에 CAPA 1건당 1행으로
+평가 칸(평가 근거 요약·종합 판정)은 CAPA Agent가 `capa_effectiveness_review`에 CAPA 1건당 1행으로
 저장한다. 차트·지표·근거 자료는 저장하지 않고 기록에서 계산한다.
 """
 
@@ -11,7 +11,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from app.schemas.base import CustomModel
-from app.schemas.incident import PersonRef, ReportDocument, ReportUpdate
+from app.schemas.incident import PersonRef, ReportDocument
 
 type OverallJudgment = Literal["효과적", "미흡", "추가 관찰"]
 type YieldPhase = Literal["조치 전", "일탈", "조치 후"]
@@ -81,24 +81,12 @@ class EffectivenessResponse(CustomModel):
     product_code: str
     batch_no: str
     status: str
-    status_label: str = Field(description="유효성 평가 상태 문구 (조치 이행 대기, 평가 중 …)")
+    status_label: str = Field(description="유효성 평가 상태 문구 (평가 중, 평가 완료 …)")
     updated_at: datetime = Field(description="사건의 최근 갱신 일시 (목록의 updated_at과 같은 값)")
-    can_edit: bool = Field(description="임시 저장 (담당 품질 담당자, 'CAPA 진행 중')")
-    can_approve: bool = Field(description="유효성 평가 완료 (조치가 모두 완료된 뒤)")
-    actions_done: bool
-    pending_actions: list[str] = Field(description="아직 완료되지 않은 조치 ID")
-    missing_fields: list[str] = Field(description="평가 완료 전에 채워야 하는 칸 중 빈 칸")
+    capa_running: bool = Field(description="CAPA Agent가 유효성 평가를 작성 중")
     documents: list[ReportDocument]
     yield_chart: list[YieldPoint]
     applied_actions: list[AppliedAction]
     metrics: list[MetricCard]
     evidence: list[EvidenceItem]
     review: EffectivenessReview
-
-
-class EffectivenessUpdate(ReportUpdate):
-    """임시 저장. 보낸 칸 중 바뀐 칸만 저장한다."""
-
-    evidence_summary: str | None = None
-    review_opinion: str | None = None
-    overall_judgment: OverallJudgment | None = None

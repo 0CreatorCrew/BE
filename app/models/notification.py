@@ -17,10 +17,6 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
 
-NOTIFICATION_TYPES = ("수율 이상", "수율 일탈")
-"""notification.notification_type 저장값 (incident_report.incident_type과 같은 값).
-화면 이름(수율 이상 → 이상 추세)은 API에서 바꾼다."""
-
 
 class Notification(Base):
     """알림"""

@@ -1,9 +1,10 @@
 """CAPA 보고서 상세·편집·작성 완료(승인)와 조치 이행 기록 (화면: CAPA 보고서, 조치 이행 기록).
 
-- CAPA 초안(capa_plan·capa_action)은 아직 만드는 쪽이 없다 (CAPA Agent 범위 밖). 초안이 없으면 404.
+- CAPA 초안(capa_plan·capa_action)은 CAPA Agent(`capa_agent_service`)가 만든다. 초안이 없으면 404.
 - 편집·작성 완료: 이 배치의 품질 담당자, 'CAPA 보고서 작성 중'에서만.
-  작성 완료 → 계획 승인(승인자·승인일) + 'CAPA 진행 중'.
-- 조치 수행 결과(상태·완료일·증빙)는 DB에 기록된다. 여기서는 읽기만 한다.
+  작성 완료 → 계획 승인(승인자·승인일) + 'CAPA 진행 중'(조치 수행 대기).
+- 조치 수행 기록(capa_action.actual_done_date 등)은 현장에서 DB에 넣는다. 모두 들어오면
+  `capa_agent_service.watch_capa_actions`가 수행 완료로 바꾸고 유효성 평가를 시작한다.
 
 응답의 updated_at은 사건(`incident_report.updated_at`)의 것이다 (보고서 관리 공통 규칙).
 """
@@ -153,7 +154,7 @@ class CapaService:
             return await self._response(session, incident, plan, profile)
 
     async def approve(self, incident_id: int, profile: UserProfile) -> CapaReportResponse:
-        """작성 완료: 계획 승인(승인자·승인일) → 'CAPA 진행 중'."""
+        """작성 완료: 계획 승인(승인자·승인일) → 'CAPA 진행 중' (조치 수행 대기)."""
         async with self._database.transaction() as session:
             incidents = self._incidents(session)
             capa = self._capa(session)

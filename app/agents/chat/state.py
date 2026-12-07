@@ -8,6 +8,7 @@ checkpointer(`thread_id`)에 남는 **세션** 필드와 턴마다 새로 쓰는
 | 세션 | `summary` | 압축된 이전 대화 요약 |
 | 세션 | `session` | `ChatSessionMemory`를 dict로 (focus·관심 배치·최근 출처) |
 | 입력 | `question`, `chat_contexts`, `missing_batch_nos`, `excluded_batches` | 서비스가 넣음 |
+| 입력 | `past_cases` (지난 사건의 근본원인·CAPA, `get_past_cases`가 읽음) | 서비스가 넣음 |
 | 임시 | `chat_context`, `work`, `plan`, `targets`, `issues`, … | `finalize`가 비운다 |
 | 출력 | `result` | `finalize`가 쓰고 `compact`가 비운다 (ChatResult를 세션에 남기지 않음) |
 
@@ -32,6 +33,7 @@ from app.schemas.investigation import InvestigationContext
 
 CONTEXT_KEY = "chat_context"
 CONTEXTS_KEY = "chat_contexts"
+PAST_CASES_KEY = "past_cases"
 
 type ChatRoute = Literal["direct", "agent"]
 
@@ -46,6 +48,7 @@ class ChatState(TypedDict, total=False):
     chat_contexts: list[InvestigationContext]
     missing_batch_nos: list[str]
     excluded_batches: dict[str, str]
+    past_cases: list[dict[str, Any]]  # 지난 사건의 근본원인·CAPA (get_past_cases가 읽음)
     tool_calls_used: int
     # 턴 진행 (finalize가 비운다)
     chat_context: InvestigationContext | None  # 이번 턴의 활성 컨텍스트 (공용 툴이 읽음)
