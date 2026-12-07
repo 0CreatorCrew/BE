@@ -97,6 +97,7 @@ class People(Base):
     person_name: Mapped[str | None] = mapped_column(String(20), nullable=True, comment="사람 이름")
     login_id: Mapped[str | None] = mapped_column(String(100))
     pwd_hash: Mapped[str | None] = mapped_column(Text)
+    department: Mapped[str | None] = mapped_column(String(50), nullable=True, comment="부서")
 
 
 class Campaign(Base):

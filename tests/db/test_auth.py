@@ -3,7 +3,7 @@ from uuid import uuid4
 import pytest
 from httpx import AsyncClient
 from itsdangerous import TimestampSigner
-from sqlalchemy import delete
+from sqlalchemy import delete, update
 
 from app.db import Database
 from app.models import ChatThread, People
@@ -30,10 +30,19 @@ async def test_session_lifecycle(client: AsyncClient, database: Database) -> Non
             "login_id": f"user-{person_id}",
             "person_name": f"사람{person_id}",
             "role": None,
+            "department": None,
         }
     for _ in range(2):
         assert (await client.post(f"{AUTH}/logout")).status_code == 204
         assert (await client.get(ME)).status_code == 401
+
+
+async def test_profile_has_department(client: AsyncClient, database: Database) -> None:
+    await add_accounts(database, 7)
+    async with database.transaction() as session:
+        await session.execute(update(People).values(department="타정 공정팀"))
+    await login(client, 7)
+    assert (await client.get(ME)).json()["department"] == "타정 공정팀"
 
 
 async def test_rejected_credentials(client: AsyncClient, database: Database) -> None:

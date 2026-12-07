@@ -108,3 +108,19 @@ def test_user_session_migration_preserves_existing_rows(postgres_url: URL) -> No
         conn.execute("UPDATE people SET login_id = 'test' WHERE person_id = 1")
         with pytest.raises(psycopg.errors.UniqueViolation):
             conn.execute("UPDATE people SET login_id = 'test' WHERE person_id = 2")
+
+
+def test_people_department_migration_can_run_twice(postgres_url: URL) -> None:
+    import psycopg
+
+    with psycopg.connect(
+        **postgres_url.translate_connect_args(username="user", database="dbname"), autocommit=True
+    ) as conn:
+        conn.execute("CREATE TEMP TABLE people (person_id integer PRIMARY KEY)")
+        conn.execute("INSERT INTO people VALUES (1)")
+        sql = _migration_sql("2026-12-07_people_department.sql")
+        conn.execute(sql)
+        assert conn.execute("SELECT department FROM people").fetchall() == [(None,)]
+        conn.execute("UPDATE people SET department = '품질보증팀'")
+        conn.execute(sql)
+        assert conn.execute("SELECT department FROM people").fetchall() == [("품질보증팀",)]

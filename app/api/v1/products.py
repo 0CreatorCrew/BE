@@ -19,10 +19,14 @@ _DB_UNAVAILABLE = {
 @router.get("", summary="제품 목록", responses=_DB_UNAVAILABLE)
 async def list_products(
     service: ProductServiceDep,
+    product_code: Annotated[
+        str | None,
+        Query(min_length=1, max_length=20, description="제품 코드가 같은 제품만 (예: 13)"),
+    ] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> ProductListResponse:
-    return await service.list_products(limit=limit, offset=offset)
+    return await service.list_products(limit=limit, offset=offset, product_code=product_code)
 
 
 @router.get(

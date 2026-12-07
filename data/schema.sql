@@ -92,6 +92,7 @@ CREATE TABLE people (
     person_name VARCHAR(20),
     login_id VARCHAR(100),
     pwd_hash TEXT,
+    department VARCHAR(50),
     CONSTRAINT people_login_id_key UNIQUE (login_id),
     CONSTRAINT people_pkey PRIMARY KEY (person_id)
 );
@@ -99,6 +100,7 @@ COMMENT ON TABLE people IS '사람';
 COMMENT ON COLUMN people.person_id IS '사람 ID';
 COMMENT ON COLUMN people.role IS '역할';
 COMMENT ON COLUMN people.person_name IS '사람 이름';
+COMMENT ON COLUMN people.department IS '부서. 화면 사용자 칸에 표시. 모르면 NULL';
 
 -- 캠페인
 CREATE TABLE campaign (

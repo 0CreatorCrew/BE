@@ -695,10 +695,11 @@ SELECT EXISTS (SELECT FROM import_batches) AS has_new \gset
 \set reviewer_hash ''
 \getenv writer_hash POWDER_WRITER_HASH
 \getenv reviewer_hash POWDER_REVIEWER_HASH
-INSERT INTO people AS p (person_id, role, person_name, login_id, pwd_hash)
-VALUES (-71601, '작업자', '시연 작업자 716', 'powder-writer', nullif(:'writer_hash','')),
-       (:seed_verifier_id, '확인자', '시연 확인자 716', 'powder-reviewer', nullif(:'reviewer_hash',''))
-ON CONFLICT (person_id) DO UPDATE SET login_id = excluded.login_id, pwd_hash = coalesce(p.pwd_hash, excluded.pwd_hash)
+INSERT INTO people AS p (person_id, role, person_name, login_id, pwd_hash, department)
+VALUES (-71601, '작업자', '시연 작업자 716', 'powder-writer', nullif(:'writer_hash',''), '타정 공정팀'),
+       (:seed_verifier_id, '확인자', '시연 확인자 716', 'powder-reviewer', nullif(:'reviewer_hash',''), '품질보증팀')
+ON CONFLICT (person_id) DO UPDATE SET login_id = excluded.login_id, pwd_hash = coalesce(p.pwd_hash, excluded.pwd_hash),
+    department = coalesce(p.department, excluded.department)
 WHERE (p.role,p.person_name) = (excluded.role,excluded.person_name)
   AND (p.login_id IS NULL OR p.login_id = excluded.login_id);
 -- 충돌 조건에 걸려 건너뛴 계정은 INSERT의 처리 행 수에 포함되지 않는다.
