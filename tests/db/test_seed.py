@@ -221,3 +221,22 @@ async def test_851_from_alert_to_rca_approval(
     assert notices["items"][0]["title"] == "RCA 보고서 검토 요청, Batch 851"
     report = await _ok(client, "POST", f"{url}/approve")
     assert report["status"] == wf.CAPA_WRITING
+
+
+async def test_active_campaigns_follow_stages(
+    client: AsyncClient, seed_db: SeedDb, seed_database: Database
+) -> None:
+    """수율 대시보드: 제품 13은 단계마다 배치가 늘고, 제품 17은 끝난 캠페인이라 비어 있다."""
+    expected = [("850", "정상"), ("851", "조치 필요"), ("852", "정상")]
+    for stage in (1, 2, 3):
+        seed_db.load(stage)
+        await _login(client, "pro")
+        body = await _ok(client, "GET", "/campaigns/active?product_code=13")
+        [campaign] = body["campaigns"]
+        states = [(b["batch_no"], b["state"]) for b in campaign["batches"]]
+        assert states == expected[:stage]
+        assert campaign["campaign_no"] == "920013"
+        assert campaign["below_limit_count"] == (1 if stage > 1 else 0)
+
+    body = await _ok(client, "GET", "/campaigns/active?product_code=17")
+    assert body["campaigns"] == []
