@@ -35,11 +35,17 @@ from langchain_core.tools import BaseTool
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 
 from app.agents.chat import prompts
-from app.agents.chat.state import CONTEXT_KEY, CONTEXTS_KEY, ChatState, session_of
+from app.agents.chat.state import (
+    CONTEXT_KEY,
+    CONTEXTS_KEY,
+    PAST_CASES_KEY,
+    ChatState,
+    session_of,
+)
 from app.agents.chat.targets import resolve_targets, update_session
 from app.agents.messages import answered_messages, tool_call_log
 from app.agents.progress import SKIP_STREAM_TAG, emit_answer, emit_step
-from app.agents.tools import as_context, parse_tool_error, search_regulation
+from app.agents.tools import as_context, parse_tool_error
 from app.schemas.chat import (
     ChatComparison,
     ChatIssue,
@@ -70,6 +76,9 @@ CHARS_PER_TOKEN = 2.0
 
 STAGE_UNDERSTAND, STAGE_LOOKUP, STAGE_RESPOND = 1, 2, 3
 
+BATCHLESS_TOOLS = {"search_regulation", "get_past_cases"}
+"""배치 데이터 없이 쓸 수 있는 툴."""
+
 TOOL_STATUS: dict[str, str] = {
     "get_focus_batch": "배치 정보를 확인하고 있어요",
     "get_batch_values": "배치 값을 조회하고 있어요",
@@ -85,6 +94,7 @@ TOOL_STATUS: dict[str, str] = {
     "compare_groups": "그룹을 비교하고 있어요",
     "rank_factors": "영향을 준 인자를 분석하고 있어요",
     "search_regulation": "규정 문서를 찾고 있어요",
+    "get_past_cases": "지난 사건의 원인과 CAPA를 찾고 있어요",
 }
 
 # 툴 오류 코드 → 데이터 상태. invalid_input(LLM 인자 실수)은 LLM이 고쳐 다시 부르므로 남기지 않는다.
@@ -232,6 +242,7 @@ TURN_RESET: dict[str, Any] = {
     CONTEXT_KEY: None,
     "missing_batch_nos": [],
     "excluded_batches": {},
+    PAST_CASES_KEY: [],
     "plan": None,
     "targets": None,
     "issues": [],
@@ -241,7 +252,9 @@ TURN_RESET: dict[str, Any] = {
 """finalize가 비우는 턴 임시 값. 세션(checkpointer)에 큰 컨텍스트·툴 결과가 남지 않게."""
 
 
-def turn_input(question: str, data: BatchContextSet) -> dict[str, Any]:
+def turn_input(
+    question: str, data: BatchContextSet, past_cases: list[dict[str, Any]] | None = None
+) -> dict[str, Any]:
     """한 턴의 그래프 입력. 임시 값을 먼저 비운다.
 
     실패한 턴은 finalize를 거치지 않아 실패 지점의 state(툴 루프 `work` 등)가 checkpoint에
@@ -253,6 +266,7 @@ def turn_input(question: str, data: BatchContextSet) -> dict[str, Any]:
         CONTEXTS_KEY: data.contexts,
         "missing_batch_nos": data.missing_batch_nos,
         "excluded_batches": data.excluded_batches,
+        PAST_CASES_KEY: past_cases or [],
         "result": None,
     }
 
@@ -312,9 +326,9 @@ class ChatNodes:
         return {"answer": answer}
 
     def _tools_for(self, state: ChatState) -> list[BaseTool]:
-        """배치 데이터가 없으면 규정 검색만, 한 제품이면 다른 제품 비교 툴은 뺀다."""
+        """배치 데이터가 없으면 규정 검색·지난 사건만, 한 제품이면 다른 제품 비교 툴은 뺀다."""
         if state.get(CONTEXT_KEY) is None:
-            return [search_regulation]
+            return [t for t in self._tools if t.name in BATCHLESS_TOOLS]
         if len(state.get(CONTEXTS_KEY) or []) < 2:
             return [t for t in self._tools if t.name != "compare_across_products"]
         return self._tools

@@ -28,6 +28,7 @@ from app.models import (
     ProductStandard,
     RcaAgentRun,
     RcaReport,
+    RcaRootCause,
 )
 from app.schemas.incident import IncidentSortKey
 
@@ -191,6 +192,48 @@ class IncidentRepository:
         stmt = self._rows().where(ir.c.incident_id == incident_id)
         row = (await self._session.execute(stmt)).mappings().first()
         return dict(row) if row is not None else None
+
+    async def list_cases(self, statuses: Sequence[str], *, limit: int) -> list[Row]:
+        """지난 사건 최신순 `limit`건: 목록 행 + `root_causes` + `actions`(CAPA 조치·수행 기록)."""
+        stmt = (
+            self._rows()
+            .where(ir.c.status.in_(statuses), rr.c.rca_id.is_not(None))
+            .order_by(ir.c.incident_id.desc())
+            .limit(limit)
+        )
+        cases = [dict(r) for r in (await self._session.execute(stmt)).mappings()]
+        rca_ids = [c["rca_id"] for c in cases]
+        if not rca_ids:
+            return []
+        rc = RcaRootCause.__table__
+        causes = await self._session.execute(
+            select(rc.c.rca_id, rc.c.cause_no, rc.c.category_6m, rc.c.cause_desc)
+            .where(rc.c.rca_id.in_(rca_ids))
+            .order_by(rc.c.cause_no)
+        )
+        actions = await self._session.execute(
+            select(
+                ca.c.rca_id,
+                ca.c.action_type,
+                ca.c.cause_no,
+                ca.c.action_desc,
+                ca.c.status,
+                ca.c.actual_done_date,
+                ca.c.execution_evidence,
+                ca.c.effectiveness,
+                ca.c.judgment_basis,
+            )
+            .where(ca.c.rca_id.in_(rca_ids))
+            .order_by(ca.c.cause_no, case((ca.c.action_type == "시정조치", 0), else_=1))
+        )
+        by_rca: dict[int, Row] = {
+            c["rca_id"]: {**c, "root_causes": [], "actions": []} for c in cases
+        }
+        for r in causes.mappings():
+            by_rca[r["rca_id"]]["root_causes"].append(dict(r))
+        for r in actions.mappings():
+            by_rca[r["rca_id"]]["actions"].append(dict(r))
+        return list(by_rca.values())
 
     async def list_capa_actions(self, rca_id: int) -> list[Row]:
         """CAPA 조치 요약 (대시보드 CAPA 칸). 원인 번호 → 시정조치 → 예방조치 순."""
