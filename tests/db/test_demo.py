@@ -129,6 +129,68 @@ async def test_851_draft_is_complete_and_approvable(
     assert report["status"] == wf.RCA_WRITING
 
 
+def _all_rows(db: SeedDb) -> dict[str, list[str]]:
+    """모든 표의 내용 지문."""
+    tables = db.rows("SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY 1")
+    return {
+        table: db.rows(
+            f"SELECT count(*), md5(string_agg(t::text, '|' ORDER BY t::text)) FROM {table} t"
+        )[0]
+        for [table] in tables
+    }
+
+
+async def test_load_and_delete_repeatedly(
+    client: AsyncClient,
+    seed_db: SeedDb,  # noqa: F811
+    seed_database: Database,  # noqa: F811
+) -> None:
+    """몇 번을 적재하고 지워도 DB 내용이 적재 전과 한 줄도 다르지 않다."""
+    seed_db.load(1)
+    await _login(client, "pro")
+    before = _all_rows(seed_db)
+    incident_ids = set()
+    for _ in range(3):
+        incident_ids.add((await _load(client))["incident_id"])
+        await _load(client, "852")
+        notices = (await client.get("/api/v1/notifications")).json()
+        assert notices["unread_count"] == 1
+        response = await client.delete(f"{URL}/851")
+        assert response.status_code == 200, response.text
+        assert response.json()["batch_nos"] == ["851", "852"]
+        assert response.json()["deleted"]["manufacturing_order"] == 2
+        assert _all_rows(seed_db) == before
+    assert len(incident_ids) == 3  # 매번 새 사건
+
+
+async def test_delete_only_852(
+    client: AsyncClient,
+    seed_db: SeedDb,  # noqa: F811
+    seed_database: Database,  # noqa: F811
+) -> None:
+    seed_db.load(1)
+    await _login(client, "pro")
+    await _load(client)
+    before = _all_rows(seed_db)
+    await _load(client, "852")
+    assert (await client.delete(f"{URL}/852")).json()["batch_nos"] == ["852"]
+    assert _all_rows(seed_db) == before
+
+
+async def test_delete_rejections(
+    client: AsyncClient,
+    seed_db: SeedDb,  # noqa: F811
+    seed_database: Database,  # noqa: F811
+) -> None:
+    seed_db.load(1)
+    assert (await client.delete(f"{URL}/851")).status_code == 401
+    await _login(client, "qa")
+    before = _all_rows(seed_db)
+    for batch_no in ("716", "717", "850", "851"):  # 851은 아직 적재 전
+        assert (await client.delete(f"{URL}/{batch_no}")).status_code == 404
+    assert _all_rows(seed_db) == before
+
+
 async def test_yield_above_upper_limit_is_deviation(
     client: AsyncClient,
     seed_db: SeedDb,  # noqa: F811

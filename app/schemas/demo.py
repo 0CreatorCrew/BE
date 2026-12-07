@@ -21,3 +21,10 @@ class DemoBatchLoaded(BaseModel):
         description="자동 작성한 발생보고서 초안의 사건 ID. 범위 내면 null"
     )
     notified: list[int] = Field(description="수율 일탈 알림을 받은 사람 (people.person_id)")
+
+
+class DemoBatchDeleted(BaseModel):
+    """삭제한 시연 배치."""
+
+    batch_nos: list[str] = Field(description="삭제한 배치. 851을 지우면 852도 함께 지운다")
+    deleted: dict[str, int] = Field(description="표 이름 → 지운 행 수")

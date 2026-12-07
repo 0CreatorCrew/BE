@@ -54,6 +54,13 @@ class RunManager:
         while tasks := list(self._tasks.get(key, ())):
             await asyncio.gather(*tasks, return_exceptions=True)
 
+    async def cancel(self, key: int) -> None:
+        """이 키의 실행을 취소하고 끝나길 기다린다 (이 워커에서 도는 것만)."""
+        tasks = list(self._tasks.get(key, ()))
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
     async def cancel_all(self) -> None:
         """종료 시 남은 실행을 취소한다. 각 실행은 cancelled로 기록하고 끝난다."""
         tasks = [t for group in self._tasks.values() for t in group]

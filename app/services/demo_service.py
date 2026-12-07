@@ -1,4 +1,4 @@
-"""라이브 시연 배치 적재 (`POST /demo/batches/{batch_no}`).
+"""라이브 시연 배치 적재·삭제 (`POST`·`DELETE /demo/batches/{batch_no}`).
 
 `data/dump.sql` 2·3단계(851·852)를 psql 없이 API로 넣는다. 타정 기록은 같은 CSV에서 읽고,
 제품·캠페인·담당자·설비·원료 로트·공정 목록은 먼저 적재된 배치 850의 것을 그대로 쓴다.
@@ -15,7 +15,7 @@ from typing import Any
 import anyio
 from sqlalchemy import func
 
-from app.core.exceptions import DemoBatchNotFoundError, DemoConflictError
+from app.core.exceptions import DemoBatchNotFoundError, DemoConflictError, NotFoundError
 from app.db import Database
 from app.models import (
     BrIpcResult,
@@ -29,14 +29,16 @@ from app.models import (
 )
 from app.repositories.demo_repository import DemoRepository
 from app.repositories.notification_repository import NotificationRepository
-from app.schemas.demo import DemoBatchLoaded
+from app.schemas.demo import DemoBatchDeleted, DemoBatchLoaded
 from app.schemas.incident import YieldJudgment
 from app.schemas.notification import DEVIATION, YieldEventRequest
 from app.services import report_workflow as wf
+from app.services.capa_agent_service import capa_runs
 from app.services.demo_source import SOURCE_REF, DemoTrace, read_trace
 from app.services.incident_draft import DEVIATED, DraftFacts, EjectionWindow, draft_texts
 from app.services.incident_report_service import judge
 from app.services.notification_service import notify_yield
+from app.services.rca_service import rca_runs
 
 logger = logging.getLogger(__name__)
 
@@ -55,8 +57,7 @@ class DemoService:
         self._database = database
 
     async def load(self, batch_no: str) -> DemoBatchLoaded:
-        if batch_no not in PREVIOUS_BATCH:
-            raise DemoBatchNotFoundError(batch_no, PREVIOUS_BATCH)
+        _require_demo_batch(batch_no)
         trace = await anyio.to_thread.run_sync(
             lambda: read_trace(batch_no, with_trial=batch_no == INCIDENT_BATCH)
         )
@@ -102,6 +103,38 @@ class DemoService:
             incident_id=incident_id,
             notified=notified,
         )
+
+    async def delete(self, batch_no: str) -> DemoBatchDeleted:
+        """배치와 그 배치에서 생긴 알림·보고서를 모두 지운다. 뒤 배치도 함께 지운다."""
+        _require_demo_batch(batch_no)
+        async with self._database.transaction() as session:
+            repo = DemoRepository(session)
+            await repo.lock()
+            if await repo.get_order(batch_no) is None:
+                raise NotFoundError(f"배치 {batch_no}은 적재되어 있지 않습니다.")
+            orders = [order for b in _with_later(batch_no) if (order := await repo.get_order(b))]
+            order_ids = [o.order_id for o in orders]
+            incident_ids = await repo.lock_incidents(order_ids)
+            rca_ids = await repo.list_rca_ids(incident_ids)
+            deleted = await repo.delete_orders(order_ids)
+        # 실행 중인 분석·작성을 멈춘다. 다른 워커의 실행은 결과를 저장할 때 사건이 없어 버려진다.
+        for incident_id in incident_ids:
+            await rca_runs.cancel(incident_id)
+        for rca_id in rca_ids:
+            await capa_runs.cancel(rca_id)
+        logger.info("demo batch deleted", extra={"batch_no": batch_no, "orders": len(order_ids)})
+        return DemoBatchDeleted(batch_nos=[o.batch_no for o in orders], deleted=deleted)
+
+
+def _require_demo_batch(batch_no: str) -> None:
+    if batch_no not in PREVIOUS_BATCH:
+        raise DemoBatchNotFoundError(batch_no, PREVIOUS_BATCH)
+
+
+def _with_later(batch_no: str) -> list[str]:
+    """이 배치와, 이 배치가 있어야 적재할 수 있는 배치들."""
+    later = [b for b, previous in PREVIOUS_BATCH.items() if previous == batch_no]
+    return [batch_no, *(x for b in later for x in _with_later(b))]
 
 
 @dataclass(frozen=True)

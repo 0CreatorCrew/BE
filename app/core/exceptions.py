@@ -145,7 +145,7 @@ class NotificationInputError(AppError):
 
 
 class DemoBatchNotFoundError(NotFoundError):
-    """시연 API로 다룰 수 없는 배치이거나 아직 적재되지 않은 배치."""
+    """시연 API로 다룰 수 없는 배치."""
 
     def __init__(self, batch_no: str, allowed: Iterable[str]) -> None:
         super().__init__(f"시연 배치가 아닙니다: {batch_no} (가능: {', '.join(allowed)})")
