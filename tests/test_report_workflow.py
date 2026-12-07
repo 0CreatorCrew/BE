@@ -114,6 +114,7 @@ def _labels(status: str, **numbers: object) -> dict[str, tuple[str, bool]]:
         capa_no=numbers.get("capa_no"),  # type: ignore[arg-type]
         completion_no=numbers.get("completion_no"),  # type: ignore[arg-type]
         actions_done=bool(numbers.get("actions_done", False)),
+        rca_run_status=numbers.get("rca_run_status"),  # type: ignore[arg-type]
     )
     return {d.kind: (d.status_label, d.available) for d in docs}
 
@@ -125,6 +126,15 @@ def test_document_states_before_rca() -> None:
     assert labels["capa"] == ("작성 전", False)
     assert labels["effectiveness"] == ("작성 전", False)
     assert labels["completion"] == ("작성 전", False)
+
+
+def test_document_states_show_stopped_rca() -> None:
+    for run_status in ("failed", "cancelled"):
+        stopped = _labels(wf.RCA_RUNNING, rca_run_status=run_status)
+        assert stopped["rca"] == ("RCA 분석 실패", False)
+    assert _labels(wf.RCA_RUNNING, rca_run_status="running")["rca"] == ("RCA 분석 중", False)
+    # 실패한 뒤 단계가 넘어갔으면 단계 문구
+    assert _labels(wf.RCA_WRITING, rca_run_status="failed")["rca"][0] == "공정 엔지니어 작성 중"
 
 
 def test_document_states_through_closure() -> None:

@@ -222,13 +222,9 @@ class IncidentReportService:
         async with self._database.transaction() as session:
             repo = self._repository(session)
             incident = await repo.get(incident_id)
-            if (
-                incident is None
-                or incident.status != wf.RCA_RUNNING
-                or incident.approver_id is None
-                or incident.approved_at is None
-            ):
+            if incident is None or not _is_approved_in_rca(incident):
                 return None
+            assert incident.approver_id is not None and incident.approved_at is not None
             wf.require_assignee(
                 profile, _APPROVE.role, engineer_id=incident.engineer_id, qa_id=incident.qa_id
             )
@@ -244,6 +240,15 @@ class IncidentReportService:
                 rca=None,
                 rca_error=None,
             )
+
+
+def _is_approved_in_rca(incident: IncidentReport) -> bool:
+    """승인이 끝났고 RCA 분석 단계인 사건. 실행이 멈췄으면 승인을 다시 호출해 재시작한다."""
+    return (
+        incident.status == wf.RCA_RUNNING
+        and incident.approver_id is not None
+        and incident.approved_at is not None
+    )
 
 
 async def _check_people(repo: IncidentRepository, person_ids: list[int]) -> None:
@@ -295,6 +300,10 @@ async def _response(
     recorded = extras["recorded_yield_pct"]
     actual = actual_yield(incident, recorded)
     can_edit = wf.can_do(profile, _EDIT, incident.status, **assignees)
+    can_approve = wf.can_do(profile, _APPROVE, incident.status, **assignees)
+    if _is_approved_in_rca(incident) and row["rca_run_status"] != "running":
+        # 승인을 다시 호출해 RCA를 다시 시작할 수 있다
+        can_approve = wf.is_assignee(profile, _APPROVE.role, **assignees)
     return IncidentReportResponse(
         incident_id=incident.incident_id,
         incident_no=incident.incident_no,
@@ -302,7 +311,7 @@ async def _response(
         status_label=documents[0].status_label,
         version=incident.updated_at,
         can_edit=can_edit,
-        can_approve=wf.can_do(profile, _APPROVE, incident.status, **assignees),
+        can_approve=can_approve,
         missing_fields=wf.missing({f: getattr(incident, f) for f in REQUIRED_FIELDS}),
         approver=_person(incident.approver_id, extras["approver_name"]),
         approved_at=incident.approved_at,

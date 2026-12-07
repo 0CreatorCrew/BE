@@ -217,6 +217,8 @@ def missing(values: dict[str, object]) -> list[str]:
 # ── 보고서별 상태 문구 (목록 펼침, 대시보드) ──────────────────────────────────
 
 NOT_STARTED = "작성 전"
+RCA_STOPPED = ("failed", "cancelled")
+"""끝까지 가지 못한 RCA 실행 상태 (rca_agent_run.status)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -237,6 +239,7 @@ def document_states(
     capa_no: str | None,
     completion_no: str | None,
     actions_done: bool = False,
+    rca_run_status: str | None = None,
 ) -> list[DocumentState]:
     """사건 진행 상태로 보고서 5종의 상태 문구를 만든다."""
     i = stage_of(status)
@@ -257,7 +260,7 @@ def document_states(
     if i < stage_of(RCA_RUNNING):
         rca = NOT_STARTED
     elif at(RCA_RUNNING):
-        rca = "RCA 분석 중"
+        rca = "RCA 분석 실패" if rca_run_status in RCA_STOPPED else "RCA 분석 중"
     elif at(RCA_WRITING):
         rca = "공정 엔지니어 작성 중"
     elif at(RCA_REVIEW):
@@ -320,6 +323,7 @@ def report_documents(row: Mapping[str, Any]) -> list[ReportDocument]:
             capa_no=row["capa_no"],
             completion_no=row["completion_no"],
             actions_done=row["n_actions"] > 0 and row["n_actions_done"] == row["n_actions"],
+            rca_run_status=row["rca_run_status"],
         )
     ]
 

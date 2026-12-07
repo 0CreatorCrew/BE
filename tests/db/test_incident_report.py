@@ -266,9 +266,13 @@ async def test_approve_again_after_rca_failure_restarts_rca(
     assert await _run_statuses(database) == ["failed"]
     approved = await _incident(database)
     assert approved.status == wf.RCA_RUNNING
+    report = await _report(client)
+    assert (report["can_approve"], report["can_edit"]) == (True, False)
+    assert report["documents"][1]["status_label"] == "RCA 분석 실패"
 
     for person in (seed.OTHER_ENGINEER, seed.QA):
         await login(client, person)
+        assert (await _report(client))["can_approve"] is False
         assert (await client.post(f"{URL}/approve", json=body)).status_code == 403
     assert await _run_statuses(database) == ["failed"]
 
@@ -316,6 +320,7 @@ async def test_approve_again_by_rca_run_status(
                 )
             )
 
+    assert (await _report(client))["can_approve"] is (run_status != "running")
     response = await client.post(f"{URL}/approve", json=body)
     await rca_runs.wait(seed.INCIDENT)
     if run_status == "running":
