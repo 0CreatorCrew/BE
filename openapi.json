@@ -582,13 +582,102 @@
             }
           }
         }
+      },
+      "post": {
+        "tags": ["capa"],
+        "summary": "CAPA Agent 다시 시작 (자동 시작이 실패했을 때)",
+        "description": "`CAPA 보고서 작성 중`: 남은 초안·평가 계획을 쓰고 CAPA 보고서(`capa_plan`·`capa_action`)를 만든다. 담당자 = 공정 엔지니어, 부서 = 발생보고서 부서, 기한 = 오늘 + 30일, 합격기준 = Agent 제안이며 `PATCH /capa/{incident_id}`로 고친다. `CAPA 진행 중`: 조치가 모두 완료됐으면 유효성 평가를 쓴다. 작성은 백그라운드라 결과는 `GET /capa/{incident_id}`·`…/effectiveness`로 본다. 쓸 안 없이 보고서만 만들었으면 `run`은 null.",
+        "operationId": "restart_capa_agent_api_v1_capa__incident_id__post",
+        "parameters": [
+          {
+            "name": "incident_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Incident Id"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CapaRunAccepted"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "채택 원인이 없음",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "로그인이 필요함",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "이 배치의 품질 담당자가 아님",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "발생보고서·RCA 보고서가 없음",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "지금 할 수 없음 (상태가 다름, 이미 실행 중, 할 일 없음)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "DB 미설정·장애",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/capa/{incident_id}/approve": {
       "post": {
         "tags": ["capa"],
         "summary": "CAPA 보고서 작성 완료 (품질 담당자 승인)",
-        "description": "조치가 1건 이상이고 조치 칸이 모두 채워져 있어야 한다(아니면 422와 `missing_fields`). 계획 승인자·승인일을 기록하고 'CAPA 진행 중'으로 바꾼다. 이후 조치 수행 결과는 DB에 기록되고, 모든 조치가 완료되면 유효성 평가를 할 수 있다. 이미 승인했으면 409.",
+        "description": "조치가 1건 이상이고 조치 칸이 모두 채워져 있어야 한다(아니면 422와 `missing_fields`). 계획 승인자·승인일을 기록하고 'CAPA 진행 중'(조치 수행 대기)으로 바꾼다. 조치 수행 기록이 모두 들어오면 수행 완료 알림과 함께 CAPA Agent가 유효성 평가를 시작한다. 이미 승인했으면 409.",
         "operationId": "approve_capa_report_api_v1_capa__incident_id__approve_post",
         "parameters": [
           {
@@ -800,7 +889,7 @@
       "get": {
         "tags": ["capa"],
         "summary": "유효성 평가 보고서",
-        "description": "조치 전후 수율 차트(일탈 전 배치 · 일탈 배치 · 조치 후 평가 배치), 적용한 시정조치, 채택된 근본원인의 핵심 변수 카드(일탈 배치 값 → 조치 후 값, 합격 여부는 자동 판정 안 함), 근거 자료, 평가 칸. `actions_done`이 false면 `pending_actions`의 조치가 끝나야 평가를 완료할 수 있다. CAPA 초안이 없으면 404.",
+        "description": "조치 전후 수율 차트(일탈 전 배치 · 일탈 배치 · 조치 후 평가 배치), 적용한 시정조치, 채택된 근본원인의 핵심 변수 카드(일탈 배치 값 → 조치 후 값, 합격 여부는 자동 판정 안 함), 근거 자료, 평가(CAPA Agent가 작성, 읽기 전용). CAPA 초안이 없으면 404.",
         "operationId": "get_effectiveness_api_v1_capa__incident_id__effectiveness_get",
         "parameters": [
           {
@@ -846,176 +935,6 @@
           },
           "404": {
             "description": "사건 또는 보고서 없음",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      },
-      "patch": {
-        "tags": ["capa"],
-        "summary": "유효성 평가 임시 저장",
-        "description": "평가 근거 요약·평가 의견·종합 판정(효과적 | 미흡 | 추가 관찰) 중 바뀐 칸만 저장한다. 이 배치의 품질 담당자만, 'CAPA 진행 중'에서만 저장할 수 있다.",
-        "operationId": "update_effectiveness_api_v1_capa__incident_id__effectiveness_patch",
-        "parameters": [
-          {
-            "name": "incident_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Incident Id"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/EffectivenessUpdate"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/EffectivenessResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "입력 오류 또는 필수 칸 누락 (`missing_fields`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "로그인 필요",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "이 배치를 맡은 그 역할(공정 엔지니어·품질 담당자)이 아님",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "사건 또는 보고서 없음",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "지금 상태에서 할 수 없음 (이미 승인됨 등)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/capa/{incident_id}/effectiveness/approve": {
-      "post": {
-        "tags": ["capa"],
-        "summary": "유효성 평가 완료 → 완료보고서 작성",
-        "description": "모든 CAPA 조치가 완료되지 않았으면 409. 평가 의견·종합 판정이 비어 있으면 422와 `missing_fields`. 완료하면 '완료보고서 작성 중'이 되고 완료보고서 초안(CR-…)이 만들어진다. 이미 완료했으면 409.",
-        "operationId": "approve_effectiveness_api_v1_capa__incident_id__effectiveness_approve_post",
-        "parameters": [
-          {
-            "name": "incident_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Incident Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/EffectivenessResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "입력 오류 또는 필수 칸 누락 (`missing_fields`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "로그인 필요",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "이 배치를 맡은 그 역할(공정 엔지니어·품질 담당자)이 아님",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "사건 또는 보고서 없음",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "지금 상태에서 할 수 없음 (이미 승인됨 등)",
             "content": {
               "application/json": {
                 "schema": {
@@ -4151,6 +4070,93 @@
         "type": "object",
         "title": "CapaReportUpdate"
       },
+      "CapaRun": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Run Id"
+          },
+          "run_no": {
+            "type": "integer",
+            "title": "Run No"
+          },
+          "status": {
+            "$ref": "#/components/schemas/RunStatus"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Started At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "duration_sec": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Sec",
+            "description": "끝난 실행의 걸린 초"
+          },
+          "elapsed_sec": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Elapsed Sec",
+            "description": "시작부터 지금(끝났으면 종료)까지 초. DB 시계 기준이라 브라우저 시간대와 무관. 화면 타이머는 이 값에서부터 센다"
+          }
+        },
+        "type": "object",
+        "required": ["run_id", "run_no", "status", "started_at"],
+        "title": "CapaRun",
+        "description": "CAPA 실행 한 건 (RCA 실행과 같은 칸)."
+      },
+      "CapaRunAccepted": {
+        "properties": {
+          "incident_id": {
+            "type": "integer",
+            "title": "Incident Id"
+          },
+          "rca_id": {
+            "type": "integer",
+            "title": "Rca Id"
+          },
+          "run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CapaRun"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "시작한 실행. 쓸 안이 없어 CAPA 보고서만 바로 만들었으면 null"
+          }
+        },
+        "type": "object",
+        "required": ["incident_id", "rca_id", "run"],
+        "title": "CapaRunAccepted"
+      },
       "CapaTrackingSection": {
         "properties": {
           "done_count": {
@@ -4172,7 +4178,7 @@
         "type": "object",
         "required": ["done_count", "total", "actions"],
         "title": "CapaTrackingSection",
-        "description": "2 실행 추적 및 이행 확인 (조치 수행 결과는 DB에 기록된다, 읽기 전용)."
+        "description": "2 실행 추적 및 이행 확인 (CAPA 보고서 승인 때 모든 조치 완료, 읽기 전용)."
       },
       "Category6M": {
         "type": "string",
@@ -5351,7 +5357,7 @@
           "status_label": {
             "type": "string",
             "title": "Status Label",
-            "description": "유효성 평가 상태 문구 (조치 이행 대기, 평가 중 …)"
+            "description": "유효성 평가 상태 문구 (평가 중, 평가 완료 …)"
           },
           "updated_at": {
             "type": "string",
@@ -5359,35 +5365,10 @@
             "title": "Updated At",
             "description": "사건의 최근 갱신 일시 (목록의 updated_at과 같은 값)"
           },
-          "can_edit": {
+          "capa_running": {
             "type": "boolean",
-            "title": "Can Edit",
-            "description": "임시 저장 (담당 품질 담당자, 'CAPA 진행 중')"
-          },
-          "can_approve": {
-            "type": "boolean",
-            "title": "Can Approve",
-            "description": "유효성 평가 완료 (조치가 모두 완료된 뒤)"
-          },
-          "actions_done": {
-            "type": "boolean",
-            "title": "Actions Done"
-          },
-          "pending_actions": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Pending Actions",
-            "description": "아직 완료되지 않은 조치 ID"
-          },
-          "missing_fields": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Missing Fields",
-            "description": "평가 완료 전에 채워야 하는 칸 중 빈 칸"
+            "title": "Capa Running",
+            "description": "CAPA Agent가 유효성 평가를 작성 중"
           },
           "documents": {
             "items": {
@@ -5438,11 +5419,7 @@
           "status",
           "status_label",
           "updated_at",
-          "can_edit",
-          "can_approve",
-          "actions_done",
-          "pending_actions",
-          "missing_fields",
+          "capa_running",
           "documents",
           "yield_chart",
           "applied_actions",
@@ -5593,45 +5570,6 @@
         ],
         "title": "EffectivenessSummary",
         "description": "3 유효성 평가 및 종결 (요약, 읽기 전용). 평가는 유효성 평가 보고서에서 한다."
-      },
-      "EffectivenessUpdate": {
-        "properties": {
-          "evidence_summary": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Evidence Summary"
-          },
-          "review_opinion": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Review Opinion"
-          },
-          "overall_judgment": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/OverallJudgment"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "type": "object",
-        "title": "EffectivenessUpdate",
-        "description": "임시 저장. 보낸 칸 중 바뀐 칸만 저장한다."
       },
       "ErrorResponse": {
         "properties": {
@@ -6673,11 +6611,6 @@
             },
             "type": "array",
             "title": "Capa Actions"
-          },
-          "effectiveness_ready": {
-            "type": "boolean",
-            "title": "Effectiveness Ready",
-            "description": "CAPA 조치가 모두 완료되어 유효성 평가를 할 수 있는지"
           }
         },
         "type": "object",
@@ -6689,8 +6622,7 @@
           "status",
           "stages",
           "documents",
-          "capa_actions",
-          "effectiveness_ready"
+          "capa_actions"
         ],
         "title": "IncidentLifecycleResponse",
         "description": "대시보드 배치 카드: 단계 + 보고서 상태 + CAPA 조치 요약."
@@ -7834,7 +7766,7 @@
           "type_label": {
             "type": "string",
             "title": "Type Label",
-            "description": "화면 이름 (수율 일탈 | 이상 추세 | RCA 보고서 검토 요청)"
+            "description": "화면 이름 (수율 일탈 | 이상 추세 | RCA 분석 완료 …)"
           },
           "title": {
             "type": "string",
@@ -7994,6 +7926,17 @@
             ],
             "title": "Incident Id",
             "description": "이 배치·공정의 사건 ID (RCA·보고서 API 경로). 사건은 알림보다 늦게 생길 수 있어 그 전에는 null이다. 배치를 열 때 부르는 읽음 응답에서 다시 확인한다"
+          },
+          "report": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReportKind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "알림 버튼이 여는 보고서 (incident | rca | capa | completion). 경로는 incident_id로 만든다"
           }
         },
         "type": "object",
@@ -8002,14 +7945,23 @@
           "batch_no",
           "step_no",
           "process_name",
-          "incident_id"
+          "incident_id",
+          "report"
         ],
         "title": "NotificationTarget",
         "description": "대시보드에서 해당 배치를 여는 데 필요한 식별자."
       },
       "NotificationType": {
         "type": "string",
-        "enum": ["수율 일탈", "수율 이상", "RCA 보고서"]
+        "enum": [
+          "수율 일탈",
+          "수율 이상",
+          "RCA 완료",
+          "RCA 보고서",
+          "CAPA 보고서",
+          "CAPA 수행 완료",
+          "완료 보고서"
+        ]
       },
       "OverallJudgment": {
         "type": "string",
@@ -9572,7 +9524,7 @@
               }
             ],
             "title": "Recipient Ids",
-            "description": "수신자 ID (people.person_id). 생략하면 그 배치의 담당 공정 엔지니어"
+            "description": "수신자 ID (people.person_id). 생략하면 그 배치의 담당 공정 엔지니어·품질 담당자"
           }
         },
         "type": "object",
