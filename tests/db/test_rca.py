@@ -66,7 +66,8 @@ URL = f"/api/v1/rca/{INCIDENT}"
 
 
 def _result(ctx: Any, observed: str) -> RcaResult:
-    variable = "setup_duration_min"
+    # 시연 데이터(test_seed)에는 셋업 시간이 없다.
+    variable = "setup_duration_min" if "setup_duration_min" in ctx.variables else "ejection_max"
     info = ctx.variables[variable]
     why = WhyStep(
         seq=1,
