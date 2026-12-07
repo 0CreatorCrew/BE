@@ -1,4 +1,4 @@
-"""안 하나를 쓰는 서브그래프. 원인 × 조치 유형 × 단계마다 따로 돈다 (부모 그래프가 Send로 팬아웃).
+"""안 하나를 쓰는 서브그래프. 흐름 그래프(`graph.py`)의 `write` 노드가 단계마다 부른다.
 
 ```
 START → research ⇄ tools → write → check → END
@@ -7,9 +7,10 @@ START → research ⇄ tools → write → check → END
 ```
 - research: 단계별 툴만 묶은 모델이 근거를 모은다 (KGMP 검색, 배치 기록). 툴 호출 한도를 넘거나
   툴을 안 부르면 write.
-- write: 지금까지의 대화(툴 결과 포함)로 `ActionDraft`/`PlanDraft`를 구조화 출력.
+- write: 지금까지의 대화(툴 결과 포함)로 `ActionDraft`/`PlanDraft`/`EvalDraft`를 구조화 출력.
   인용 가능한 chunk_id 목록과 직전 거부 내용을 함께 준다.
-- check: 결정적 검증 (`verify_action`/`verify_plan`). 거부되면 `feedback`을 달아 write로 되돌린다.
+- check: 결정적 검증 (`verify_action`/`verify_plan`/`verify_evaluation`). 거부되면 `feedback`을
+  달아 write로 되돌린다.
   재시도 횟수를 넘으면 실패로 끝낸다 — 틀린 인용이나 수치를 그대로 저장하지 않는다.
 """
 
@@ -30,11 +31,28 @@ from app.agents.capa.verify import (
     collect_sources,
     tool_data_texts,
     verify_action,
+    verify_evaluation,
     verify_plan,
 )
 from app.agents.messages import answered_messages
-from app.agents.tools import build_investigation_tools, search_regulation
-from app.schemas.capa_agent import ActionDraft, CapaItemResult, PlanDraft
+from app.agents.tools import build_investigation_tools, search_regulation, tool_error_message
+from app.schemas.capa_agent import (
+    DRAFT,
+    EVAL,
+    PLAN,
+    ActionDraft,
+    CapaItemResult,
+    EvalDraft,
+    PlanDraft,
+)
+
+DRAFT_SCHEMAS = {DRAFT: ActionDraft, PLAN: PlanDraft, EVAL: EvalDraft}
+VERIFIERS = {
+    DRAFT: (verify_action, "action"),
+    PLAN: (verify_plan, "plan"),
+    EVAL: (verify_evaluation, "evaluation"),
+}
+"""단계 → (검증 함수, `CapaItemResult` 칸)."""
 
 logger = logging.getLogger(__name__)
 
@@ -83,7 +101,7 @@ def build_write_graph(model_factory: ModelFactory):
         task = state["task"]
         messages = answered_messages(state["messages"])
         sources = collect_sources(messages)
-        schema = ActionDraft if task.stage == "초안" else PlanDraft
+        schema = DRAFT_SCHEMAS[task.stage]
         structured = model_factory(config["configurable"]["model"]).with_structured_output(schema)
         draft = await structured.ainvoke(
             [
@@ -99,22 +117,16 @@ def build_write_graph(model_factory: ModelFactory):
         task, cause, draft = state["task"], state["cause"], state["draft"]
         messages = answered_messages(state["messages"])
         sources = collect_sources(messages)
-        context = [*state["notes"], *tool_data_texts(messages)]
+        # 유효성 평가 비교 문장도 입력이다 (그 안의 수치는 근거 있는 값)
+        context = [*state["notes"], *tool_data_texts(messages), *prompts.evaluation_lines(task)]
+        verify, field = VERIFIERS[task.stage]
         try:
-            if task.stage == "초안":
-                item = CapaItemResult(
-                    cause_no=task.cause_no,
-                    action_type=task.action_type,
-                    stage=task.stage,
-                    action=verify_action(draft, task, cause, sources, context),
-                )
-            else:
-                item = CapaItemResult(
-                    cause_no=task.cause_no,
-                    action_type=task.action_type,
-                    stage=task.stage,
-                    plan=verify_plan(draft, task, cause, sources, context),
-                )
+            item = CapaItemResult(
+                cause_no=task.cause_no,
+                action_type=task.action_type,
+                stage=task.stage,
+                **{field: verify(draft, task, cause, sources, context)},
+            )
         except DraftRejected as rejected:
             logger.info(
                 "capa draft rejected",
@@ -136,7 +148,7 @@ def build_write_graph(model_factory: ModelFactory):
 
     builder = StateGraph(WriteState)
     builder.add_node("research", research)
-    builder.add_node("tools", ToolNode(tools))
+    builder.add_node("tools", ToolNode(tools, handle_tool_errors=tool_error_message))
     builder.add_node("write", write)
     builder.add_node("check", check)
     builder.add_edge(START, "research")
@@ -144,4 +156,6 @@ def build_write_graph(model_factory: ModelFactory):
     builder.add_edge("tools", "research")
     builder.add_edge("write", "check")
     builder.add_conditional_edges("check", route_check, ["write", END])
-    return builder.compile()
+    # 부모(흐름 그래프)의 checkpointer를 물려받지 않는다: 툴 결과·배치 컨텍스트가 checkpoint에
+    # 남지 않고, 실패한 작성은 처음부터 다시 쓴다.
+    return builder.compile(checkpointer=False)

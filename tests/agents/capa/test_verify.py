@@ -329,6 +329,14 @@ def test_plan_may_reuse_numbers_of_the_approved_action() -> None:
     assert "Agent 제안 수치" not in content.eval_metric
 
 
+def test_flagged_numbers_of_the_approved_action_stay_flagged_in_the_plan() -> None:
+    approved = flag_unsupported_numbers("개방 시간 10분 이내, 대기 20분", {20.0})
+    task = _task(stage="평가 계획", approved_action={"action_desc": approved})
+    content = verify_plan(_plan(eval_metric="개방 10분·대기 20분 준수"), task, CAUSE, Sources())
+    assert "Agent 제안 수치: 10분" in content.eval_metric
+    assert "20분" not in content.eval_metric.split("Agent 제안 수치")[1]
+
+
 def test_plan_citations_follow_the_same_rules() -> None:
     task = _task(stage="평가 계획")
     with pytest.raises(DraftRejected):

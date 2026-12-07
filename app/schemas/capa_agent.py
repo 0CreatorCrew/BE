@@ -2,7 +2,9 @@
 
 - `*Draft`: LLM이 `with_structured_output`으로 내는 값. 그대로 믿지 않고 노드가 검증해
   `*Content`로 바꾼다 (인용한 `chunk_id`가 이번 실행에서 성공한 검색 결과에 있는지 등).
-- 그 밖의 모델: 그래프 state 값. 서비스는 최종 `CapaResult`만 보고 DB에 저장한다.
+- `FlowPause`·`ReviewAnswer`: 사람 검토에서 멈추고(`interrupt`) 잇는(`Command(resume=…)`) 값.
+  서비스는 멈춘 곳(`FlowPause`)을 보고 DB 검토 이력에 남긴다.
+- `EvalBatch`·`EvalFacts`: 유효성 평가의 결정적 비교 (조치 후 배치 수율 vs 일탈 배치·하한)와 판정.
 
 API 응답 DTO는 `app.schemas.capa`.
 """
@@ -15,10 +17,32 @@ from app.schemas.investigation import Category6M, EvidenceRef
 
 type ActionType = Literal["시정조치", "예방조치"]
 """capa_action.action_type 저장값. 화면의 CA·PA는 `ACTION_CODES`로 바꾼다."""
-type Stage = Literal["초안", "평가 계획"]
-"""capa_action_revision.stage 값. 초안(조치 내용)과 평가 계획(유효성 평가)은 승인을 따로 받는다."""
+type Stage = Literal["초안", "평가 계획", "유효성 평가"]
+"""capa_action_revision.stage 값. 단계마다 승인을 따로 받는다.
+초안(조치 내용) → 평가 계획(사전 합격기준) → [확정·조치 완료 가정]
+→ 유효성 평가(조치 후 배치로 판정)."""
+type Effectiveness = Literal["유효", "미흡", "판단 보류"]
+"""capa_action.effectiveness 값."""
 
+ACTION_TYPES: tuple[ActionType, ...] = ("시정조치", "예방조치")
+"""화면·결과 순서 (CA → PA)."""
+DRAFT: Stage = "초안"
+PLAN: Stage = "평가 계획"
+EVAL: Stage = "유효성 평가"
+STAGES: tuple[Stage, ...] = (DRAFT, PLAN, EVAL)
+"""작업 순서 (초안 승인 → 평가 계획 승인 → 확정 → 유효성 평가)."""
 ACTION_CODES: dict[ActionType, Literal["CA", "PA"]] = {"시정조치": "CA", "예방조치": "PA"}
+
+
+def task_label(cause_no: int, action_type: str, stage: str) -> str:
+    """진행 단계에 보이는 안 이름. 예: R1 시정조치 초안."""
+    return f"R{cause_no} {action_type} {stage}"
+
+
+def task_order(cause_no: int, action_type: ActionType, stage: Stage) -> tuple[int, int, int]:
+    """원인 → 조치 유형(CA·PA) → 단계 순 정렬 키."""
+    return cause_no, ACTION_TYPES.index(action_type), STAGES.index(stage)
+
 
 NonEmptyText = Annotated[str, Field(min_length=1)]
 
@@ -39,6 +63,30 @@ class RejectedRevision(BaseModel):
     fields: dict[str, str] = Field(default_factory=dict, description="반려된 안의 칸 이름 → 내용")
 
 
+class EvalBatch(BaseModel):
+    """유효성 평가에 쓴 조치 후 배치 하나 (`capa_eval_batch` 행 + 비교 값)."""
+
+    order_id: int
+    step_no: int
+    batch_no: str
+    yield_pct: float
+    yield_lower_limit: float
+    meets_limit: bool = Field(description="수율 ≥ 하한")
+
+
+class EvalFacts(BaseModel):
+    """유효성 평가의 결정적 비교와 판정. LLM은 판정을 정하지 않고 이 값을 설명만 한다."""
+
+    focus_batch_no: str = Field(description="일탈 배치")
+    focus_yield_pct: float | None
+    yield_lower_limit: float = Field(description="일탈 배치의 하한")
+    batches: list[EvalBatch] = Field(description="조치 후 배치 (만든 순)")
+    mean_yield_pct: float | None = Field(description="조치 후 배치 평균 수율")
+    change_pct: float | None = Field(description="조치 후 평균 − 일탈 배치 수율 (%p)")
+    effectiveness: Effectiveness
+    reason: str = Field(description="판정 규칙에 따른 이유 (정해진 문구 + 수치)")
+
+
 class CapaTask(BaseModel):
     """한 번에 쓸 안 하나: 원인 × 조치 유형 × 단계. 서비스가 만들어 state로 넘긴다."""
 
@@ -47,7 +95,13 @@ class CapaTask(BaseModel):
     stage: Stage
     approved_action: dict[str, str] | None = Field(
         default=None,
-        description="평가 계획 단계에서만: 승인된 조치 내용(action_desc, scope 등)",
+        description="평가 계획·유효성 평가 단계: 승인된 조치 내용(action_desc, scope 등)",
+    )
+    approved_plan: dict[str, str] | None = Field(
+        default=None, description="유효성 평가 단계: 승인된 평가 계획(지표·합격기준 등)"
+    )
+    evaluation: EvalFacts | None = Field(
+        default=None, description="유효성 평가 단계: 조치 후 배치 비교와 판정"
     )
     rejected: RejectedRevision | None = None
 
@@ -98,6 +152,17 @@ class PlanDraft(_Draft):
     )
 
 
+class EvalDraft(_Draft):
+    """유효성 평가 단계의 LLM 출력. 판정(유효·미흡·판단 보류)은 쓰지 않는다 (`EvalFacts`)."""
+
+    eval_result: NonEmptyText = Field(
+        description="평가 결과 / 증빙. 조치 후 배치와 그 수율을 일탈 배치·하한과 비교해 서술"
+    )
+    judgment_basis: NonEmptyText = Field(
+        description="판정 근거. 주어진 판정이 승인된 조치·합격기준에 비추어 왜 그런지"
+    )
+
+
 # ── 검증을 거친 결과 ──────────────────────────────────────────────────────────
 
 
@@ -123,6 +188,17 @@ class PlanContent(BaseModel):
     evidence: list[EvidenceRef] = Field(default_factory=list)
 
 
+class EvalContent(BaseModel):
+    """유효성 평가 단계의 저장값. 승인되면 `capa_action`의 평가 결과 칸과 `capa_eval_batch`로."""
+
+    eval_result: str
+    effectiveness: Effectiveness
+    judgment_basis: str
+    eval_batches: list[EvalBatch] = Field(default_factory=list)
+    rationale: str
+    evidence: list[EvidenceRef] = Field(default_factory=list)
+
+
 class CapaItemResult(BaseModel):
     """안 하나의 결과. stage에 맞는 칸 하나만 채운다."""
 
@@ -131,19 +207,38 @@ class CapaItemResult(BaseModel):
     stage: Stage
     action: ActionContent | None = None
     plan: PlanContent | None = None
+    evaluation: EvalContent | None = None
+
+    def content(self) -> ActionContent | PlanContent | EvalContent | None:
+        """stage에 맞는 칸."""
+        return {DRAFT: self.action, PLAN: self.plan, EVAL: self.evaluation}[self.stage]
 
 
-class CapaFailure(BaseModel):
-    """끝내지 못한 안. 내용은 담지 않는다 (사유는 정해진 문구)."""
+# ── 사람 검토 (interrupt ⇄ resume) ───────────────────────────────────────────
 
-    cause_no: int
-    action_type: ActionType
+type Decision = Literal["승인", "반려", "재시도", "조치 완료"]
+"""승인·반려는 검토 대기 버전에, 재시도는 작성에 실패해 멈춘 안에, 조치 완료는 확정 뒤
+조치 대기로 멈춘 안에 (조치가 끝났다고 가정하고 유효성 평가로)."""
+
+
+class FlowPause(BaseModel):
+    """흐름 그래프가 사람을 기다리며 멈춘 곳 (`interrupt` 값). 서비스가 읽어 검토 이력에 남긴다.
+
+    - review: 검토 대기. `revision`·`content`가 있다.
+    - retry: 작성 실패 (검증 거부·오류). `reason`은 정해진 문구라 내용을 담지 않는다.
+    - execution: 평가 계획 승인 뒤 조치 대기. CAPA 확정이 조치 완료(가정)로 잇는다.
+    """
+
+    kind: Literal["review", "retry", "execution"]
     stage: Stage
-    reason: str
+    revision: int | None = None
+    content: CapaItemResult | None = None
+    reason: str | None = None
 
 
-class CapaResult(BaseModel):
-    """그래프의 최종 결과. 서비스가 이것만 보고 저장한다. 실패한 안이 있어도 나머지는 남는다."""
+class ReviewAnswer(BaseModel):
+    """멈춘 흐름을 이어 갈 값 (`Command(resume=…)`). 서비스가 dict로 넘긴다."""
 
-    items: list[CapaItemResult]
-    failures: list[CapaFailure] = Field(default_factory=list)
+    decision: Decision
+    revision: int | None = Field(default=None, description="결정한 검토 대기 버전 (재시도는 없음)")
+    reason: str | None = Field(default=None, description="반려 사유")

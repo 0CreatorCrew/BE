@@ -1,46 +1,41 @@
 """CAPA 그래프 state.
 
-서비스가 `capa_context`(InvestigationContext), 채택 근본원인(`causes`), 쓸 안(`tasks`)을 넣어
-실행하고, 끝나면 `result`(CapaResult)를 저장한다. 공용 툴은 `InjectedState(CONTEXT_KEY)`로
-컨텍스트만 읽는다 — state의 다른 필드와 무관하다.
+안 하나(원인 × 조치 유형)의 흐름이 thread 하나다. 초안 → 사람 검토 → 평가 계획 → 사람 검토 →
+조치 대기(확정·조치 완료 가정) → 유효성 평가 → 사람 검토 → 완료.
+state는 checkpointer에 남으므로 값은 dict·문자열만 둔다 (pydantic 객체는 msgpack 경고).
+`capa_context`(큰 배치 컨텍스트)는 쓰는 동안만 있고 `write`가 비운다 — 서비스가 실행·재개 때마다
+다시 넣는다. 공용 툴은 `InjectedState(CONTEXT_KEY)`로 컨텍스트만 읽는다.
 """
 
-import operator
-from typing import Annotated, Any, TypedDict
+from typing import Annotated, Any, Literal, TypedDict
 
 from langchain_core.messages import AnyMessage
 from langgraph.graph.message import add_messages
 
-from app.schemas.capa_agent import (
-    CapaCause,
-    CapaFailure,
-    CapaItemResult,
-    CapaResult,
-    CapaTask,
-)
-from app.schemas.investigation import AgentStep, InvestigationContext
+from app.schemas.capa_agent import CapaCause, CapaItemResult, CapaTask
 
 CONTEXT_KEY = "capa_context"
 
-
-class CapaState(TypedDict, total=False):
-    capa_context: InvestigationContext  # 입력. 서비스가 넣는다
-    causes: list[CapaCause]  # 입력. 채택 근본원인
-    tasks: list[CapaTask]  # 입력. 이번에 쓸 안 (원인 × 조치 유형 × 단계)
-    notes: list[str]  # 입력. 안을 쓸 때 참고할 사실 (조사 데이터 요약 등). 수치 검증에도 쓴다
-    items: Annotated[list[CapaItemResult], operator.add]  # 안별 결과 (팬인)
-    failures: Annotated[list[CapaFailure], operator.add]
-    steps: Annotated[list[AgentStep], operator.add]  # emit_step 반환값
-    result: CapaResult  # 최종. 서비스가 이것으로 저장한다
+type FlowStage = Literal["초안", "평가 계획", "유효성 평가", "완료"]
+type FlowStatus = Literal["작성 중", "검토 대기", "재시도 대기", "조치 대기", "완료"]
 
 
-class WriteTask(TypedDict):
-    """안 하나를 쓰는 노드의 입력 (Send 페이로드)."""
-
-    capa_context: Any
-    cause: CapaCause
-    task: CapaTask
-    notes: list[str]
+class CapaFlowState(TypedDict, total=False):
+    # 고정 (서비스가 처음 넣는다)
+    cause: dict[str, Any]  # CapaCause
+    action_type: str
+    # 흐름
+    stage: FlowStage
+    status: FlowStatus
+    revision: dict[str, int]  # 단계 → 마지막 검토 대기 버전
+    current: dict[str, Any] | None  # 검토 중인 안 (CapaItemResult)
+    approved: dict[str, dict[str, Any]]  # 단계 → 승인된 안 (CapaItemResult)
+    rejected: dict[str, Any] | None  # 직전 반려 (RejectedRevision). 다시 쓸 때 LLM에 준다
+    error: str | None  # 작성 실패 사유 (정해진 문구)
+    # 임시 (실행·재개마다 서비스가 넣는다)
+    capa_context: Any  # InvestigationContext
+    notes: list[str]  # 안을 쓸 때 참고할 사실 (조사 데이터 요약 등). 수치 검증에도 쓴다
+    eval_batches: list[dict[str, Any]]  # 유효성 평가: 조치 후 배치 행 (order_id·step_no·수율·하한)
 
 
 class WriteState(TypedDict, total=False):

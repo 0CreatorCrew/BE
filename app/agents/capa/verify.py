@@ -1,4 +1,5 @@
-"""CAPA 초안·평가 계획의 결정적 검증. LLM 출력을 그대로 믿지 않는다 (순수 함수, I/O 없음).
+"""CAPA 초안·평가 계획·유효성 평가의 결정적 검증. LLM 출력을 그대로 믿지 않는다
+(순수 함수, I/O 없음).
 
 - 문서 근거: LLM이 인용한 `chunk_id`가 **이번 실행에서 성공한 `search_regulation` 호출의 결과**에
   있을 때만 인정한다 (RCA `verify_chain`의 tool_call_id 규칙과 같은 원리). 라벨·위치는 검색 결과에서
@@ -8,6 +9,8 @@
   프롬프트만으로 "지어내지 말라"를 보장할 수 없어서(예: 입력에 없는 "개방 시간 10분 이내")
   서버가 한 번 더 본다. 표시 문구는 승인 뒤 `capa_action`에 그대로 복사돼도 사실이어야 하므로
   상태("승인 대기")를 말하지 않는다. 입력 쪽 숫자는 `R10`·`CA-R1-01`처럼 식별자에 붙은 것을 뺀다.
+- 유효성 평가: 판정은 `EvalFacts`(결정적) 값을 그대로 쓴다. LLM 글의 수치는 비교 값·승인된
+  조치·평가 계획에 있어야 하고, 없으면 같은 방식으로 표시한다.
 - 인용·형식이 틀리면 `DraftRejected`를 올린다. `feedback`을 LLM에 돌려주어 다시 쓰게 한다.
 """
 
@@ -25,6 +28,8 @@ from app.schemas.capa_agent import (
     ActionDraft,
     CapaCause,
     CapaTask,
+    EvalContent,
+    EvalDraft,
     PlanContent,
     PlanDraft,
 )
@@ -41,6 +46,8 @@ _UNIT_NUMBER = re.compile(
     rf"(?<![0-9A-Za-z.,])({_NUMBER})(?:({_KOREAN_UNITS})|[ ]?({_ASCII_UNITS})(?![A-Za-z]))"
 )
 _ANY_NUMBER = re.compile(rf"(?<![0-9A-Za-z.,])({_NUMBER})")
+_NOTE_PREFIX, _NOTE_SUFFIX = PROPOSAL_NOTE.split("{numbers}")
+_PROPOSAL = re.compile(rf"{re.escape(_NOTE_PREFIX)}(.*?){re.escape(_NOTE_SUFFIX)}")
 
 
 # ── 문서 근거 ─────────────────────────────────────────────────────────────────
@@ -224,12 +231,16 @@ def _allowed_values(
     approved_action: Mapping[str, str] | None = None,
 ) -> set[float]:
     texts = [cause.cause_desc, cause.adoption_evidence, *context]
-    texts.extend((approved_action or {}).values())
     for chunk_id in cited_ids:
         hit = sources.cited.get(chunk_id, {})
         texts.extend(str(hit.get(key) or "") for key in ("heading", "excerpt"))
         texts.extend(str(c) for c in hit.get("clause_path") or [])
-    return _values(texts)
+    allowed = _values(texts)
+    # 승인된 조치의 수치도 근거로 쓰되, 초안에서 Agent 제안 수치로 표시된 값은 뺀다.
+    # 사람이 승인했다고 근거 없는 수치가 평가 계획에서 근거 있는 값처럼 보이면 안 된다.
+    approved = list((approved_action or {}).values())
+    proposed = _values(n for t in approved for n in _PROPOSAL.findall(t))
+    return allowed | (_values(_PROPOSAL.sub("", t) for t in approved) - proposed)
 
 
 # ── 초안·평가 계획 검증 ───────────────────────────────────────────────────────
@@ -302,6 +313,33 @@ def verify_plan(
         eval_scope=flag_unsupported_numbers(draft.eval_scope, allowed),
         eval_period=flag_unsupported_numbers(draft.eval_period, allowed),
         acceptance_criteria=flag_unsupported_numbers(draft.acceptance_criteria, allowed),
+        rationale=flag_unsupported_numbers(draft.rationale, allowed),
+        evidence=_evidence(draft.chunk_ids, sources, reference=False),
+    )
+
+
+def verify_evaluation(
+    draft: EvalDraft,
+    task: CapaTask,
+    cause: CapaCause,
+    sources: Sources,
+    context: Sequence[str] = (),
+) -> EvalContent:
+    """유효성 평가 출력 검증. 판정·대상 배치는 `task.evaluation`(결정적)에서 가져온다.
+    `context`에는 비교 문장(`prompts.evaluation_lines`)을 넣는다."""
+    facts = task.evaluation
+    if task.stage != "유효성 평가" or facts is None:
+        raise ValueError(f"verify_evaluation은 유효성 평가 단계용입니다: {task.stage}")
+    _check_echo(task, draft.cause_no, draft.action_type)
+    _check_citations(task, "chunk_ids", draft.chunk_ids, sources)
+
+    approved = {**(task.approved_action or {}), **(task.approved_plan or {})}
+    allowed = _allowed_values(cause, sources, draft.chunk_ids, context, approved)
+    return EvalContent(
+        eval_result=flag_unsupported_numbers(draft.eval_result, allowed),
+        effectiveness=facts.effectiveness,
+        judgment_basis=flag_unsupported_numbers(draft.judgment_basis, allowed),
+        eval_batches=facts.batches,
         rationale=flag_unsupported_numbers(draft.rationale, allowed),
         evidence=_evidence(draft.chunk_ids, sources, reference=False),
     )

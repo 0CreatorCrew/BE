@@ -9,7 +9,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from app.agents.capa.verify import Sources
-from app.schemas.capa_agent import CapaCause, CapaTask, Stage
+from app.schemas.capa_agent import DRAFT, EVAL, PLAN, CapaCause, CapaTask, Stage
 
 TASK_MARKER = "[작업 {cause_no} {action_type} {stage}]"
 """첫 사용자 메시지의 머리표. 로그·테스트에서 어떤 안을 쓰는 중인지 알아볼 때 쓴다."""
@@ -17,6 +17,7 @@ EXCERPT_CHARS = 240
 
 DRAFT_TOOLS = ("search_regulation", "get_focus_batch", "list_variables", "compare_to_usual")
 PLAN_TOOLS = (*DRAFT_TOOLS, "get_batch_values", "compare_groups")
+EVAL_TOOLS = ("get_focus_batch", "list_variables", "get_batch_values", "compare_batches")
 
 SYSTEM_BASE = (
     "당신은 제약 제조 품질 담당자를 돕는 CAPA(시정·예방조치) 작성 Agent입니다. "
@@ -53,24 +54,65 @@ _PLAN = (
 )
 
 
+_EVAL = (
+    "승인된 조치를 실행했다고 보고, 조치 후 배치 기록으로 조치가 유효했는지 평가 결과를 쓰세요. "
+    "판정은 [유효성 평가 비교]에 주어진 값 그대로이며 바꾸지 마세요. "
+    "입력에 없는 수치를 만들지 마세요.\n"
+    "- eval_result: 조치 후 배치와 그 수율을 일탈 배치·하한과 비교한 결과\n"
+    "- judgment_basis: 주어진 판정이 승인된 조치·합격기준에 비추어 왜 그런지\n"
+    "- chunk_ids: 비운다"
+)
+
+
 def _request(task: CapaTask) -> str:
-    if task.stage == "평가 계획":
+    if task.stage == PLAN:
         return _PLAN
+    if task.stage == EVAL:
+        return _EVAL
     return _CORRECTIVE if task.action_type == "시정조치" else _PREVENTIVE
 
 
 def research_tools(stage: Stage) -> tuple[str, ...]:
-    return DRAFT_TOOLS if stage == "초안" else PLAN_TOOLS
+    return {DRAFT: DRAFT_TOOLS, PLAN: PLAN_TOOLS, EVAL: EVAL_TOOLS}[stage]
 
 
 def research_system(task: CapaTask, max_tool_calls: int) -> str:
+    if task.stage == EVAL:
+        how = (
+            "필요하면 조회 툴로 조치 후 배치와 일탈 배치의 기록을 나란히 확인하세요 "
+            "(get_batch_values, compare_batches). "
+        )
+    else:
+        how = (
+            "search_regulation으로 이 조치를 뒷받침할 KGMP 고시 조항을 찾고, 필요하면 조회 툴로 "
+            "배치 기록을 확인하세요. "
+        )
     return (
         f"{SYSTEM_BASE}\n\n"
         f"지금은 {task.action_type} {task.stage}를 쓰기 전에 근거를 모으는 단계입니다. "
-        f"툴 호출은 최대 {max_tool_calls}번입니다. "
-        "search_regulation으로 이 조치를 뒷받침할 KGMP 고시 조항을 찾고, 필요하면 조회 툴로 "
-        "배치 기록을 확인하세요. 근거가 충분하면 툴 호출 없이 '조사 끝'이라고 답하세요."
+        f"툴 호출은 최대 {max_tool_calls}번입니다. {how}"
+        "근거가 충분하면 툴 호출 없이 '조사 끝'이라고 답하세요."
     )
+
+
+def evaluation_lines(task: CapaTask) -> list[str]:
+    """유효성 평가의 결정적 비교 (프롬프트와 수치 검증이 같은 문장을 쓴다)."""
+    facts = task.evaluation
+    if facts is None:
+        return []
+    lines = [
+        f"- 일탈 배치 {facts.focus_batch_no}: 수율 {facts.focus_yield_pct}%, "
+        f"하한 {facts.yield_lower_limit}%",
+        *(
+            f"- 조치 후 배치 {b.batch_no}: 수율 {b.yield_pct}%, 하한 {b.yield_lower_limit}% "
+            f"({'하한 이상' if b.meets_limit else '하한 미만'})"
+            for b in facts.batches
+        ),
+    ]
+    if facts.mean_yield_pct is not None:
+        lines.append(f"- 조치 후 평균 수율 {facts.mean_yield_pct}% (변화 {facts.change_pct}%p)")
+    lines.append(f"- 판정: {facts.effectiveness} — {facts.reason}")
+    return lines
 
 
 def task_message(cause: CapaCause, task: CapaTask, notes: Sequence[str]) -> str:
@@ -84,6 +126,10 @@ def task_message(cause: CapaCause, task: CapaTask, notes: Sequence[str]) -> str:
         lines += ["[조사 기록]", *(f"- {n}" for n in notes)]
     if task.approved_action:
         lines += ["[승인된 조치]", *(f"- {k}: {v}" for k, v in task.approved_action.items())]
+    if task.approved_plan:
+        lines += ["[승인된 평가 계획]", *(f"- {k}: {v}" for k, v in task.approved_plan.items())]
+    if task.evaluation is not None:
+        lines += ["[유효성 평가 비교]", *evaluation_lines(task)]
     if task.rejected is not None:
         lines += [
             "[직전 반려안] 같은 내용을 반복하지 말고 반려 사유를 반영하세요.",

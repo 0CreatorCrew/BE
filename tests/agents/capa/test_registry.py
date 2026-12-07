@@ -18,11 +18,10 @@ def test_capa_is_registered_but_hidden_from_the_chat_api() -> None:
     assert agent_registry.get("capa") is not None
 
 
-def test_capa_runs_without_a_checkpointer() -> None:
-    # 한 번에 끝까지 도는 실행이라 메모리를 붙이지 않는다 (큰 입력 state가 쌓이지 않게)
+def test_capa_uses_the_shared_memory() -> None:
+    # 안마다 흐름(thread)이 사람 검토에서 멈췄다 이어 가므로 lifespan의 checkpointer를 붙인다
     agent = dict(agent_registry.items())["capa"]
-    assert agent.uses_memory is False
-    assert agent_registry.get("capa").checkpointer is None
+    assert agent.uses_memory is True
 
 
 def test_capa_settings_defaults_and_bounds() -> None:
