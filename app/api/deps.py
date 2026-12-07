@@ -12,6 +12,7 @@ from app.db import Database, database
 from app.repositories.batch_analysis_repository import BatchAnalysisRepository
 from app.repositories.chat_thread_repository import ChatThreadRepository
 from app.repositories.health_repository import HealthRepository
+from app.repositories.incident_repository import IncidentRepository
 from app.repositories.notification_repository import NotificationRepository
 from app.repositories.people_repository import PeopleRepository
 from app.repositories.product_repository import ProductRepository
@@ -19,11 +20,17 @@ from app.repositories.rca_repository import RcaRepository
 from app.schemas.auth import UserProfile
 from app.services.agent_service import AgentService
 from app.services.auth_service import AuthService
+from app.services.capa_service import CapaService
 from app.services.chat_service import ChatService
+from app.services.completion_service import CompletionService
+from app.services.effectiveness_service import EffectivenessService
 from app.services.health_service import HealthService
+from app.services.incident_report_service import IncidentReportService
+from app.services.incident_service import IncidentService
 from app.services.investigation_context_service import InvestigationContextService
 from app.services.notification_service import NotificationService
 from app.services.product_service import ProductService
+from app.services.rca_report_service import RcaReportService
 from app.services.rca_service import RcaService
 
 SettingsDep = Annotated[Settings, Depends(get_settings)]
@@ -211,3 +218,51 @@ async def get_notification_service(db: DatabaseDep, settings: SettingsDep) -> No
 
 
 NotificationServiceDep = Annotated[NotificationService, Depends(get_notification_service)]
+
+
+# --- Reports (보고서 관리) ------------------------------------------------------
+
+
+async def get_incident_service(session: DbSessionDep) -> IncidentService:
+    return IncidentService(IncidentRepository(session))
+
+
+IncidentServiceDep = Annotated[IncidentService, Depends(get_incident_service)]
+
+
+async def get_incident_report_service(
+    db: DatabaseDep, rca_service: RcaServiceDep
+) -> IncidentReportService:
+    """승인이 커밋된 뒤 RCA를 시작하므로 요청 단위 세션 대신 짧은 트랜잭션을 연다."""
+    return IncidentReportService(db, rca_service)
+
+
+IncidentReportServiceDep = Annotated[IncidentReportService, Depends(get_incident_report_service)]
+
+
+async def get_rca_report_service(db: DatabaseDep) -> RcaReportService:
+    return RcaReportService(db)
+
+
+RcaReportServiceDep = Annotated[RcaReportService, Depends(get_rca_report_service)]
+
+
+async def get_capa_service(db: DatabaseDep) -> CapaService:
+    return CapaService(db)
+
+
+CapaServiceDep = Annotated[CapaService, Depends(get_capa_service)]
+
+
+async def get_effectiveness_service(db: DatabaseDep) -> EffectivenessService:
+    return EffectivenessService(db, context_service_factory=_investigation_context_service)
+
+
+EffectivenessServiceDep = Annotated[EffectivenessService, Depends(get_effectiveness_service)]
+
+
+async def get_completion_service(db: DatabaseDep) -> CompletionService:
+    return CompletionService(db)
+
+
+CompletionServiceDep = Annotated[CompletionService, Depends(get_completion_service)]

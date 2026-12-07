@@ -1,0 +1,393 @@
+"""유효성 평가 보고서 조회·임시 저장·평가 완료 (화면: 유효성 평가, 품질 담당자).
+
+- 'CAPA 진행 중'에서 이 배치의 품질 담당자가 평가 칸을 임시 저장한다.
+- 평가 완료: 모든 CAPA 조치가 '완료'(조치 수행 결과는 DB에 기록됨)이고 평가 의견·종합 판정이
+  있어야 한다. 완료하면 '완료보고서 작성 중'이 되고 완료보고서 초안을 만든다.
+- 차트·지표 카드·근거 자료는 기록에서 계산한다 (저장하지 않음). 지표의 합격 여부는 자동 판정하지
+  않는다.
+
+`AI 초안 다시 생성`·`보완 요청`은 범위 밖이다.
+"""
+
+import logging
+import statistics
+from collections.abc import Callable
+from typing import Any
+
+from sqlalchemy import func
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.exceptions import (
+    BatchDataNotFoundError,
+    IncidentNotFoundError,
+    ReportConflictError,
+    ReportIncompleteError,
+    ReportNotFoundError,
+)
+from app.db import Database
+from app.models import CapaAction, CapaPlan, IncidentReport, RcaRootCause
+from app.models.incident import CAPA_ACTION_DONE
+from app.repositories.capa_repository import CapaRepository
+from app.repositories.completion_repository import CompletionRepository
+from app.repositories.incident_repository import IncidentRepository
+from app.repositories.rca_repository import RcaRepository
+from app.schemas.auth import UserProfile
+from app.schemas.effectiveness import (
+    AppliedAction,
+    BatchValue,
+    EffectivenessResponse,
+    EffectivenessReview,
+    EffectivenessUpdate,
+    EvidenceItem,
+    MetricCard,
+    YieldPoint,
+)
+from app.schemas.incident import PersonRef, ReportApproveRequest
+from app.schemas.investigation import InvestigationContext
+from app.services import report_workflow as wf
+from app.services.investigation_context_service import InvestigationContextService
+from app.services.report_access import lock_for
+
+logger = logging.getLogger(__name__)
+
+REQUIRED_FIELDS = ("review_opinion", "overall_judgment")
+"""평가 완료 전에 채워야 하는 칸."""
+
+REVIEW_FIELDS = ("evidence_summary", "review_opinion", "overall_judgment")
+CHART_BEFORE = 3
+"""차트에 넣는 일탈 전 배치 수 (같은 제품·공정, 가까운 순)."""
+CORRECTIVE = "시정조치"
+
+_EDIT = wf.EDIT_STEPS["effectiveness"]
+_APPROVE = wf.APPROVE_STEPS["effectiveness.approve"]
+
+type Factory[T] = Callable[[AsyncSession], T]
+
+
+def completion_no(incident_no: str) -> str:
+    """완료보고서 문서 번호: INC-2021-0122-851 → CR-2021-0122-851."""
+    return "CR-" + incident_no.removeprefix("INC-")
+
+
+class EffectivenessService:
+    def __init__(
+        self,
+        database: Database,
+        *,
+        context_service_factory: Factory[InvestigationContextService],
+        incident_repository: Factory[IncidentRepository] = IncidentRepository,
+        capa_repository: Factory[CapaRepository] = CapaRepository,
+        rca_repository: Factory[RcaRepository] = RcaRepository,
+        completion_repository: Factory[CompletionRepository] = CompletionRepository,
+    ) -> None:
+        self._database = database
+        self._context = context_service_factory
+        self._incidents = incident_repository
+        self._capa = capa_repository
+        self._rca = rca_repository
+        self._completion = completion_repository
+
+    async def get(self, incident_id: int, profile: UserProfile) -> EffectivenessResponse:
+        async with self._database.transaction() as session:
+            incident = await self._incidents(session).get(incident_id)
+            if incident is None:
+                raise ReportNotFoundError(incident_id, "Incident")
+            plan = await self._plan(session, incident_id)
+            return await self._response(session, incident, plan, profile)
+
+    async def update(
+        self, incident_id: int, request: EffectivenessUpdate, profile: UserProfile
+    ) -> EffectivenessResponse:
+        """임시 저장. 조치가 끝나기 전에도 저장할 수 있다."""
+        async with self._database.transaction() as session:
+            incidents = self._incidents(session)
+            capa = self._capa(session)
+            incident = await lock_for(
+                incidents,
+                incident_id,
+                profile,
+                _EDIT,
+                "edit the effectiveness review",
+                version=request.version,
+            )
+            plan = await self._plan(session, incident_id)
+            current = await capa.get_review(plan.capa_id)
+            review = current["review"] if current else None
+            changes = {
+                f: getattr(request, f)
+                for f in REVIEW_FIELDS
+                if f in request.model_fields_set
+                and getattr(request, f) != (getattr(review, f) if review else None)
+            }
+            if changes:
+                await capa.upsert_review(plan.capa_id, changes)
+                await incidents.update_incident(incident_id, {})
+                await session.refresh(incident)
+                logger.info(
+                    "effectiveness review saved",
+                    extra={"incident_id": incident_id, "fields": len(changes)},
+                )
+            return await self._response(session, incident, plan, profile)
+
+    async def approve(
+        self, incident_id: int, request: ReportApproveRequest, profile: UserProfile
+    ) -> EffectivenessResponse:
+        """평가 완료 → '완료보고서 작성 중' + 완료보고서 초안."""
+        async with self._database.transaction() as session:
+            incidents = self._incidents(session)
+            capa = self._capa(session)
+            incident = await lock_for(
+                incidents,
+                incident_id,
+                profile,
+                _APPROVE,
+                "complete the effectiveness review",
+                version=request.version,
+            )
+            plan = await self._plan(session, incident_id)
+            actions = [r["action"] for r in await capa.list_actions(plan.rca_id)]
+            pending = _pending(actions)
+            if not actions or pending:
+                raise ReportConflictError(
+                    f"All CAPA actions must be completed first (pending: {pending or 'none'})"
+                )
+            current = await capa.get_review(plan.capa_id)
+            review = current["review"] if current else None
+            missing = wf.missing({f: getattr(review, f, None) for f in REQUIRED_FIELDS})
+            if missing:
+                raise ReportIncompleteError(missing)
+
+            await capa.upsert_review(
+                plan.capa_id,
+                {"reviewer_id": profile.person_id, "approved_at": func.localtimestamp()},
+            )
+            completion = self._completion(session)
+            if await completion.get(incident_id) is None:
+                await completion.insert_draft(
+                    incident_id=incident_id,
+                    completion_no=completion_no(incident.incident_no),
+                    writer_id=profile.person_id,
+                )
+            assert _APPROVE.next_status is not None
+            await incidents.update_incident(incident_id, {"status": _APPROVE.next_status})
+            await session.refresh(incident)
+            logger.info(
+                "effectiveness review approved",
+                extra={"incident_id": incident_id, "status": _APPROVE.next_status},
+            )
+            return await self._response(session, incident, plan, profile)
+
+    # ── 내부 ─────────────────────────────────────────────────────────────────
+
+    async def _plan(self, session: AsyncSession, incident_id: int) -> CapaPlan:
+        plan = await self._capa(session).get_plan(incident_id)
+        if plan is None:
+            raise ReportNotFoundError(incident_id, "CAPA plan")
+        return plan
+
+    async def _response(
+        self,
+        session: AsyncSession,
+        incident: IncidentReport,
+        plan: CapaPlan,
+        profile: UserProfile,
+    ) -> EffectivenessResponse:
+        incidents = self._incidents(session)
+        capa = self._capa(session)
+        rca = self._rca(session)
+        row = await incidents.get_row(incident.incident_id)
+        assert row is not None
+        actions = [r["action"] for r in await capa.list_actions(plan.rca_id)]
+        eval_rows = await capa.list_eval_batches(plan.rca_id)
+        eval_orders = list(dict.fromkeys(b["order_id"] for b in eval_rows))
+        before_orders = await capa.previous_order_ids(
+            incident.order_id, incident.step_no, limit=CHART_BEFORE
+        )
+        points = await capa.batch_points(
+            [*before_orders, incident.order_id, *eval_orders], incident.step_no
+        )
+        causes = await rca.list_root_causes(plan.rca_id)
+        sources = await rca.list_data_sources(plan.rca_id)
+        context = await self._build_context(session, incident.incident_id, eval_orders)
+        current = await capa.get_review(plan.capa_id)
+        review = current["review"] if current else None
+        reviewer_name = current["reviewer_name"] if current else None
+
+        documents = wf.report_documents(row)
+        pending = _pending(actions)
+        actions_done = bool(actions) and not pending
+        assignees = {"engineer_id": incident.engineer_id, "qa_id": incident.qa_id}
+        missing = wf.missing({f: getattr(review, f, None) for f in REQUIRED_FIELDS})
+        eval_batch_nos = [p["batch_no"] for p in points if p["order_id"] in eval_orders]
+
+        def phase(order_id: int) -> Any:
+            if order_id == incident.order_id:
+                return "일탈"
+            return "조치 후" if order_id in eval_orders else "조치 전"
+
+        return EffectivenessResponse(
+            incident_id=incident.incident_id,
+            capa_id=plan.capa_id,
+            capa_no=plan.capa_no,
+            product_code=row["product_code"],
+            batch_no=row["batch_no"],
+            status=incident.status,
+            status_label=documents[3].status_label,
+            version=incident.updated_at,
+            can_edit=wf.can_do(profile, _EDIT, incident.status, **assignees),
+            can_approve=actions_done and wf.can_do(profile, _APPROVE, incident.status, **assignees),
+            actions_done=actions_done,
+            pending_actions=pending,
+            missing_fields=missing,
+            documents=documents,
+            yield_chart=[
+                YieldPoint(
+                    batch_no=p["batch_no"],
+                    order_id=p["order_id"],
+                    phase=phase(p["order_id"]),
+                    yield_pct=p["yield_pct"],
+                    yield_lower_limit=p["yield_lower_limit"],
+                    work_end=p["work_end"],
+                )
+                for p in points
+            ],
+            applied_actions=[
+                AppliedAction(
+                    action_id=wf.action_code(a.action_type, a.cause_no),
+                    cause_label=f"R{a.cause_no}",
+                    action_desc=a.action_desc,
+                    status=a.status,
+                    actual_done_date=a.actual_done_date,
+                )
+                for a in actions
+                if a.action_type == CORRECTIVE
+            ],
+            metrics=_metrics(context, sources, causes, actions, row["batch_no"], eval_batch_nos),
+            evidence=_evidence(points, incident, eval_orders, row),
+            review=EffectivenessReview(
+                evidence_summary=review.evidence_summary if review else None,
+                review_opinion=review.review_opinion if review else None,
+                overall_judgment=review.overall_judgment if review else None,  # type: ignore[arg-type]
+                reviewer=(
+                    PersonRef(person_id=review.reviewer_id, person_name=reviewer_name)
+                    if review and review.reviewer_id is not None
+                    else None
+                ),
+                approved_at=review.approved_at if review else None,
+                updated_at=review.updated_at if review else None,
+            ),
+        )
+
+    async def _build_context(
+        self, session: AsyncSession, incident_id: int, eval_orders: list[int]
+    ) -> InvestigationContext | None:
+        """지표 카드용 분석 표 (일탈 배치 + 조치 후 배치). 만들 수 없으면 카드 없이 보여 준다."""
+        try:
+            return await self._context(session).build_context(
+                incident_id, include_order_ids=eval_orders
+            )
+        except (IncidentNotFoundError, BatchDataNotFoundError) as exc:
+            logger.warning(
+                "effectiveness context unavailable",
+                extra={"incident_id": incident_id, "error_type": type(exc).__name__},
+            )
+            return None
+
+
+def _pending(actions: list[CapaAction]) -> list[str]:
+    return [
+        wf.action_code(a.action_type, a.cause_no) for a in actions if a.status != CAPA_ACTION_DONE
+    ]
+
+
+def _value(context: InvestigationContext, variable: str, batch_no: str) -> float | None:
+    if batch_no not in context.table.row_ids:
+        return None
+    return context.table.features[variable][context.table.row_ids.index(batch_no)]
+
+
+def _metrics(
+    context: InvestigationContext | None,
+    sources: list[Any],
+    causes: list[RcaRootCause],
+    actions: list[CapaAction],
+    focus_batch: str,
+    eval_batches: list[str],
+) -> list[MetricCard]:
+    """채택된 근본원인(R*)과 관련된 조사 데이터 변수마다 카드 1개 (영향을 준 인자 순서)."""
+    if context is None:
+        return []
+    adopted = {f"R{c.cause_no}" for c in causes}
+    criteria: dict[str, list[str]] = {}
+    for a in actions:
+        if a.action_type == CORRECTIVE:
+            criteria.setdefault(f"R{a.cause_no}", []).append(a.acceptance_criteria)
+    cards: list[MetricCard] = []
+    seen: set[str] = set()
+    for s in sources:
+        labels = [x.strip() for x in (s.related_causes or "").split(",") if x.strip()]
+        related = [x for x in labels if x in adopted]
+        variable = s.variable_name
+        if not related or not variable or variable in seen:
+            continue
+        if variable not in context.table.features:
+            continue
+        seen.add(variable)
+        info = context.variables[variable]
+        after_values = [
+            BatchValue(batch_no=b, value=_value(context, variable, b)) for b in eval_batches
+        ]
+        present = [v.value for v in after_values if v.value is not None]
+        cards.append(
+            MetricCard(
+                variable=variable,
+                label=info.label,
+                unit=info.unit,
+                category_6m=info.category_6m,
+                cause_labels=related,
+                before=_value(context, variable, focus_batch),
+                after=statistics.fmean(present) if present else None,
+                after_batches=after_values,
+                acceptance_criteria=[c for label in related for c in criteria.get(label, [])],
+            )
+        )
+    return cards
+
+
+def _evidence(
+    points: list[dict[str, Any]],
+    incident: IncidentReport,
+    eval_orders: list[int],
+    row: dict[str, Any],
+) -> list[EvidenceItem]:
+    """근거 자료: 일탈·조치 후 배치의 수율·손실 기록, RCA 보고서."""
+    items: list[EvidenceItem] = []
+    for p in points:
+        if p["order_id"] != incident.order_id and p["order_id"] not in eval_orders:
+            continue
+        ref = f"br_step:{p['batch_no']}:{incident.step_no}"
+        items.append(
+            EvidenceItem(
+                kind="batch_record",
+                label=f"{p['batch_no']} {row['process_name']} 수율 기록",
+                ref=ref,
+                detail=f"수율 {p['yield_pct']}%, 하한 {p['yield_lower_limit']}%",
+            )
+        )
+        items.append(
+            EvidenceItem(
+                kind="loss_record",
+                label=f"{p['batch_no']} {row['process_name']} 손실 기록",
+                ref=f"{ref}:loss",
+                detail=f"시동 폐기 {p['startup_waste_count']}, 불량 {p['reject_count']}",
+            )
+        )
+    if row["rca_no"]:
+        items.append(
+            EvidenceItem(
+                kind="rca_report",
+                label=f"RCA 보고서 {row['rca_no']}",
+                ref=f"rca:{incident.incident_id}",
+            )
+        )
+    return items

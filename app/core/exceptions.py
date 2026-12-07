@@ -136,3 +136,32 @@ class BatchDataNotFoundError(NotFoundError):
 
 class AuthenticationError(AppError):
     """로그인이 필요하거나 자격 증명이 올바르지 않다."""
+
+
+class PermissionDeniedError(AppError):
+    """로그인은 했지만 이 일을 할 권한이 없다 (역할이 다르거나 이 배치의 담당자가 아님)."""
+
+
+class ReportNotFoundError(NotFoundError):
+    """보고서가 아직 없다 (발생보고서는 있지만 RCA·CAPA·완료보고서가 만들어지기 전 등)."""
+
+    def __init__(self, incident_id: int, report: str) -> None:
+        super().__init__(f"{report} for incident {incident_id} not found")
+        self.incident_id = incident_id
+        self.report = report
+
+
+class ReportConflictError(AppError):
+    """지금 상태에서 할 수 없는 저장·승인 (상태가 다름, 이미 승인됨, 다른 사람이 먼저 저장함)."""
+
+
+class ReportIncompleteError(AppError):
+    """승인에 필요한 칸이 비어 있다. `missing_fields`는 응답 본문에도 담긴다."""
+
+    def __init__(self, missing_fields: list[str]) -> None:
+        super().__init__(f"Required fields are missing: {', '.join(missing_fields)}")
+        self.missing_fields = missing_fields
+
+
+class ReportInputError(AppError):
+    """저장할 수 없는 입력 (잠긴 칸, 없는 사람·조치 ID, 허용되지 않는 값)."""

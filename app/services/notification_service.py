@@ -1,8 +1,11 @@
 """알림 공통 모듈: 수율 감지 결과 → 수신자별 알림, 목록·미읽음 배지·읽음, 실시간 구독.
 
-- 생성 여부는 **수율 감지 결과로만** 정한다. RCA·CAPA는 알림을 만들거나 지우지 않는다.
-  같은 수신자·배치·공정·유형 알림은 1건(`notification_dedup_key`)이라, 같은 감지 결과를 다시
-  받거나 RCA를 다시 실행해도 건수와 읽음 상태가 그대로다. 이상 추세 → 수율 일탈은 유형이 달라 2건.
+- 수율 알림(수율 일탈·이상 추세)은 **수율 감지 결과로만** 만든다. RCA 실행·CAPA는 수율 알림을
+  만들거나 지우지 않는다. 같은 수신자·배치·공정·유형 알림은 1건(`notification_dedup_key`)이라, 같은
+  감지 결과를 다시 받거나 RCA를 다시 실행해도 건수와 읽음 상태가 그대로다. 이상 추세 → 수율 일탈은
+  유형이 달라 2건.
+- 보고서 알림(`RCA 보고서`)은 보고서 승인 단계가 만든다: 공정 엔지니어가 RCA 보고서를
+  품질 담당자에게 보내면 그 배치의 품질 담당자 1명에게 1건 (`RcaReportService.submit`).
 - 읽음: 지금 확인하기·수율 대시보드에서 보기로 배치를 열 때 `read_at`을 처음 한 번 기록한다.
   나중에 보기·알림 센터 닫기는 API를 부르지 않는다. 종 배지 = 미읽음 건수.
 - 실시간: 알림을 DB에 커밋한 뒤, 구독은 DB를 폴링해 그 수신자의 새 알림을 보낸다 (RCA 진행 SSE와
@@ -24,6 +27,7 @@ from app.db import Database
 from app.repositories.notification_repository import NotificationRepository, NotificationRow
 from app.schemas.notification import (
     DEVIATION,
+    RCA_REPORT,
     TYPE_LABELS,
     NotificationItem,
     NotificationListResponse,
@@ -68,6 +72,17 @@ def build_text(
     title = f"{TYPE_LABELS[notification_type]}, Batch {batch_no}"
     position = "아래" if notification_type == DEVIATION else "가까움"
     summary = f"{process_name} 수율 {yield_pct}, 하한 {yield_lower_limit} {position}"
+    return title[:TITLE_MAX], summary[:SUMMARY_MAX]
+
+
+def build_report_text(*, batch_no: str, process_name: str, document_no: str) -> tuple[str, str]:
+    """보고서 발송 알림 제목·한 줄 요약.
+
+    >>> build_report_text(batch_no="851", process_name="타정", document_no="RCA-2021-0122-851")
+    ('RCA 보고서 검토 요청, Batch 851', '타정 RCA-2021-0122-851 검토를 요청했습니다')
+    """
+    title = f"{TYPE_LABELS[RCA_REPORT]}, Batch {batch_no}"
+    summary = f"{process_name} {document_no} 검토를 요청했습니다"
     return title[:TITLE_MAX], summary[:SUMMARY_MAX]
 
 

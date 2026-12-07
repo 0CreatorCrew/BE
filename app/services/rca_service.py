@@ -139,11 +139,15 @@ class RcaService:
 
     # ── 시작 ─────────────────────────────────────────────────────────────────
 
+    def validate_model(self, model: AllModelEnum | None) -> None:
+        """허용되지 않은 모델이면 ModelNotAvailableError(400). 발생보고서 승인 전에도 쓴다."""
+        if model is not None and model not in self._settings.available_models:
+            raise ModelNotAvailableError(model)
+
     async def start(
         self, incident_id: int, request: RcaStartRequest, end_user: EndUser
     ) -> RcaRunAccepted:
-        if request.model is not None and request.model not in self._settings.available_models:
-            raise ModelNotAvailableError(request.model)
+        self.validate_model(request.model)
         try:
             async with self._database.transaction() as session:
                 repo = self._repository(session)
