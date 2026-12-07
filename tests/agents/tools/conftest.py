@@ -62,6 +62,7 @@ def make_context(*, with_focus: bool = True, seed: int = 0) -> InvestigationCont
             incident_id=1,
             incident_no="INC-2021-0122-851",
             incident_type="수율 일탈",
+            department="타정 공정팀",
             order_id=851,
             batch_no=FOCUS,
             product_id=1,

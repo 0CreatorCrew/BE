@@ -211,6 +211,9 @@ async def test_rca_graph_end_to_end() -> None:
     # 유사 사례: 같은 주성분 로트 205를 쓴 850
     assert any(c.batch_no == "850" for c in result.similar_cases)
 
+    # 담당부서: LLM이 쓰지 않고 발생보고서의 관할 부서를 그대로
+    assert result.department == "타정 공정팀"
+
     # 진행 단계: 1→2→3(가설마다 start·done)→4→5→6
     stages = [e["stage"] for e in events]
     assert stages[:2] == [1, 2]

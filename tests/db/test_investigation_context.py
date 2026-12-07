@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import insert
+from sqlalchemy import insert, update
 
 from app.core.exceptions import BatchDataNotFoundError, IncidentNotFoundError
 from app.db import Database
@@ -329,6 +329,15 @@ async def test_build_context(database: Database) -> None:
     assert b8.yield_out_reason == "셋업 장기화"
     assert b8.equipment == []
     assert b8.work_start == datetime(2021, 1, 9, 12, 0)
+
+
+async def test_build_context_reads_incident_department(database: Database) -> None:
+    await _seed(database)
+    assert (await _build(database)).focus.department is None
+
+    async with database.transaction() as session:
+        await session.execute(update(IncidentReport).values(department="타정 공정팀"))
+    assert (await _build(database)).focus.department == "타정 공정팀"
 
 
 async def test_build_context_limits_and_includes_batches(database: Database) -> None:

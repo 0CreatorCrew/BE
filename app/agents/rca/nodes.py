@@ -694,6 +694,7 @@ def assemble_result(
         root_causes=root_causes,
         evidence_rows=rows,
         report=report,
+        department=ctx.focus.department,
         evidence_ref=evidence_ref,
         similar_cases=screening.similar_cases,
         summary=summary,
