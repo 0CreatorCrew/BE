@@ -30,6 +30,14 @@ def format_tool_error(code: str, message: str) -> str:
     return f"[{code}] {message}"
 
 
+def tool_error_message(exc: Exception) -> str:
+    """ToolNode(handle_tool_errors=…)용: 예상 못한 툴 예외 → LLM에 돌려줄 오류.
+    내부 메시지는 넣지 않는다."""
+    return format_tool_error(
+        "tool_failed", f"도구 실행 중 오류가 났습니다 ({type(exc).__name__}). 다시 부르지 마세요."
+    )
+
+
 def parse_tool_error(content: str) -> tuple[str | None, str]:
     """`[code] 설명` → (code, 설명). 형식이 아니면 (None, 원문)."""
     match = _ERROR_RE.match(content.strip())

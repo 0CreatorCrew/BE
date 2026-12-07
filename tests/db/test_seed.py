@@ -114,7 +114,8 @@ def test_stages_load_in_order_and_rerun_safely(seed_db: SeedDb) -> None:
     assert seed_db.rows(BATCHES) == [["716,717,718,850,851"]]
     incidents = [["717", wf.CLOSED], ["851", wf.INCIDENT_REVIEW]]
     assert seed_db.rows(INCIDENTS) == incidents
-    assert seed_db.rows(UNREAD) == [["7", "수율 일탈, Batch 851"]]
+    deviation = [["7", "수율 일탈, Batch 851"], ["8", "수율 일탈, Batch 851"]]  # pro·qa
+    assert sorted(seed_db.rows(UNREAD)) == deviation
 
     seed_db.load(3)
     assert seed_db.rows(BATCHES) == [["716,717,718,850,851,852"]]
@@ -122,7 +123,7 @@ def test_stages_load_in_order_and_rerun_safely(seed_db: SeedDb) -> None:
     seed_db.load(1, 2, 3)
     assert seed_db.rows(COUNTS) == before
     assert seed_db.rows(INCIDENTS) == incidents
-    assert len(seed_db.rows(UNREAD)) == 1
+    assert sorted(seed_db.rows(UNREAD)) == deviation
 
     assignees = seed_db.rows(
         "SELECT DISTINCT e.role, q.role, count(*) OVER () FROM manufacturing_order o"
@@ -217,8 +218,13 @@ async def test_851_from_alert_to_rca_approval(
 
     await _login(client, "qa")
     notices = await _ok(client, "GET", "/notifications")
-    assert notices["unread_count"] == 1
-    assert notices["items"][0]["title"] == "RCA 보고서 검토 요청, Batch 851"
+    assert notices["unread_count"] == 3
+    titles = [n["title"] for n in notices["items"] if not n["read"]]  # 최신순
+    assert titles == [
+        "RCA 보고서 작성 완료, Batch 851",
+        "RCA 분석 완료, Batch 851",
+        "수율 일탈, Batch 851",
+    ]
     report = await _ok(client, "POST", f"{url}/approve")
     assert report["status"] == wf.CAPA_WRITING
 

@@ -12,6 +12,7 @@ from app.db import Database, database
 from app.repositories.batch_analysis_repository import BatchAnalysisRepository
 from app.repositories.batch_repository import BatchRepository
 from app.repositories.campaign_repository import CampaignRepository
+from app.repositories.capa_agent_repository import CapaAgentRepository
 from app.repositories.chat_thread_repository import ChatThreadRepository
 from app.repositories.health_repository import HealthRepository
 from app.repositories.incident_repository import IncidentRepository
@@ -24,6 +25,7 @@ from app.services.agent_service import AgentService
 from app.services.auth_service import AuthService
 from app.services.batch_service import BatchService
 from app.services.campaign_service import CampaignService
+from app.services.capa_agent_service import CapaAgentService
 from app.services.capa_service import CapaService
 from app.services.chat_service import ChatService
 from app.services.completion_service import CompletionService
@@ -115,18 +117,6 @@ async def get_campaign_service(session: DbSessionDep) -> CampaignService:
 CampaignServiceDep = Annotated[CampaignService, Depends(get_campaign_service)]
 
 
-# --- Investigation (RCA·CAPA 분석 컨텍스트) -------------------------------
-
-
-async def get_investigation_context_service(session: DbSessionDep) -> InvestigationContextService:
-    return _investigation_context_service(session)
-
-
-InvestigationContextServiceDep = Annotated[
-    InvestigationContextService, Depends(get_investigation_context_service)
-]
-
-
 # --- Auth -------------------------------------------------------------------
 
 
@@ -215,6 +205,33 @@ async def get_rca_service(
 RcaServiceDep = Annotated[RcaService, Depends(get_rca_service)]
 
 
+# --- CAPA -------------------------------------------------------------------
+
+
+def build_capa_agent_service(
+    db: Database, agent_service: AgentService, settings: Settings
+) -> CapaAgentService:
+    """요청 밖(lifespan의 조치 완료 감지)에서도 같은 조립을 쓴다."""
+    return CapaAgentService(
+        db,
+        agent_service,
+        settings,
+        repository_factory=CapaAgentRepository,
+        rca_repository_factory=RcaRepository,
+        context_service_factory=_investigation_context_service,
+    )
+
+
+async def get_capa_agent_service(
+    db: DatabaseDep, agent_service: AgentServiceDep, settings: SettingsDep
+) -> CapaAgentService:
+    """CAPA도 RCA처럼 요청 단위 세션 대신 단계마다 짧은 트랜잭션을 연다 (백그라운드 작성)."""
+    return build_capa_agent_service(db, agent_service, settings)
+
+
+CapaAgentServiceDep = Annotated[CapaAgentService, Depends(get_capa_agent_service)]
+
+
 # --- Chat (물어보기) ----------------------------------------------------------
 
 
@@ -227,6 +244,7 @@ async def get_chat_service(
         ChatThreadRepository(session),
         agent_service,
         settings,
+        incidents=IncidentRepository(session),
     )
 
 
@@ -264,8 +282,9 @@ async def get_incident_report_service(
 IncidentReportServiceDep = Annotated[IncidentReportService, Depends(get_incident_report_service)]
 
 
-async def get_rca_report_service(db: DatabaseDep) -> RcaReportService:
-    return RcaReportService(db)
+async def get_rca_report_service(db: DatabaseDep, capa: CapaAgentServiceDep) -> RcaReportService:
+    """RCA 보고서 승인이 커밋되면 CAPA Agent를 자동으로 시작한다."""
+    return RcaReportService(db, on_approved=capa.start_after_approval)
 
 
 RcaReportServiceDep = Annotated[RcaReportService, Depends(get_rca_report_service)]
@@ -278,8 +297,12 @@ async def get_capa_service(db: DatabaseDep) -> CapaService:
 CapaServiceDep = Annotated[CapaService, Depends(get_capa_service)]
 
 
-async def get_effectiveness_service(db: DatabaseDep) -> EffectivenessService:
-    return EffectivenessService(db, context_service_factory=_investigation_context_service)
+async def get_effectiveness_service(db: DatabaseDep, settings: SettingsDep) -> EffectivenessService:
+    return EffectivenessService(
+        db,
+        context_service_factory=_investigation_context_service,
+        capa_run_timeout_seconds=settings.CAPA_RUN_TIMEOUT_SECONDS,
+    )
 
 
 EffectivenessServiceDep = Annotated[EffectivenessService, Depends(get_effectiveness_service)]

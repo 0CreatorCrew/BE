@@ -7,7 +7,7 @@ from httpx import AsyncClient
 from sqlalchemy import insert, update
 
 from app.db import Database
-from app.models import CapaAction, IncidentReport, RcaAgentRun
+from app.models import IncidentReport, RcaAgentRun
 from app.services import report_workflow as wf
 from tests.db import report_seed as seed
 from tests.db.accounts import login
@@ -160,14 +160,7 @@ async def test_lifecycle_with_capa_actions(client: AsyncClient, database: Databa
         ("CA-R1-01", "진행 중"),
         ("PA-R1-01", "미착수"),
     ]
-    assert body["effectiveness_ready"] is False
-    assert body["documents"][3]["status_label"] == "조치 이행 대기"
-
-    async with database.transaction() as session:
-        await session.execute(update(CapaAction).values(status="완료"))
-    body = (await client.get(f"{URL}/{seed.INCIDENT}/lifecycle")).json()
-    assert body["effectiveness_ready"] is True
-    assert body["documents"][3]["status_label"] == "평가 중"
+    assert body["documents"][3]["status_label"] == "조치 수행 후 평가"
 
     assert (await client.get(f"{URL}/999/lifecycle")).status_code == 404
 

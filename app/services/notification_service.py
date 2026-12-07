@@ -4,8 +4,11 @@
   만들거나 지우지 않는다. 같은 수신자·배치·공정·유형 알림은 1건(`notification_dedup_key`)이라, 같은
   감지 결과를 다시 받거나 RCA를 다시 실행해도 건수와 읽음 상태가 그대로다. 이상 추세 → 수율 일탈은
   유형이 달라 2건.
-- 보고서 알림(`RCA 보고서`)은 보고서 승인 단계가 만든다: 공정 엔지니어가 RCA 보고서를
-  품질 담당자에게 보내면 그 배치의 품질 담당자 1명에게 1건 (`RcaReportService.submit`).
+- 진행 알림은 각 단계가 `notify_report`로 만든다 (수신자마다 사건당 유형별 1건):
+  RCA 분석 끝(`RCA 완료`, 공정 엔지니어·품질 담당자, `RcaService`) → RCA 보고서 작성 완료
+  (`RCA 보고서`, 품질 담당자, `RcaReportService.submit`) → CAPA 보고서 작성 완료(`CAPA 보고서`)
+  → 조치 수행 완료(`CAPA 수행 완료`) → 유효성 평가 끝(`완료 보고서`) (품질 담당자,
+  `CapaAgentService`). 버튼이 열 보고서는 `target.report`.
 - 읽음: 지금 확인하기·수율 대시보드에서 보기로 배치를 열 때 `read_at`을 처음 한 번 기록한다.
   나중에 보기·알림 센터 닫기는 API를 부르지 않는다. 종 배지 = 미읽음 건수.
 - 실시간: 알림을 DB에 커밋한 뒤, 구독은 DB를 폴링해 그 수신자의 새 알림을 보낸다 (RCA 진행 SSE와
@@ -17,23 +20,31 @@
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
-from app.core.exceptions import NotificationInputError, NotificationNotFoundError
+from app.core.exceptions import (
+    NotificationInputError,
+    NotificationNotFoundError,
+    ReportNotFoundError,
+)
 from app.db import Database
+from app.models import IncidentReport
+from app.repositories.incident_repository import IncidentRepository
 from app.repositories.notification_repository import NotificationRepository, NotificationRow
 from app.schemas.notification import (
     DEVIATION,
-    RCA_REPORT,
+    REPORT_SUMMARIES,
+    TARGET_REPORTS,
     TYPE_LABELS,
     NotificationItem,
     NotificationListResponse,
     NotificationReadResponse,
     NotificationStreamEvent,
     NotificationTarget,
+    NotificationType,
     UnreadCountResponse,
     YieldDetail,
     YieldEventRequest,
@@ -75,15 +86,58 @@ def build_text(
     return title[:TITLE_MAX], summary[:SUMMARY_MAX]
 
 
-def build_report_text(*, batch_no: str, process_name: str, document_no: str) -> tuple[str, str]:
-    """보고서 발송 알림 제목·한 줄 요약.
+def build_report_text(
+    *,
+    batch_no: str,
+    process_name: str,
+    document_no: str,
+    notification_type: NotificationType,
+) -> tuple[str, str]:
+    """진행 알림 제목·한 줄 요약.
 
-    >>> build_report_text(batch_no="851", process_name="타정", document_no="RCA-2021-0122-851")
-    ('RCA 보고서 검토 요청, Batch 851', '타정 RCA-2021-0122-851 검토를 요청했습니다')
+    >>> build_report_text(batch_no="851", process_name="타정", document_no="RCA-2021-0122-851",
+    ...                   notification_type="RCA 완료")[0]
+    'RCA 분석 완료, Batch 851'
     """
-    title = f"{TYPE_LABELS[RCA_REPORT]}, Batch {batch_no}"
-    summary = f"{process_name} {document_no} 검토를 요청했습니다"
+    title = f"{TYPE_LABELS[notification_type]}, Batch {batch_no}"
+    summary = REPORT_SUMMARIES[notification_type].format(process=process_name, doc=document_no)
     return title[:TITLE_MAX], summary[:SUMMARY_MAX]
+
+
+async def notify_report(
+    session: AsyncSession,
+    incident: IncidentReport,
+    notification_type: NotificationType,
+    document_no: str,
+    recipients: Sequence[int | None],
+) -> set[int]:
+    """진행 알림. 담당자가 비어 있으면 건너뛰고, 같은 사건에 다시 보내도 수신자마다
+    유형별 1건 (`notification_dedup_key`). 새로 만든 알림 ID."""
+    people = [p for p in dict.fromkeys(recipients) if p is not None]
+    if not people:
+        return set()
+    row = await IncidentRepository(session).get_row(incident.incident_id)
+    if row is None:
+        raise ReportNotFoundError(incident.incident_id, "incident")
+    title, summary = build_report_text(
+        batch_no=row["batch_no"],
+        process_name=row["process_name"],
+        document_no=document_no,
+        notification_type=notification_type,
+    )
+    return await NotificationRepository(session).insert_ignore_duplicates(
+        [
+            {
+                "notification_type": notification_type,
+                "title": title,
+                "summary": summary,
+                "order_id": incident.order_id,
+                "step_no": incident.step_no,
+                "recipient_id": person_id,
+            }
+            for person_id in people
+        ]
+    )
 
 
 def to_item(row: NotificationRow) -> NotificationItem:
@@ -119,6 +173,7 @@ def to_item(row: NotificationRow) -> NotificationItem:
             step_no=row["step_no"],
             process_name=row["process_name"],
             incident_id=row["incident_id"],
+            report=TARGET_REPORTS.get(row["notification_type"]),
         ),
         yield_detail=detail,
     )
@@ -141,7 +196,7 @@ class NotificationService:
     async def notify_yield_event(self, event: YieldEventRequest) -> YieldEventResult:
         """수율 일탈·이상 추세 한 건 → 수신자별 알림. 이미 있는 알림은 그대로 둔다.
 
-        수신자를 생략하면 그 배치의 담당 공정 엔지니어에게 보낸다.
+        수신자를 생략하면 그 배치의 담당 공정 엔지니어·품질 담당자에게 보낸다.
 
         커밋한 뒤 돌려준다. SSE 구독은 커밋된 알림을 다음 폴링에서 보낸다.
         """
@@ -160,7 +215,9 @@ class NotificationService:
                         f"배치 {step['batch_no']}에 담당 공정 엔지니어가 없습니다. "
                         "수신자를 지정해 주세요."
                     )
-                recipient_ids = [step["engineer_id"]]
+                recipient_ids = [
+                    p for p in dict.fromkeys((step["engineer_id"], step["qa_id"])) if p is not None
+                ]
             missing = set(recipient_ids) - await repo.existing_people(recipient_ids)
             if missing:
                 raise NotificationInputError(

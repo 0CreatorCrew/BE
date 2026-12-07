@@ -1,3 +1,5 @@
+import asyncio
+import contextlib
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -11,6 +13,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from app.agents import agent_registry
 from app.agents.memory import open_memory
 from app.api import health
+from app.api.deps import build_capa_agent_service
 from app.api.errors import register_exception_handlers
 from app.api.middleware import REQUEST_ID_HEADER, RequestLoggingMiddleware
 from app.api.v1.router import api_router
@@ -20,6 +23,8 @@ from app.core.logging_config import configure_logging
 from app.core.tracing import tracing
 from app.db import database, vector_database
 from app.schemas.error import ErrorResponse
+from app.services.agent_service import AgentService
+from app.services.capa_agent_service import capa_runs, watch_capa_actions
 from app.services.chat_service import chat_turns
 from app.services.rca_service import rca_runs
 
@@ -32,6 +37,7 @@ SHOW_DOCS_IN = {"local", "dev"}
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
+    capa_watch: asyncio.Task[None] | None = None
     # uvicorn.run(app)처럼 앱 import 후 uvicorn이 로깅을 다시 설정하는 경우에도 우리 설정이 이기도록
     configure_logging(settings)
     tracing.configure(settings)
@@ -56,10 +62,23 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         async with open_memory(settings) as memory:
             await agent_registry.load_all()
             agent_registry.attach_memory(memory.checkpointer, memory.store)
+            if settings.database_url is not None:
+                # CAPA 조치가 모두 완료되면 유효성 평가를 시작한다
+                agent_service = AgentService(
+                    agent_registry, settings, tracing_callbacks=tracing.callbacks
+                )
+                capa_watch = asyncio.create_task(
+                    watch_capa_actions(build_capa_agent_service(database, agent_service, settings))
+                )
             yield
     finally:
-        # 남은 RCA 실행을 cancelled로 기록하고 남은 채팅 턴을 닫은 뒤 DB 연결을 닫는다.
+        if capa_watch is not None:
+            capa_watch.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await capa_watch
+        # 남은 RCA·CAPA 실행을 cancelled로 기록하고 남은 채팅 턴을 닫은 뒤 DB 연결을 닫는다.
         await rca_runs.cancel_all()
+        await capa_runs.cancel_all()
         await chat_turns.cancel_all()
         tracing.shutdown()
         await database.disconnect()

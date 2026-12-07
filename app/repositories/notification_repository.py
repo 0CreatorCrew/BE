@@ -22,6 +22,7 @@ from app.models import (
 class StepInfo(TypedDict):
     batch_no: str
     engineer_id: int | None
+    qa_id: int | None
     process_name: str
     yield_lower_limit: Decimal
 
@@ -95,11 +96,12 @@ class NotificationRepository:
     # ── 생성 ─────────────────────────────────────────────────────────────────
 
     async def get_step(self, order_id: int, step_no: int) -> StepInfo | None:
-        """배치 공정 기준 (배치 번호, 담당 공정 엔지니어, 공정 이름, 하한)."""
+        """배치 공정 기준 (배치 번호, 담당 공정 엔지니어·품질 담당자, 공정 이름, 하한)."""
         stmt = (
             select(
                 ManufacturingOrder.batch_no,
                 ManufacturingOrder.engineer_id,
+                ManufacturingOrder.qa_id,
                 Process.process_name,
                 MoStep.yield_lower_limit,
             )

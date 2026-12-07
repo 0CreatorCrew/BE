@@ -147,7 +147,9 @@ def agent_system(max_tool_calls: int) -> str:
         "- 툴 결과의 null은 '기록 없음'이다. 0으로 보지 않는다.\n"
         "- 툴 오류의 [code]가 batch_not_found면 그 배치는 존재하지 않는 것이다. "
         "같은 배치로 다시 부르지 않는다.\n"
-        "- 변수 이름이 틀렸다는 오류면 list_variables로 확인하고 고쳐서 다시 부른다."
+        "- 변수 이름이 틀렸다는 오류면 list_variables로 확인하고 고쳐서 다시 부른다.\n"
+        "- 과거 사례·지난 사건의 근본원인이나 실제로 수행한 CAPA를 물으면 get_past_cases를 쓴다. "
+        "결과에 없는 사건·조치는 지어내지 않는다."
     )
 
 
@@ -171,7 +173,8 @@ def agent_task(
     scope = (
         f"활성 분석 범위(공용 툴이 읽는 표): {_json(scope_digest(active))}\n"
         if active is not None
-        else "배치 데이터 없음 — 규정 검색(search_regulation)만 쓸 수 있다.\n"
+        else "배치 데이터 없음 — 규정 검색(search_regulation)과 지난 사건(get_past_cases)만 "
+        "쓸 수 있다.\n"
     )
     other = [scope_digest(c) for c in data.contexts if c is not active]
     return (

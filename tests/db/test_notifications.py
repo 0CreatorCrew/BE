@@ -120,6 +120,7 @@ async def test_deviation_popup_data_and_same_id_everywhere(
         "step_no": TABLETING,
         "process_name": "타정",
         "incident_id": seed.INCIDENT,
+        "report": "incident",
     }
     assert popup["read"] is False
     assert pushed.unread_count == 1
@@ -366,8 +367,8 @@ async def test_recipient_defaults_to_batch_engineer(
             .where(ManufacturingOrder.order_id == FOCUS_ORDER)
             .values(engineer_id=A, qa_id=B)
         )
-    created = await _notify(client, body)
-    assert [n["recipient_id"] for n in created["notifications"]] == [A]
+    created = await _notify(client, body)  # 담당 공정 엔지니어·품질 담당자
+    assert [n["recipient_id"] for n in created["notifications"]] == [A, B]
 
     explicit = await _notify(client, _event(recipient_ids=[B]))
     assert [n["recipient_id"] for n in explicit["notifications"]] == [B]

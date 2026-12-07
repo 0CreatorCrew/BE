@@ -41,7 +41,7 @@ class ChatPlan(BaseModel):
     factors: list[str] = Field(
         default=[],
         description="원인 질문에서 원인으로 지목한 요인. 변수 목록에 있으면 name, "
-        "없으면 표현 그대로 (예: '습도')",
+        "없으면 표현 그대로 (예: '외기 온도')",
     )
     clarification: str | None = Field(
         default=None,

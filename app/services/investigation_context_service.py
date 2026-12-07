@@ -122,6 +122,13 @@ class InvestigationContextService:
             keep_empty_columns=False,
         )
 
+    async def list_next_batches(self, incident_id: int, *, limit: int) -> list[Row]:
+        """발생보고서 배치 다음에 같은 제품·공정에서 만든 배치 (CAPA 유효성 평가의 조치 후 배치)."""
+        focus_row = await self._repository.get_focus_batch(incident_id)
+        if focus_row is None:
+            raise IncidentNotFoundError(incident_id)
+        return await self._repository.list_next_batches(focus_row, limit=limit)
+
     async def build_batch_context(
         self,
         batch_nos: Sequence[str],

@@ -5,6 +5,7 @@
   이름·단위를 받아 `material_variable()` / `ipc_variable()`로 만든다 (항목이 늘어도 코드 수정 없음).
 - 6M 배정은 화면 예시를 따른다: 셋업·시운전 = 방법, 정지·압축력·배출력 = 설비,
   중량 편차·SREL = 측정, 주성분 로트 시험 = 자재, 작업 시작 시각·주말 운전 = 인력.
+  IPC는 측정이고, 작업실 온습도·외기 습도(`ENVIRONMENT_IPC_ITEMS`)만 환경이다.
 """
 
 from app.schemas.investigation import VariableInfo
@@ -86,6 +87,12 @@ def material_variable(item_code: str, item_name: str, unit: str | None) -> Varia
     return _v(f"{MATERIAL_PREFIX}{item_code}", f"주성분 {item_name}", unit, "자재", "LIMS")
 
 
+ENVIRONMENT_IPC_ITEMS = frozenset({"powder_room_temp", "powder_room_rh", "powder_outdoor_rh"})
+"""IPC로 적재된 환경 기록 (작업실 온도·상대습도, 외기 상대습도). 6M = 환경.
+ponytail: 항목 코드 목록. 환경 항목이 늘면 ipc_item에 분류 칸을 두는 쪽으로 옮긴다."""
+
+
 def ipc_variable(item_code: str, item_name: str, unit: str | None) -> VariableInfo:
-    """공정 중 시험(IPC) 항목 (예: 질량편차)."""
-    return _v(f"{IPC_PREFIX}{item_code}", item_name, unit, "측정", "LIMS")
+    """공정 중 시험(IPC) 항목 (예: 질량편차). 환경 기록은 6M 환경."""
+    category = "환경" if item_code in ENVIRONMENT_IPC_ITEMS else "측정"
+    return _v(f"{IPC_PREFIX}{item_code}", item_name, unit, category, "LIMS")

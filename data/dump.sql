@@ -887,17 +887,20 @@ DO $$ BEGIN
     END IF;
 END $$;
 
--- 실제 타정 수율이 하한에 미달하면 배치 담당 공정 엔지니어에게 알림을 만든다. 종결된 사건의 알림은 작업이 끝난 때 온 것으로 둔다.
+-- 실제 타정 수율이 하한에 미달하면 배치 담당 공정 엔지니어·품질 담당자에게 알림을 만든다 (발생보고서 버튼).
+-- 종결된 사건의 알림은 작업이 끝난 때 온 것으로 둔다. 이미 있는 알림은 그대로 둔다 (dedup).
 \if :run_seed
 INSERT INTO notification (
     notification_type, title, summary, recipient_id, order_id, step_no, yield_pct, yield_lower_limit,
     created_at
 )
-SELECT '수율 일탈', format('수율 일탈, Batch %s', batch_no),
-       deviation_summary,
-       engineer_id, order_id, step_no, yield_pct, yield_lower_limit,
-       CASE WHEN closed THEN work_end ELSE LOCALTIMESTAMP END
-FROM seed_step_results WHERE requested AND needs_alert AND notification_id IS NULL
+SELECT '수율 일탈', format('수율 일탈, Batch %s', s.batch_no),
+       s.deviation_summary,
+       r.recipient_id, s.order_id, s.step_no, s.yield_pct, s.yield_lower_limit,
+       CASE WHEN s.closed THEN s.work_end ELSE LOCALTIMESTAMP END
+FROM seed_step_results s
+CROSS JOIN LATERAL (VALUES (s.engineer_id), (s.qa_id)) AS r(recipient_id)
+WHERE s.requested AND s.needs_alert AND r.recipient_id IS NOT NULL
 ON CONFLICT ON CONSTRAINT notification_dedup_key DO NOTHING;
 DO $$ BEGIN
     IF EXISTS (SELECT FROM seed_alert_conflicts) THEN

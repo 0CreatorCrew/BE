@@ -51,14 +51,6 @@ DEFAULT_MAX_TOOL_CALLS = 10
 MAX_TOOL_CALLS_KEY = "rca_max_tool_calls"
 """configurable 키. 가설 하나에서 부를 수 있는 툴 호출 수."""
 
-STAT_TOOLS = {
-    "list_variables",
-    "compare_to_usual",
-    "detect_outliers",
-    "correlate_with_outcome",
-    "compare_groups",
-    "rank_factors",
-}
 RECORD_TOOLS = {"get_focus_batch", "get_batch_values", "get_batch_records", "find_batches"}
 DOCUMENT_TOOLS = {"search_regulation"}
 TOOL_LABELS = {
