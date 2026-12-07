@@ -1,14 +1,29 @@
 """라이브 시연 API — 1단계 시연 데이터가 들어 있는 DB에 851·852를 적재한다."""
 
+import asyncio
+from collections.abc import Iterator
+
 import pytest
 from httpx import AsyncClient
 
 from app import main
-from app.core.config import Settings
+from app.agents import Agent, AgentRegistry
+from app.api.deps import build_capa_agent_service, get_agent_registry
+from app.core.config import Settings, get_settings
 from app.db import Database
+from app.main import app
+from app.schemas.capa_agent import ActionDraft, EvalDraft, PlanDraft
 from app.services import report_workflow as wf
+from app.services.agent_service import AgentService
+from app.services.capa_agent_service import capa_runs
 from app.services.rca_service import rca_runs
-from tests.db.test_rca import rca_registry  # noqa: F401 (fixture)
+from tests.agents.capa.fake_model import ScriptedCapaModel, capa_registry
+from tests.db.test_capa import _action, _evaluate, _no_search, _plan
+from tests.db.test_rca import (
+    _fake_rca_graph,
+    _paused_rca_graph,
+    rca_registry,  # noqa: F401 (fixture)
+)
 from tests.db.test_seed import SeedDb, _login, _ok, seed_database, seed_db  # noqa: F401 (fixture)
 
 pytestmark = pytest.mark.anyio
@@ -225,6 +240,148 @@ async def test_load_rejections(
     again = await client.post(f"{URL}/851")
     assert again.status_code == 409
     assert "이미 적재" in again.json()["detail"]
+
+
+@pytest.fixture
+def demo_registry() -> Iterator[AgentRegistry]:
+    """대본 RCA + 대본 LLM으로 도는 실제 CAPA 그래프."""
+    registry = capa_registry(
+        ScriptedCapaModel(
+            {ActionDraft: _action, PlanDraft: _plan, EvalDraft: _evaluate}, _no_search
+        )
+    )
+    registry.register("rca", Agent(description="fake", graph_like=_fake_rca_graph(), chat=False))
+    app.dependency_overrides[get_agent_registry] = lambda: registry
+    yield registry
+    app.dependency_overrides.pop(get_agent_registry, None)
+
+
+async def _close_851(
+    client: AsyncClient,
+    db: SeedDb,
+    database: Database,
+    registry: AgentRegistry,
+) -> None:
+    """851 적재부터 사건 종결까지 시연 순서대로."""
+    await _login(client, "pro")
+    incident_id = (await _load(client))["incident_id"]
+    rca, capa = f"/rca/{incident_id}/report", f"/capa/{incident_id}"
+    await _ok(client, "POST", f"/incidents/{incident_id}/approve")
+    await rca_runs.wait(incident_id)
+    await _ok(client, "POST", f"{rca}/submit")
+
+    await _login(client, "qa")
+    assert (await _ok(client, "POST", f"{rca}/approve"))["status"] == wf.CAPA_WRITING
+    [[rca_id]] = db.rows(f"SELECT rca_id FROM rca_report WHERE incident_id = {incident_id}")
+    await capa_runs.wait(int(rca_id))
+    assert (await _ok(client, "POST", f"{capa}/approve"))["status"] == wf.CAPA_RUNNING
+
+    await _load(client, "852")  # 조치 후 배치
+    db.rows(f"UPDATE capa_action SET actual_done_date = CURRENT_DATE WHERE rca_id = {rca_id}")
+    settings = get_settings()
+    watcher = build_capa_agent_service(database, AgentService(registry, settings), settings)
+    assert await watcher.evaluate_done_actions() == [incident_id]
+    await capa_runs.wait(int(rca_id))
+
+    review = await _ok(client, "GET", f"{capa}/effectiveness")
+    after = [p["batch_no"] for p in review["yield_chart"] if p["phase"] == "조치 후"]
+    assert after == ["852"]
+    completion = f"/completion/{incident_id}"
+    await _ok(client, "PATCH", completion, {
+        "final_disposition": "출하 승인", "qa_review_comment": "CAPA 유효"
+    })  # fmt: skip
+    assert (await _ok(client, "POST", f"{completion}/approve"))["status"] == wf.CLOSED
+
+
+async def test_rehearse_whole_scenario_twice(
+    client: AsyncClient,
+    seed_db: SeedDb,  # noqa: F811
+    seed_database: Database,  # noqa: F811
+    demo_registry: AgentRegistry,
+) -> None:
+    """적재 → 종결 → 삭제를 두 번. 지우면 종결된 717 사건까지 포함해 적재 전과 같다."""
+    seed_db.load(1)
+    before = _all_rows(seed_db)
+    for _ in range(2):
+        await _close_851(client, seed_db, seed_database, demo_registry)
+        response = await client.delete(f"{URL}/851")
+        assert response.status_code == 200, response.text
+        assert {
+            "incident_report",
+            "rca_report",
+            "capa_plan",
+            "capa_action",
+            "capa_eval_batch",
+            "capa_effectiveness_review",
+            "completion_report",
+            "notification",
+        } <= response.json()["deleted"].keys()
+        assert _all_rows(seed_db) == before
+
+
+async def test_delete_stops_running_rca(
+    client: AsyncClient,
+    seed_db: SeedDb,  # noqa: F811
+    seed_database: Database,  # noqa: F811
+) -> None:
+    seed_db.load(1)
+    before = _all_rows(seed_db)
+    registry = AgentRegistry()
+    registry.register(
+        "rca",
+        Agent(
+            description="paused",
+            graph_like=_paused_rca_graph([asyncio.Event(), asyncio.Event()]),
+            chat=False,
+        ),
+    )
+    app.dependency_overrides[get_agent_registry] = lambda: registry
+    try:
+        await _login(client, "pro")
+        incident_id = (await _load(client))["incident_id"]
+        await _ok(client, "POST", f"/incidents/{incident_id}/approve")
+        progress = await _ok(client, "GET", f"/rca/{incident_id}/progress")
+        assert progress["run"]["status"] == "running"
+
+        assert (await client.delete(f"{URL}/851")).status_code == 200
+        assert not [t for t in asyncio.all_tasks() if t.get_name() == f"rca:{incident_id}"]
+        assert _all_rows(seed_db) == before
+        assert (await client.get(f"/api/v1/rca/{incident_id}/progress")).status_code == 404
+    finally:
+        app.dependency_overrides.pop(get_agent_registry, None)
+
+
+async def test_result_finished_on_another_worker_is_not_saved(
+    client: AsyncClient,
+    seed_db: SeedDb,  # noqa: F811
+    seed_database: Database,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """다른 파드에서 도는 RCA는 취소하지 못하지만, 끝나도 결과가 되살아나지 않는다."""
+    seed_db.load(1)
+    before = _all_rows(seed_db)
+    gates = [asyncio.Event(), asyncio.Event()]
+    registry = AgentRegistry()
+    registry.register(
+        "rca", Agent(description="paused", graph_like=_paused_rca_graph(gates), chat=False)
+    )
+    app.dependency_overrides[get_agent_registry] = lambda: registry
+
+    async def other_worker(key: int) -> None:
+        return None
+
+    monkeypatch.setattr(rca_runs, "cancel", other_worker)
+    try:
+        await _login(client, "pro")
+        incident_id = (await _load(client))["incident_id"]
+        await _ok(client, "POST", f"/incidents/{incident_id}/approve")
+        assert (await client.delete(f"{URL}/851")).status_code == 200
+        for gate in gates:
+            gate.set()
+        await rca_runs.wait(incident_id)
+        assert _all_rows(seed_db) == before
+    finally:
+        app.dependency_overrides.pop(get_agent_registry, None)
 
 
 @pytest.mark.parametrize(("env", "exposed"), [("local", True), ("dev", True), ("prod", False)])
