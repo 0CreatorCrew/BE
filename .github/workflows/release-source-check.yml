@@ -1,10 +1,10 @@
 name: Release source check
 
-# release 브랜치로 가는 PR은 develop 브랜치에서 온 것만 통과시킨다.
+# release·main 브랜치로 가는 PR은 develop 브랜치에서 온 것만 통과시킨다. (release가 main으로 바뀌어 main을 더했다)
 # (release 브랜치 규칙에서 이 체크를 필수 상태 체크로 지정)
 on:
   pull_request:
-    branches: [release]
+    branches: [release, main]
     types: [opened, reopened, synchronize, edited]
 
 permissions: {}
@@ -20,7 +20,7 @@ jobs:
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         run: |
           if [ "$HEAD_REF" != "develop" ] || [ "$HEAD_REPO" != "$GITHUB_REPOSITORY" ]; then
-            echo "::error::release 브랜치에는 develop 브랜치에서만 PR을 올릴 수 있습니다. (현재: $HEAD_REPO:$HEAD_REF)"
+            echo "::error::release·main 브랜치에는 develop 브랜치에서만 PR을 올릴 수 있습니다. (현재: $HEAD_REPO:$HEAD_REF)"
             exit 1
           fi
           echo "develop → release ✅"
