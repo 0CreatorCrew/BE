@@ -10,13 +10,13 @@ from fastapi import APIRouter, Body, Depends, Path, status
 from fastapi.responses import StreamingResponse
 
 from app.api import sse
-from app.api.deps import CapaAgentServiceDep, CurrentProfileDep, get_person_id
+from app.api.deps import CapaAgentServiceDep, CapaServiceDep, CurrentProfileDep, get_person_id
 from app.core.exceptions import CapaInputError
+from app.schemas.capa import CapaReportResponse
 from app.schemas.capa_agent import ActionType, Stage
 from app.schemas.capa_review import (
     ActionReview,
     ApproveRequest,
-    CapaPlanResponse,
     CapaProgressEvent,
     CapaProgressResponse,
     CapaReviewResponse,
@@ -75,9 +75,9 @@ def _action(action_id: str) -> tuple[ActionType, int]:
     status_code=status.HTTP_202_ACCEPTED,
     summary="CAPA 작성 시작·이어 가기 (할 일이 남은 안만)",
     description=(
-        "보통은 자동으로 시작된다: RCA 보고서 승인(→ `CAPA 보고서 작성 중`) 뒤 초안 작성, "
-        "CAPA 보고서 승인(→ `CAPA 진행 중`, 조치 완료로 가정) 뒤 유효성 평가. "
-        "자동 시작이 실패했거나 작성이 깨졌을 때 이 API로 다시 시작한다. "
+        "`CAPA 보고서 작성 중`(RCA 보고서 승인 뒤)이면 초안·평가 계획을, "
+        "`CAPA 진행 중`(CAPA 보고서 승인 뒤, 조치 완료로 가정)이면 유효성 평가를 쓴다. "
+        "보고서 승인 API는 Agent를 시작하지 않으므로 화면이 이 API를 부른다. "
         "채택 원인 × CA·PA마다 할 일이 남은 안의 흐름을 백그라운드로 진행한다. "
         "새 안은 초안부터 쓰고, 작성에 실패한 안은 다시 쓰고, 저장된 승인·반려가 "
         "흐름에 반영되지 않았으면 그 결정으로 이어 간다. 흐름이 검토 이력과 "
@@ -192,22 +192,22 @@ async def reject_action(
 
 
 @router.post(
-    "/{incident_id}/agent/finalize",
+    "/{incident_id}",
     status_code=status.HTTP_201_CREATED,
-    summary="CAPA 확정 (담당자·부서·기한·합격기준 입력) → CAPA 보고서 초안",
+    summary="CAPA 보고서 생성 (담당자·부서·기한·합격기준 입력)",
     description=(
         "`CAPA 보고서 작성 중`에서 모든 채택 원인의 CA·PA가 초안·평가 계획 모두 승인된 뒤에만 "
-        "가능하다 (아니면 409). `capa_plan`과 `capa_action`을 한 번에 만든다 = CAPA 보고서 "
-        "초안 (`GET/PATCH /capa/{incident_id}`). 이어서 CAPA 보고서를 승인하면(`POST "
-        "/capa/{incident_id}/approve`) 조치 완료로 가정하고 유효성 평가가 자동으로 시작된다. "
-        "일탈 배치 다음 배치(같은 제품·공정, 최대 5개)의 수율로 유효 / 미흡 / 판단 보류를 "
-        "판정하고 검토 대기로 멈춘다 → `…/agent/actions/{action_id}/eval/approve`."
+        "가능하다 (아니면 409). 승인된 안과 요청의 담당자·부서·기한·합격기준으로 "
+        "`capa_plan`과 `capa_action`을 한 번에 만든다 = CAPA 보고서 초안. "
+        "응답은 `GET /capa/{incident_id}`와 같은 모양이다. 이후 저장·승인은 보고서 API로 한다."
     ),
 )
-async def finalize_capa(
+async def create_capa_report(
     incident_id: int,
     request: FinalizeRequest,
     service: CapaAgentServiceDep,
+    reports: CapaServiceDep,
     profile: CurrentProfileDep,
-) -> CapaPlanResponse:
-    return await service.finalize(incident_id, request, profile)
+) -> CapaReportResponse:
+    await service.finalize(incident_id, request, profile)
+    return await reports.get(incident_id, profile)

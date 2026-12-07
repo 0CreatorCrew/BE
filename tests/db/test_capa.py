@@ -675,11 +675,14 @@ async def test_finalize_creates_the_plan_and_actions_from_approved_versions(
 
 
 async def approve_capa_report(database: Database, service: CapaAgentService):
-    """보고서 화면의 CAPA 보고서 승인 (→ CAPA 진행 중, 커밋 뒤 CAPA Agent 자동 시작)."""
+    """보고서 화면의 CAPA 보고서 승인 (→ CAPA 진행 중) 뒤 화면이 CAPA Agent를 시작한다."""
     async with database.transaction() as session:
         version = (await session.get(IncidentReport, INCIDENT)).updated_at
-    reports = CapaService(database, capa_agent=service)
-    return await reports.approve(INCIDENT, ReportApproveRequest(version=version), QA)
+    approved = await CapaService(database).approve(
+        INCIDENT, ReportApproveRequest(version=version), QA
+    )
+    await service.start(INCIDENT, CapaStartRequest(), QA)
+    return approved
 
 
 async def test_capa_report_approval_evaluates_every_action_with_later_batches(
@@ -692,10 +695,9 @@ async def test_capa_report_approval_evaluates_every_action_with_later_batches(
     await approve_everything(service, runs, rca_id)
     await service.finalize(INCIDENT, finalize_request(), QA)
 
-    # CAPA 보고서 승인 = 조치 완료로 가정 → 유효성 평가가 자동으로 시작된다
+    # CAPA 보고서 승인 = 조치 완료로 가정 → 시작하면 유효성 평가를 쓴다
     approved = await approve_capa_report(database, service)
     assert approved.status == "CAPA 진행 중"
-    assert approved.capa_run is not None and approved.capa_error is None
     await runs.wait(rca_id)
 
     review = await service.get_review(INCIDENT)

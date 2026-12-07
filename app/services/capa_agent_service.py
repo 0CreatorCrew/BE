@@ -1,16 +1,17 @@
 """CAPA Agent 흐름 진행·검토(승인·반려)·확정·유효성 평가.
 
 보고서 관리(`app/services/report_workflow.py`)의 사건 상태를 따른다. 상태를 바꾸는 일은 보고서
-서비스가 하고, 이 서비스는 그 승인 뒤에 자동으로 불린다 (`start_after_approval`).
+서비스가 하고, 이 서비스는 상태를 바꾸지 않는다. 보고서 승인 API는 Agent를 시작하지 않는다
+(명세: RCA 보고서 승인은 CAPA 초안을 만들지 않는다) — 화면이 `POST /capa/{id}/agent`를 부른다.
 모든 동작은 이 배치의 품질 담당자만 할 수 있다 (403).
 
 ```
-[RCA 보고서 승인] → CAPA 보고서 작성 중 → (자동 시작)
+[RCA 보고서 승인] → CAPA 보고서 작성 중 → POST …/agent
 안 하나(원인 × CA/PA) = 흐름 그래프 thread 하나 (app/agents/capa/graph.py)
   초안 → 검토 대기 ─ 승인 → 평가 계획 → 검토 대기 ─ 승인 → 조치 대기
                 └ 반려(사유) → 다시 작성 (새 버전)
-POST finalize → 모든 안이 초안·평가 계획 승인 → capa_plan + capa_action (= CAPA 보고서 초안)
-[CAPA 보고서 승인] → CAPA 진행 중 (조치 완료로 가정) → (자동 시작)
+POST /capa/{id} → 모든 안이 초안·평가 계획 승인 → capa_plan + capa_action (= CAPA 보고서 초안)
+[CAPA 보고서 승인] → CAPA 진행 중 (조치 완료로 가정) → POST …/agent
   조치 대기 → 유효성 평가(조치 후 배치) → 검토 대기 ─ 승인 → 끝
   안 승인: capa_action 평가 결과·판정 + capa_eval_batch
   모든 안 승인: capa_effectiveness_review 초안 (종합 판정·근거 요약, 평가 의견은 사람이)
@@ -42,7 +43,6 @@ from app.agents.capa.state import CONTEXT_KEY
 from app.agents.capa.write import MAX_TOOL_CALLS_KEY
 from app.core.config import Settings
 from app.core.exceptions import (
-    AppError,
     CapaConflictError,
     CapaInputError,
     CapaNotFoundError,
@@ -413,8 +413,7 @@ class CapaAgentService:
     ) -> CapaRunAccepted:
         """할 일이 남은 안의 흐름을 백그라운드로 진행한다: 새 안은 초안부터, 작성에 실패해 멈춘
         안은 다시 쓰고, CAPA 보고서 승인 뒤(`CAPA 진행 중`, 조치 완료 가정) 조치 대기인 안은
-        유효성 평가를 쓰고, 어긋난 흐름·이력은 맞춘다 (`plan_flow`). 할 일이 없으면 409.
-        RCA 보고서 승인·CAPA 보고서 승인 뒤 자동으로 불린다."""
+        유효성 평가를 쓰고, 어긋난 흐름·이력은 맞춘다 (`plan_flow`). 할 일이 없으면 409."""
         person_id = profile.person_id
         self._agent_service.check_runnable(AGENT_ID, request.model)
         try:
@@ -451,21 +450,6 @@ class CapaAgentService:
             raise CapaConflictError(f"CAPA for incident {incident_id} is already running") from exc
         self._spawn(incident_id, accepted.rca_id, accepted.run, tasks, request.model, person_id)
         return accepted
-
-    async def start_after_approval(
-        self, incident_id: int, profile: UserProfile
-    ) -> tuple[CapaRunAccepted | None, str | None]:
-        """보고서 승인이 커밋된 뒤 자동 시작 (RCA 보고서 승인 → 초안, CAPA 보고서 승인 → 유효성
-        평가). 승인은 이미 커밋됐으므로 실패해도 예외를 올리지 않고 사유를 돌려준다
-        (`POST /capa/{incident_id}/agent`로 다시 시작)."""
-        try:
-            return await self.start(incident_id, CapaStartRequest(), profile), None
-        except AppError as exc:
-            logger.warning(
-                "capa auto start failed",
-                extra={"incident_id": incident_id, "error_type": type(exc).__name__},
-            )
-            return None, str(exc)
 
     def _spawn(
         self,

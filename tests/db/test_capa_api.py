@@ -33,6 +33,7 @@ from tests.db.test_capa import (
 pytestmark = pytest.mark.anyio
 
 BASE = f"/api/v1/capa/{INCIDENT}/agent"
+REPORT = f"/api/v1/capa/{INCIDENT}"
 
 
 @pytest.fixture(autouse=True)
@@ -82,7 +83,7 @@ async def test_every_endpoint_needs_a_login(
         client.post(
             action_url("CA", 1, "draft", "reject"), json={"expected_revision": 1, "reason": "x"}
         ),
-        client.post(f"{BASE}/finalize", json={"actions": []}),
+        client.post(REPORT, json={"actions": []}),
     ]
     for call in calls:
         assert (await call).status_code == 401
@@ -161,7 +162,7 @@ async def test_start_review_approve_reject_and_finalize_over_http(
             for t in TYPES
         ]
     }
-    assert (await client.post(f"{BASE}/finalize", json=body)).status_code == 409
+    assert (await client.post(REPORT, json=body)).status_code == 409
 
     for stage in ("draft", "plan"):  # 초안을 승인해야 평가 계획이 생긴다
         for cause_no in CAUSES:
@@ -177,12 +178,18 @@ async def test_start_review_approve_reject_and_finalize_over_http(
                     assert ok.status_code == 200, ok.text
                     await capa_runs.wait(rca_id)
 
-    assert (await client.post(f"{BASE}/finalize", json={"actions": []})).status_code == 422
-    done = await client.post(f"{BASE}/finalize", json=body)
+    assert (await client.post(REPORT, json={"actions": []})).status_code == 422
+    done = await client.post(REPORT, json=body)
     assert done.status_code == 201, done.text
-    assert done.json()["capa_no"] == "CAPA-2021-0102-850" and done.json()["owner_id"] == REVIEWER
+    report = done.json()  # CAPA 보고서 조회(GET /capa/{id})와 같은 모양
+    assert report["capa_no"] == "CAPA-2021-0102-850" and report["status"] == "CAPA 보고서 작성 중"
+    assert report["sections"]["plan"]["owner"]["person_id"] == REVIEWER
+    assert [a["action_id"] for a in report["sections"]["plan"]["actions"]] == [
+        "CA-R1-01", "PA-R1-01", "CA-R2-01", "PA-R2-01",
+    ]  # fmt: skip
+    assert (await client.get(REPORT)).json()["version"] == report["version"]
     assert (await client.get(BASE)).json()["capa_no"] == "CAPA-2021-0102-850"
-    assert (await client.post(f"{BASE}/finalize", json=body)).status_code == 409
+    assert (await client.post(REPORT, json=body)).status_code == 409
     assert (await client.post(BASE)).status_code == 409  # 확정 뒤 조치 대기 (CAPA 보고서 승인 전)
 
 

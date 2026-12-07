@@ -92,7 +92,11 @@ def test_user_session_migration_preserves_existing_rows(postgres_url: URL) -> No
         conn.execute("CREATE TEMP TABLE chat_thread (user_id varchar(100))")
         conn.execute("INSERT INTO people VALUES (1), (2)")
         conn.execute("INSERT INTO chat_thread VALUES ('1')")
-        conn.execute(migration.read_text())
+        # psql 메타 명령(`\set ON_ERROR_STOP on` 등)은 SQL이 아니라 서버로 보내지 않는다.
+        sql = "\n".join(
+            line for line in migration.read_text().splitlines() if not line.startswith("\\")
+        )
+        conn.execute(sql)
         assert (
             conn.execute("SELECT login_id, pwd_hash FROM people").fetchall() == [(None, None)] * 2
         )
