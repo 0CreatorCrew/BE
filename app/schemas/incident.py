@@ -11,6 +11,8 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
 from app.core.llm_models import AllModelEnum
+from app.core.timezone import to_naive_kst
+from app.schemas.base import CustomModel
 from app.schemas.rca import RcaRunAccepted
 
 type IncidentSortKey = Literal[
@@ -45,7 +47,7 @@ class Assignee(BaseModel):
     person_name: str | None
 
 
-class IncidentListItem(BaseModel):
+class IncidentListItem(CustomModel):
     incident_id: int
     incident_no: str
     incident_type: str = Field(description="저장값 (수율 이상 | 수율 일탈)")
@@ -132,7 +134,7 @@ class IncidentLossItem(BaseModel):
     loss_mass_kg: Decimal = Field(ge=0, max_digits=10, decimal_places=2)
 
 
-class IncidentBasicSection(BaseModel):
+class IncidentBasicSection(CustomModel):
     """1 기본정보."""
 
     filled: bool
@@ -188,7 +190,7 @@ class IncidentQualitySection(BaseModel):
     initial_assessment: str | None
 
 
-class IncidentActionSection(BaseModel):
+class IncidentActionSection(CustomModel):
     """5 초기 조치 및 담당자, 실시 현황."""
 
     filled: bool
@@ -209,7 +211,7 @@ class IncidentReportSections(BaseModel):
     initial_action: IncidentActionSection
 
 
-class IncidentReportResponse(BaseModel):
+class IncidentReportResponse(CustomModel):
     incident_id: int
     incident_no: str
     status: str
@@ -225,10 +227,8 @@ class IncidentReportResponse(BaseModel):
 
 
 def naive(value: object) -> object:
-    """DB 열은 tz 없는 TIMESTAMP다. 시간대가 붙어 와도 벽시계 값만 쓴다 (version 비교와 같음)."""
-    if isinstance(value, datetime) and value.tzinfo is not None:
-        return value.replace(tzinfo=None)
-    return value
+    """DB 열은 tz 없는 TIMESTAMP(KST)다. 시간대가 붙어 오면 KST로 바꾼 뒤 뗀다."""
+    return to_naive_kst(value) if isinstance(value, datetime) else value
 
 
 class ReportUpdate(BaseModel):
@@ -280,7 +280,7 @@ class IncidentApproveRequest(ReportApproveRequest):
     )
 
 
-class IncidentApproveResponse(BaseModel):
+class IncidentApproveResponse(CustomModel):
     """승인 결과. 승인은 커밋된 뒤 RCA를 시작하므로, RCA 시작이 실패해도 승인은 유지된다."""
 
     incident_id: int

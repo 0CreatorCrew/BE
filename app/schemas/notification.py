@@ -10,6 +10,9 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from app.core.timezone import to_naive_kst
+from app.schemas.base import CustomModel
+
 type YieldNotificationType = Literal["수율 일탈", "수율 이상"]
 """수율 감지 알림 저장값 (incident_report.incident_type과 같은 값)."""
 
@@ -42,7 +45,8 @@ class YieldEventRequest(BaseModel):
         description="감지에 적용한 하한(%). 생략하면 제조지시서 공정 기준(mo_step) 하한",
     )
     detected_at: datetime | None = Field(
-        default=None, description="감지 일시 (알림 발생 시각). 생략하면 서버 시각"
+        default=None,
+        description="감지 일시 (알림 발생 시각). 시간대가 없으면 KST. 생략하면 서버 시각",
     )
     recipient_ids: list[int] = Field(
         min_length=1, max_length=100, description="수신자 ID (people.person_id)"
@@ -52,6 +56,11 @@ class YieldEventRequest(BaseModel):
     @classmethod
     def _dedupe(cls, ids: list[int]) -> list[int]:
         return list(dict.fromkeys(ids))
+
+    @field_validator("detected_at")
+    @classmethod
+    def _naive_kst(cls, value: datetime | None) -> datetime | None:
+        return to_naive_kst(value) if value is not None else None
 
 
 class NotificationTarget(BaseModel):
@@ -75,7 +84,7 @@ class YieldDetail(BaseModel):
     unit: Literal["%p"] = "%p"
 
 
-class NotificationItem(BaseModel):
+class NotificationItem(CustomModel):
     notification_id: int
     recipient_id: int
     notification_type: NotificationType

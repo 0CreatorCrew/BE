@@ -13,7 +13,7 @@ RCA 재실행이 알림을 바꾸지 않는 것은 `tests/db/test_rca.py::test_r
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import aclosing
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from httpx import AsyncClient
@@ -145,8 +145,22 @@ async def test_trend_then_deviation_are_two_and_redetection_keeps_them(
     for recipient in (A, B):
         items = (await _list(client, recipient))["items"]
         assert [n["type_label"] for n in items] == ["수율 일탈", "이상 추세"]  # 최신순
-        assert items[1]["created_at"] == "2021-01-21T12:00:00"
+        assert items[1]["created_at"] == "2021-01-21T12:00:00+09:00"
         assert items[1]["yield_detail"]["shortfall"] is None
+
+
+async def test_times_are_kst_whoever_writes_them(client: AsyncClient, database: Database) -> None:
+    """감지 모듈이 준 시각(UTC)도, DB가 찍는 시각도 같은 KST로 저장하고 +09:00을 붙여 준다."""
+    await _prepare(database)
+    await _notify(client, _event("수율 이상", detected_at="2021-01-21T03:00:00Z"))
+    before = datetime.now(UTC)
+    await _notify(client, _event())
+
+    deviation, trend = (await _list(client, A))["items"]
+    assert trend["created_at"] == "2021-01-21T12:00:00+09:00"
+    assert deviation["created_at"].endswith("+09:00")
+    created_at = datetime.fromisoformat(deviation["created_at"])
+    assert abs(created_at - before) < timedelta(minutes=1)
 
 
 async def test_later_keeps_unread_and_read_is_recorded_once(

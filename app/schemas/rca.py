@@ -12,6 +12,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 from app.core.llm_models import AllModelEnum
+from app.schemas.base import CustomModel
 from app.schemas.investigation import AgentStep, Category6M, SourceSystem
 from app.schemas.rca_agent import ReviewStatus, SimilarCase, WhyStep
 
@@ -40,7 +41,7 @@ class RcaStartRequest(BaseModel):
     )
 
 
-class RcaRun(BaseModel):
+class RcaRun(CustomModel):
     run_id: UUID
     run_no: int
     status: RunStatus

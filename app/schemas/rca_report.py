@@ -14,12 +14,13 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from app.schemas.base import CustomModel
 from app.schemas.incident import PersonRef, ReportDocument, ReportUpdate
 
 type FieldState = Literal["editable", "edited", "locked"]
 
 
-class ReportField(BaseModel):
+class ReportField(CustomModel):
     key: str = Field(description="칸 키 (저장 요청의 `fields` 키)")
     value: str | None
     state: FieldState
@@ -27,7 +28,7 @@ class ReportField(BaseModel):
     edited_at: datetime | None = None
 
 
-class RcaBasicSection(BaseModel):
+class RcaBasicSection(CustomModel):
     """1 조사 기본정보."""
 
     filled: bool
@@ -125,7 +126,7 @@ class RcaReportSections(BaseModel):
     undetermined: RcaUndeterminedSection
 
 
-class RcaReportResponse(BaseModel):
+class RcaReportResponse(CustomModel):
     incident_id: int
     incident_no: str
     rca_id: int

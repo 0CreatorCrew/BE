@@ -20,6 +20,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from app.core.exceptions import PermissionDeniedError, ReportConflictError
+from app.core.timezone import to_naive_kst
 from app.schemas.auth import UserProfile
 from app.schemas.incident import ReportDocument, ReportKind, StageState
 
@@ -180,7 +181,7 @@ def require_status(status: str, step: Step, what: str) -> None:
 
 def require_version(expected: datetime, actual: datetime) -> None:
     """낙관적 잠금. 화면이 읽은 version(incident_report.updated_at)이 지금 값과 같아야 한다."""
-    if expected.replace(tzinfo=None) != actual.replace(tzinfo=None):
+    if to_naive_kst(expected) != to_naive_kst(actual):
         raise ReportConflictError("The report was changed by someone else; reload it and try again")
 
 

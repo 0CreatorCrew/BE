@@ -1,10 +1,11 @@
 """보고서 워크플로 규칙 (상태 전이·권한·버전·화면 문구). DB 불필요."""
 
-from datetime import datetime
+from datetime import UTC, datetime
 
 import pytest
 
 from app.core.exceptions import PermissionDeniedError, ReportConflictError
+from app.core.timezone import KST
 from app.models.incident import INCIDENT_STATUSES
 from app.schemas.auth import UserProfile
 from app.services import report_workflow as wf
@@ -64,6 +65,11 @@ def test_status_and_version_checks() -> None:
     wf.require_version(at, at)
     with pytest.raises(ReportConflictError):
         wf.require_version(at, at.replace(microsecond=0))
+    # 응답의 +09:00을 그대로 보내도, 같은 순간을 UTC로 바꿔 보내도 같은 버전이다
+    wf.require_version(at.replace(tzinfo=KST), at)
+    wf.require_version(at.replace(tzinfo=KST).astimezone(UTC), at)
+    with pytest.raises(ReportConflictError):
+        wf.require_version(at.replace(tzinfo=UTC), at)
 
 
 def test_can_do_matches_checks() -> None:

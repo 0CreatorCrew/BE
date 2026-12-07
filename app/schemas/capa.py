@@ -8,6 +8,7 @@ from decimal import Decimal
 
 from pydantic import BaseModel, Field
 
+from app.schemas.base import CustomModel
 from app.schemas.incident import PersonRef, ReportDocument, ReportUpdate
 
 
@@ -72,7 +73,7 @@ class CapaTrackingSection(BaseModel):
     actions: list[CapaActionTracking]
 
 
-class EffectivenessSummary(BaseModel):
+class EffectivenessSummary(CustomModel):
     """3 유효성 평가 및 종결 (요약, 읽기 전용). 평가는 유효성 평가 보고서에서 한다."""
 
     status_label: str
@@ -88,7 +89,7 @@ class CapaReportSections(BaseModel):
     effectiveness: EffectivenessSummary
 
 
-class CapaReportResponse(BaseModel):
+class CapaReportResponse(CustomModel):
     incident_id: int
     capa_id: int
     capa_no: str
@@ -123,7 +124,7 @@ class CapaReportUpdate(ReportUpdate):
     actions: list[CapaActionUpdate] = Field(default_factory=list, max_length=40)
 
 
-class EvalBatch(BaseModel):
+class EvalBatch(CustomModel):
     """조치 후 평가 배치 (후속 배치)."""
 
     order_id: int

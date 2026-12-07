@@ -17,6 +17,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.llm_models import OpenAIModelName
+from app.schemas.base import CustomModel
 
 MAX_CONTEXT_BATCHES = 10
 MAX_RECENT_SOURCES = 5
@@ -147,7 +148,7 @@ class ChatThreadCreate(BaseModel):
     )
 
 
-class ChatThreadResponse(BaseModel):
+class ChatThreadResponse(CustomModel):
     model_config = ConfigDict(from_attributes=True)
 
     thread_id: uuid.UUID

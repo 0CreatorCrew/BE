@@ -61,7 +61,8 @@ FROM mode
 \endif
 BEGIN;
 SET LOCAL search_path = pg_temp, public;
-SET LOCAL TIME ZONE 'UTC';
+-- CURRENT_TIMESTAMP로 찍는 알림·발생보고서 시각을 CSV 공장 기록·API와 같은 KST로 저장한다.
+SET LOCAL TIME ZONE 'Asia/Seoul';
 SELECT pg_advisory_xact_lock(hashtextextended('powder_trace.seed', 0));
 
 -- 배치별 고정 시나리오. last_seq: CSV 마지막 타정 순번, alerts: 하한 미달이면 일탈 알림, incident_no: 발생보고서 번호,
