@@ -11,12 +11,14 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import delete, func, insert, select, text, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.models import (
     CapaActionRevision,
     CapaAgentRun,
     CapaPlan,
     IncidentReport,
+    People,
     RcaAgentRun,
     RcaDataSource,
     RcaFiveWhy,
@@ -110,6 +112,41 @@ class RcaRepository(AgentRunRepository):
     async def edited_field_keys(self, rca_id: int) -> set[str]:
         stmt = select(RcaReportFieldEdit.field_key).where(RcaReportFieldEdit.rca_id == rca_id)
         return set(await self._session.scalars(stmt))
+
+    async def list_field_edits(self, rca_id: int) -> list[dict[str, Any]]:
+        """사람이 고친 칸 (칸 키, 고친 사람 이름, 일시)."""
+        e = RcaReportFieldEdit
+        stmt = (
+            select(e.field_key, e.editor_id, e.edited_at, People.person_name)
+            .join(People, People.person_id == e.editor_id)
+            .where(e.rca_id == rca_id)
+        )
+        return [dict(r) for r in (await self._session.execute(stmt)).mappings()]
+
+    async def record_field_edits(self, rca_id: int, keys: Iterable[str], editor_id: int) -> None:
+        """고친 칸 기록. 이미 있으면 고친 사람·일시만 바꾼다."""
+        rows = [{"rca_id": rca_id, "field_key": k, "editor_id": editor_id} for k in keys]
+        if not rows:
+            return
+        stmt = pg_insert(RcaReportFieldEdit).values(rows)
+        stmt = stmt.on_conflict_do_update(
+            constraint="rca_report_field_edit_pkey",
+            set_={"editor_id": stmt.excluded.editor_id, "edited_at": func.localtimestamp()},
+        )
+        await self._session.execute(stmt)
+
+    async def update_report_fields(self, rca_id: int, values: dict[str, Any]) -> None:
+        if values:
+            await self._session.execute(
+                update(RcaReport).where(RcaReport.rca_id == rca_id).values(**values)
+            )
+
+    async def update_cause_desc(self, rca_id: int, cause_no: int, cause_desc: str) -> None:
+        await self._session.execute(
+            update(RcaRootCause)
+            .where(RcaRootCause.rca_id == rca_id, RcaRootCause.cause_no == cause_no)
+            .values(cause_desc=cause_desc)
+        )
 
     async def save_report(
         self,

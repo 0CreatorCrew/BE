@@ -22,8 +22,12 @@ from app.core.exceptions import (
     ModelNotAvailableError,
     NotFoundError,
     NotificationInputError,
+    PermissionDeniedError,
     RcaConflictError,
     RcaInputError,
+    ReportConflictError,
+    ReportIncompleteError,
+    ReportInputError,
     ReservedConfigKeyError,
     StatsInputError,
     VectorStoreNotConfiguredError,
@@ -35,6 +39,7 @@ logger = logging.getLogger(__name__)
 # 하위 클래스는 MRO를 따라 가장 가까운 상위 클래스의 status를 쓴다 (예: ProductNotFoundError → 404).
 _STATUS_BY_ERROR: dict[type[AppError], int] = {
     AuthenticationError: status.HTTP_401_UNAUTHORIZED,
+    PermissionDeniedError: status.HTTP_403_FORBIDDEN,
     NotFoundError: status.HTTP_404_NOT_FOUND,
     AgentNotFoundError: status.HTTP_404_NOT_FOUND,
     AgentNotReadyError: status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -46,6 +51,9 @@ _STATUS_BY_ERROR: dict[type[AppError], int] = {
     RcaConflictError: status.HTTP_409_CONFLICT,
     CapaConflictError: status.HTTP_409_CONFLICT,
     ChatThreadBusyError: status.HTTP_409_CONFLICT,
+    ReportConflictError: status.HTTP_409_CONFLICT,
+    ReportIncompleteError: status.HTTP_422_UNPROCESSABLE_CONTENT,
+    ReportInputError: status.HTTP_422_UNPROCESSABLE_CONTENT,
     RcaInputError: status.HTTP_422_UNPROCESSABLE_CONTENT,
     CapaInputError: status.HTTP_422_UNPROCESSABLE_CONTENT,
     NotificationInputError: status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -62,7 +70,10 @@ def _status_for(exc: Exception) -> int:
 
 
 async def _handle_app_error(request: Request, exc: Exception) -> JSONResponse:
-    return JSONResponse(status_code=_status_for(exc), content={"detail": str(exc)})
+    content: dict[str, object] = {"detail": str(exc)}
+    if isinstance(exc, ReportIncompleteError):
+        content["missing_fields"] = exc.missing_fields
+    return JSONResponse(status_code=_status_for(exc), content=content)
 
 
 async def _handle_db_operational_error(request: Request, exc: Exception) -> JSONResponse:

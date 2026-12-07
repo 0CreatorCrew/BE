@@ -16,7 +16,7 @@ uv sync
 # 2. 환경변수 설정 (POSTGRES_PASSWORD는 로컬용으로 아무 값이나 지정)
 cp .env.example .env
 
-# 3. 로컬 PostgreSQL 18 기동 (첫 기동 시 data/schema.sql로 테이블 45개 생성)
+# 3. 로컬 PostgreSQL 18 기동 (첫 기동 시 data/schema.sql로 테이블 46개 생성)
 docker compose up -d
 
 # 4. 개발 서버 실행
@@ -63,9 +63,27 @@ LANGSMITH_API_KEY=lsv2_...
 | 로컬 재생성 | `docker compose down -v && docker compose up -d` (**데이터 삭제**) |
 | RDS | `psql "host=<endpoint> dbname=<db> user=<user> sslmode=require" -v ON_ERROR_STOP=1 -f data/schema.sql` (빈 DB에 1회) |
 
+시연용 배치 데이터를 적재하려면 스키마를 적용한 빈 DB에 저장소 루트에서 `psql -X -h localhost -U p8_3 -d p8_3 -f data/dump.sql`을 한 번 실행합니다. 제품 17의 716·717·718번 배치와 제품 13의 850·851·852번 배치를 [data/csv](data/csv)에서 읽습니다.
+
 배포 환경 `.env`/환경변수: `POSTGRES_HOST`(RDS 엔드포인트), `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_SSLMODE=require`
 
 스키마 변경 절차: ERDCloud → `data/schema.sql` → `app/models/` → `uv run pytest tests/db` (SQL과 ORM 일치 검사). 데이터가 있는 RDS에는 별도 `ALTER` 스크립트로 반영합니다.
+
+### 타정 시나리오 실행
+
+시나리오 계정 인증을 위해 저장소 루트에서 `uv sync`를 실행합니다. Bash에서는 아래 함수를 사용하면 실행할 때마다 시나리오 계정 비밀번호를 숨겨 입력할 수 있습니다.
+
+```bash
+powder_psql() (
+    printf '계정 비밀번호: ' >&2
+    IFS= read -rs POWDER_TRACE_PASSWORD || return 1
+    printf '\n' >&2
+    export POWDER_TRACE_PASSWORD
+    psql -X -h localhost -U p8_3 -d p8_3 "$@"
+)
+```
+
+계정 등록과 조회 예시는 [선행 정상 배치](data/powder_trace/01_normal_716_850.sql)와 [후속 정상 배치](data/powder_trace/03_normal_718_852.sql) 파일 첫머리에 있습니다.
 
 ## Product API (샘플 도메인)
 
@@ -184,7 +202,39 @@ data: {"type":"notification","content":{"notification_id":3,"recipient_id":7,"ty
 ```
 
 - 나중에 보기·알림 센터 닫기는 API를 부르지 않습니다 (알림 상태 유지).
+- RCA 보고서를 품질 담당자에게 보내면 담당 QA에게 `RCA 보고서`(화면 이름 `RCA 보고서 검토 요청`) 알림이 같은 목록·SSE로 갑니다.
 - 이미 데이터가 있는 DB에는 `data/alter/2026-12-04_notification.sql`을 적용합니다.
+
+## Reports API (보고서 관리)
+
+배치(사건)별 발생보고서 → RCA → CAPA → 유효성 평가 → 완료보고서의 상세·편집·승인입니다. 모두 로그인이 필요하고,
+저장·승인은 **그 배치의 담당자**(`incident_report.engineer_id` 공정 엔지니어 / `qa_id` 품질 담당자)만 할 수 있습니다.
+상태 전이·권한 규칙은 [AGENTS.md](AGENTS.md)의 "Reports" 참고.
+
+| Method | Path | 설명 |
+|---|---|---|
+| GET | `/api/v1/incidents` | 내가 담당한 사건 목록. `status`·`incident_type`·`product_code`(여러 개), `pending_only`, `q`(문서·배치 번호), `sort`·`order`, `limit`·`offset` |
+| GET | `/api/v1/incidents/summary` | 역할별 처리 대기 카드 (대기/전체) |
+| GET | `/api/v1/incidents/{id}/lifecycle` | 수율 대시보드 단계(일탈 발생·RCA·CAPA·일탈 완료)·보고서 5종 상태·CAPA 요약 |
+| GET · PATCH | `/api/v1/incidents/{id}/report` | 발생보고서 상세 · 부분 저장 (공정 엔지니어) |
+| POST | `/api/v1/incidents/{id}/approve` | 발생보고서 승인 → RCA 자동 시작 (202, 시작 실패는 `rca_error`) |
+| GET · PATCH | `/api/v1/rca/{id}/report` | RCA 보고서 상세(칸별 editable·edited·locked) · 편집 (공정 엔지니어) |
+| POST | `/api/v1/rca/{id}/report/submit` | 품질 담당자에게 보내기 (담당 QA에게 알림) |
+| POST | `/api/v1/rca/{id}/report/approve` | RCA 승인 (품질 담당자) → CAPA 보고서 작성 중 |
+| GET · PATCH | `/api/v1/capa/{id}` | CAPA 보고서 상세 · 편집 (품질 담당자, 초안이 없으면 404) |
+| POST | `/api/v1/capa/{id}/approve` | CAPA 작성 완료 → CAPA 진행 중 |
+| GET | `/api/v1/capa/{id}/actions` · `/actions/{action_id}` | 조치 이행 기록 (`CA-R1-01` 등) |
+| GET · PATCH | `/api/v1/capa/{id}/effectiveness` | 유효성 평가 (수율 차트·지표 카드·근거) · 임시 저장 |
+| POST | `/api/v1/capa/{id}/effectiveness/approve` | 평가 완료 (조치가 모두 완료여야 함) → 완료보고서 초안 |
+| GET · PATCH | `/api/v1/completion/{id}` | 완료보고서 상세 · QA 검토 편집 |
+| POST | `/api/v1/completion/{id}/approve` | 작성 완료 → 사건 종결 |
+
+- 저장·승인 body에는 상세 응답의 `version`을 그대로 보냅니다. 다른 사람이 먼저 저장했으면 409 → 다시 읽고 재시도합니다.
+  저장(`PATCH`)은 보낸 칸 중 바뀐 칸만 씁니다.
+- 오류: 401 미로그인, 403 역할·담당자 아님, 404 없는 사건·보고서, 409 상태가 맞지 않음·중복 승인·버전 충돌,
+  422 입력 오류·필수 칸 누락(body `missing_fields`).
+- 이미 데이터가 있는 DB에는 `data/alter/2026-12-06_report_workflow.sql`을 적용하고, 진행 중인 사건마다
+  `engineer_id`·`qa_id`를 채웁니다 (비어 있으면 아무도 저장·승인할 수 없음).
 
 ## Test / Lint
 
@@ -216,12 +266,15 @@ app/
 │       ├── agents.py # /api/v1/agents
 │       ├── chat.py   # /api/v1/chat/threads (대화, 질문 SSE)
 │       ├── notifications.py # /api/v1/notifications (알림 생성·목록·읽음·SSE)
-│       ├── rca.py    # /api/v1/rca
+│       ├── rca.py    # /api/v1/rca (실행·진행·결과, RCA 보고서)
+│       ├── incidents.py # /api/v1/incidents (보고서 목록·카드·라이프사이클, 발생보고서)
+│       ├── capa.py   # /api/v1/capa (CAPA 보고서, 조치 이행 기록, 유효성 평가)
+│       ├── completion.py # /api/v1/completion (완료보고서, 사건 종결)
 │       └── products.py # /api/v1/products
 ├── services/         # [Business] 도메인 로직
 ├── agents/           # [Agent] LangGraph 레지스트리, 대화 메모리, 메시지 변환
 ├── repositories/     # [Data Access] DB 쿼리 (AsyncSession은 여기서만)
-├── models/           # ORM 모델 45개 (data/schema.sql을 따름)
+├── models/           # ORM 모델 46개 (data/schema.sql을 따름)
 ├── schemas/          # Pydantic 요청/응답 DTO
 └── db/               # Base, Database(engine / 요청 단위 세션)
 data/schema.sql         # PostgreSQL DDL 정본

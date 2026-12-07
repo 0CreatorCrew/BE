@@ -7,6 +7,7 @@
 -- RDS : psql "host=... dbname=... user=... sslmode=require" -v ON_ERROR_STOP=1 -f data/schema.sql
 
 BEGIN;
+SET LOCAL search_path = public;
 
 -- 제품 정보
 CREATE TABLE product (
@@ -498,12 +499,16 @@ CREATE TABLE incident_report (
     approved_at TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
     approver_id INTEGER,
+    engineer_id INTEGER,
+    qa_id INTEGER,
     CONSTRAINT incident_report_pkey PRIMARY KEY (incident_id),
     CONSTRAINT incident_report_reporter_id_fkey FOREIGN KEY (reporter_id) REFERENCES people (person_id),
     CONSTRAINT incident_report_initial_action_person_id_fkey FOREIGN KEY (initial_action_person_id) REFERENCES people (person_id),
     CONSTRAINT incident_report_step_no_fkey FOREIGN KEY (step_no, order_id) REFERENCES br_step (step_no, order_id),
     CONSTRAINT incident_report_equipment_id_fkey FOREIGN KEY (equipment_id) REFERENCES equipment (equipment_id),
     CONSTRAINT incident_report_approver_id_fkey FOREIGN KEY (approver_id) REFERENCES people (person_id),
+    CONSTRAINT incident_report_engineer_id_fkey FOREIGN KEY (engineer_id) REFERENCES people (person_id),
+    CONSTRAINT incident_report_qa_id_fkey FOREIGN KEY (qa_id) REFERENCES people (person_id),
     CONSTRAINT incident_report_incident_no_key UNIQUE (incident_no),
     CONSTRAINT incident_report_incident_type_check CHECK (incident_type IN ('수율 이상', '수율 일탈')),
     CONSTRAINT incident_report_yield_calc_basis_check CHECK (yield_calc_basis IN ('MASS', 'COUNT')),
@@ -544,6 +549,8 @@ COMMENT ON COLUMN incident_report.status IS '진행 상태. 사건 전체 진행
 COMMENT ON COLUMN incident_report.approved_at IS '승인 일시. 발생보고서 승인 일시. NULL이면 승인 전';
 COMMENT ON COLUMN incident_report.updated_at IS '최근 갱신 일시. 수정 시 앱에서 갱신';
 COMMENT ON COLUMN incident_report.approver_id IS '승인자 ID. 발생보고서 승인자 ID. NULL이면 승인 전';
+COMMENT ON COLUMN incident_report.engineer_id IS '담당 공정 엔지니어 ID. 이 배치의 발생보고서 승인·RCA 보고서 편집과 발송을 맡는다. 발생보고서를 만드는 쪽(수율 감지)이 채운다. NULL이면 아무도 승인할 수 없음';
+COMMENT ON COLUMN incident_report.qa_id IS '담당 품질 담당자 ID. 이 배치의 RCA 보고서 승인·CAPA·유효성 평가·완료보고서를 맡고 RCA 발송 알림을 받는다. 발생보고서를 만드는 쪽(수율 감지)이 채운다';
 
 -- 발생보고서별 손실 내역
 CREATE TABLE incident_loss (
@@ -966,6 +973,29 @@ COMMENT ON COLUMN capa_action_revision.run_id IS '이 행을 만든 CAPA Agent �
 COMMENT ON COLUMN capa_action_revision.reviewer_id IS '승인·반려한 사람 ID. Agent가 만든 검토 대기 행은 NULL';
 COMMENT ON COLUMN capa_action_revision.recorded_at IS '기록 일시';
 
+-- CAPA 유효성 평가
+CREATE TABLE capa_effectiveness_review (
+    capa_id INTEGER NOT NULL,
+    evidence_summary TEXT,
+    review_opinion TEXT,
+    overall_judgment VARCHAR(10),
+    reviewer_id INTEGER,
+    approved_at TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    CONSTRAINT capa_effectiveness_review_pkey PRIMARY KEY (capa_id),
+    CONSTRAINT capa_effectiveness_review_capa_id_fkey FOREIGN KEY (capa_id) REFERENCES capa_plan (capa_id),
+    CONSTRAINT capa_effectiveness_review_reviewer_id_fkey FOREIGN KEY (reviewer_id) REFERENCES people (person_id),
+    CONSTRAINT capa_effectiveness_review_overall_judgment_check CHECK (overall_judgment IN ('효과적', '미흡', '추가 관찰'))
+);
+COMMENT ON TABLE capa_effectiveness_review IS 'CAPA 유효성 평가. CAPA 1건당 1건 (보고서 단위). 조치별 평가 칸(capa_action.eval_result 등)과 별개로 QA 담당자의 종합 평가를 기록';
+COMMENT ON COLUMN capa_effectiveness_review.capa_id IS 'CAPA ID. PK: CAPA 1건당 유효성 평가 1건';
+COMMENT ON COLUMN capa_effectiveness_review.evidence_summary IS '평가 근거 요약';
+COMMENT ON COLUMN capa_effectiveness_review.review_opinion IS '평가 의견. 유효성 평가 완료 전에 앱에서 필수 확인';
+COMMENT ON COLUMN capa_effectiveness_review.overall_judgment IS '종합 판정. CHECK IN (효과적, 미흡, 추가 관찰). 유효성 평가 완료 전에 앱에서 필수 확인';
+COMMENT ON COLUMN capa_effectiveness_review.reviewer_id IS '평가자 ID. 마지막으로 저장하거나 완료한 품질 담당자';
+COMMENT ON COLUMN capa_effectiveness_review.approved_at IS '유효성 평가 완료 일시. NULL이면 임시 저장 상태';
+COMMENT ON COLUMN capa_effectiveness_review.updated_at IS '최근 갱신 일시. 수정 시 앱에서 갱신';
+
 -- 제조기록서별 타정기 운전 기록
 CREATE TABLE br_tableting_log (
     sample_seq INTEGER NOT NULL,
@@ -1189,7 +1219,7 @@ CREATE TABLE notification (
 );
 COMMENT ON TABLE notification IS '알림';
 COMMENT ON COLUMN notification.notification_id IS '알림 ID';
-COMMENT ON COLUMN notification.notification_type IS '알림 유형. incident_report.incident_type과 같은 값 (수율 이상 / 수율 일탈). 화면 이름은 수율 이상 → 이상 추세';
+COMMENT ON COLUMN notification.notification_type IS '알림 유형. 수율 감지: incident_report.incident_type과 같은 값 (수율 이상 / 수율 일탈). 보고서: RCA 보고서 (공정 엔지니어가 품질 담당자에게 발송). 화면 이름은 수율 이상 → 이상 추세';
 COMMENT ON COLUMN notification.title IS '제목';
 COMMENT ON COLUMN notification.summary IS '한 줄 설명';
 COMMENT ON COLUMN notification.created_at IS '생성 일시';

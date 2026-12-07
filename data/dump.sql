@@ -1,477 +1,933 @@
--- 기존 CreatorCrew DB에 ERD 변경을 적용한다. PostgreSQL 18.
--- 35개 테이블의 초기 스키마와 ERD를 일부 적용한 기존 볼륨에서 실행할 수 있다.
--- 기존 제품에 product_code가 비어 있으면 실제 제품 코드를 채운 후 실행한다.
+-- CSV 검증과 실제 DB 적재를 담당한다. 기본은 여섯 배치 전체, 단계 실행 시에는 지정된 배치만 한 번에 커밋한다.
+-- docker compose up -d로 띄운 로컬 DB(.env의 POSTGRES_*)에 data 폴더에서 psql -X -h localhost -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f dump.sql. 단계별 실행은 -v stage=1, 2, 3 중 하나를 지정한다.
+-- 716~718(제품 17)·850~852(제품 13) 시연 시나리오 전용이다. 단계별 배치와 배치별 시나리오(알림·사건·비교 배치·용기 목록)는
+-- 아래 단계 정의와 seed_batch_spec에 모여 있다.
+-- 선택 변수(-v): stage=1|2|3 단계별 적재, batch_no=<번호> 배치 하나만, audit_only=1 쓰기 없이 CSV와 DB 대조,
+-- backfill_missing=1 이미 적재된 배치에 빠진 기록(IPC·타정 요약)을 채우고 사건 초안의 빈 칸을 보충한다
+-- (backfill_missing_ipc는 이전 이름이라 같은 뜻으로 받는다). 모두 생략하면 여섯 배치 전체를 적재한다.
+\set ON_ERROR_STOP on
+\set seed_verifier_id -71602
+\set seed_equipment_name '테스트 타정기'
+\if :{?stage}
+\else
+    \set stage all
+\endif
+\if :{?audit_only}
+\else
+    \set audit_only false
+\endif
+\if :{?backfill_missing}
+\elif :{?backfill_missing_ipc}
+    \set backfill_missing :backfill_missing_ipc
+\else
+    \set backfill_missing false
+\endif
+WITH mode AS (
+    SELECT CASE WHEN :'audit_only'::boolean THEN 'audit'
+                WHEN :'backfill_missing'::boolean THEN 'backfill'
+                ELSE 'seed' END AS name
+)
+SELECT :'stage' = '1' AS initial, :'stage' = '2' AS incident, :'stage' = '3' AS recovery,
+       :'stage' NOT IN ('all','1','2','3') AS invalid,
+       name = 'backfill' AS backfill, name = 'seed' AS seed,
+       name = 'seed' AND :'stage' IN ('all','1') AS prepare_schema
+FROM mode
+\gset run_
+\if :run_invalid
+    DO $$ BEGIN RAISE EXCEPTION 'stage에는 1, 2, 3 또는 all을 지정하세요'; END $$;
+\endif
+\if :run_initial
+    \set seed_batches '716,850'
+\elif :run_incident
+    \set seed_batches '717,851'
+    \set required_batches '716,850'
+\elif :run_recovery
+    \set seed_batches '718,852'
+    \set required_batches '716,850,717,851'
+\elif :{?seed_batches}
+\elif :{?batch_no}
+    \set seed_batches :batch_no
+\else
+    \set seed_batches '716,717,718,850,851,852'
+\endif
+\if :run_prepare_schema
+    SELECT NOT EXISTS (
+        SELECT FROM pg_catalog.pg_class
+        WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r','p','v','m','f','S')
+    ) AS empty_schema \gset run_
+    \if :run_empty_schema
+        \ir schema.sql
+    \endif
+\endif
 BEGIN;
-SET LOCAL search_path = public;
+SET LOCAL search_path = pg_temp, public;
+SET LOCAL TIME ZONE 'UTC';
+SELECT pg_advisory_xact_lock(hashtextextended('powder_trace.seed', 0));
 
-ALTER TABLE product
-    ADD COLUMN IF NOT EXISTS product_code VARCHAR(20);
+-- 배치별 고정 시나리오. last_seq: CSV 마지막 타정 순번, alerts: 하한 미달이면 일탈 알림, incident_no: 발생보고서 번호,
+-- baseline_batch: 사건의 비교 배치, containers: 용기 측정 접미사(배치 번호-접미사가 용기 ID).
+CREATE TEMP TABLE seed_batch_spec ON COMMIT DROP AS
+SELECT * FROM (VALUES
+    ('716','17',2447,false,NULL::text,NULL::text,ARRAY[]::text[]),
+    ('717','17',2546,true,'INC-POWDER-717','716',ARRAY['A','B','C','D','E']),
+    ('718','17',2437,false,NULL,NULL,ARRAY[]::text[]),
+    ('850','13',2139,false,NULL,NULL,ARRAY[]::text[]),
+    ('851','13',2359,true,'INC-POWDER-851','850',ARRAY['A','B','C','D','E']),
+    ('852','13',2127,true,NULL,NULL,ARRAY[]::text[])
+) v(batch,code,last_seq,alerts,incident_no,baseline_batch,containers);
 
-DO $product_code$
+\if :{?required_batches}
+    SELECT NOT :'audit_only'::boolean
+           AND count(*) <> cardinality(string_to_array(:'required_batches', ',')) AS missing_required
+    FROM manufacturing_order
+    WHERE batch_no = ANY(string_to_array(:'required_batches', ','))
+    \gset
+    \if :missing_required
+        DO $$ BEGIN RAISE EXCEPTION '직전 단계의 배치를 먼저 적재하세요'; END $$;
+    \endif
+    SELECT :'seed_batches' || ',' || :'required_batches' AS check_batches \gset
+\else
+    \set check_batches :seed_batches
+\endif
+-- 사건 배치의 비교 배치가 이번 실행 범위 밖이면 이미 적재된 것을 확인하고 함께 검증한다.
+SELECT :'run_seed'::boolean AS seeding, coalesce(string_agg(DISTINCT sp.baseline_batch, ','), '') AS stored_baselines
+FROM seed_batch_spec sp
+WHERE sp.batch = ANY(string_to_array(:'seed_batches', ',')) AND sp.baseline_batch IS NOT NULL
+  AND NOT sp.baseline_batch = ANY(string_to_array(:'check_batches', ','))
+\gset
+SELECT :'seeding' AND :'stored_baselines' <> '' AS require_stored_baseline \gset
+\if :require_stored_baseline
+    \set check_batches :check_batches ',' :stored_baselines
+\endif
+
+-- 직전 단계와 비교 배치도 검증하되, 쓰기와 결과 출력에는 요청 배치만 사용한다.
+CREATE TEMP TABLE seed_batch_scope ON COMMIT DROP AS
+SELECT batch, batch=ANY(string_to_array(:'seed_batches', ',')) AS requested
+FROM unnest(string_to_array(:'check_batches', ',')) AS selected(batch);
+
+-- 두 파일 모두 첫 헤더에 UTF-8 BOM이 있다. HEADER MATCH로 열 이름과 순서를 검사한다.
+CREATE TEMP TABLE trace_common_fields (
+    U&"\FEFFtimestamp" text, campaign text, batch text, code text, tbl_speed text, fom text,
+    main_comp text, tbl_fill text, "SREL" text, pre_comp text, produced text, waste text,
+    cyl_main text, cyl_pre text, stiffness text, ejection text, sample_seq integer,
+    source_type text, chipping_reject_qty_interval integer, record_type text, role text,
+    handling text, temp_c text, rh_pct text, wait_min text, open_min numeric,
+    initial_moisture_pct text, feed_moisture_pct numeric, trial_peak_ejection_n text,
+    trial_chipped numeric, trial_examined numeric, comparison_id text, outdoor_rh_pct text
+) ON COMMIT DROP;
+CREATE TEMP TABLE trace_container_fields (
+    container_id text, feed_until text, moisture_sample_at text, min_transit_run_min text,
+    max_transit_run_min text, die_main_container_model text, die_main_share_model text,
+    die_wettest_share_model text, die_moisture_model_pct text
+) ON COMMIT DROP;
+-- 상속한 공통 열은 CSV 앞부분에 오며, 부모를 조회하면 두 제품의 행을 함께 읽는다.
+CREATE TEMP TABLE trace_17 (LIKE trace_container_fields) INHERITS (trace_common_fields) ON COMMIT DROP;
+CREATE TEMP TABLE trace_13 (
+    approved_yield_lower_pct numeric, yield_spec_ref text, LIKE trace_container_fields
+) INHERITS (trace_common_fields) ON COMMIT DROP;
+
+SELECT count(*) FILTER (WHERE code='17') > 0 AS load_17,
+       count(*) FILTER (WHERE code='13') > 0 AS load_13
+FROM seed_batch_spec WHERE batch IN (SELECT batch FROM seed_batch_scope)
+\gset wf_
+-- \copy는 psql의 작업 폴더에서 CSV를 읽는다. 기존 저장소 루트 실행도 지원한다.
+\getenv powder_os OS
+\if :{?powder_os}
+    SELECT :'powder_os' = 'Windows_NT' AS windows_client \gset
+\else
+    \set windows_client false
+\endif
+\if :windows_client
+    \set at_repo_root `if exist data/dump.sql (echo true) else (echo false)`
+\else
+    \set at_repo_root `if test -f data/dump.sql; then echo true; else echo false; fi`
+\endif
+\if :at_repo_root
+    \cd data
+\endif
+\if :wf_load_17
+\echo '제품 17 타정 원본 읽기'
+\copy trace_17 FROM 'csv/17_powder_trace.csv' WITH (FORMAT csv, HEADER MATCH, DELIMITER ';', NULL 'N/A', ENCODING 'UTF8')
+\endif
+\if :wf_load_13
+\echo '제품 13 타정 원본 읽기'
+\copy trace_13 FROM 'csv/13_powder_trace.csv' WITH (FORMAT csv, HEADER MATCH, DELIMITER ';', NULL 'N/A', ENCODING 'UTF8')
+\endif
+\if :at_repo_root
+    \cd ..
+\endif
+
+CREATE TEMP TABLE tableting_samples ON COMMIT DROP AS
+SELECT batch, code, campaign, sample_seq, chipping_reject_qty_interval,
+       to_timestamp(U&"\FEFFtimestamp", 'DDMMYYYY HH24:MI')::timestamp AS observed_at,
+       jsonb_build_object('temp_c', temp_c, 'rh_pct', rh_pct, 'outdoor_rh_pct', outdoor_rh_pct,
+                          'initial_moisture_pct', initial_moisture_pct, 'feed_moisture_pct', feed_moisture_pct) AS ipc_detail,
+       nullif(nullif(produced, ''), 'NULL')::integer AS produced,
+       nullif(nullif(waste, ''), 'NULL')::integer AS waste,
+       array_replace(array_replace(
+           ARRAY[tbl_speed, fom, main_comp, pre_comp, tbl_fill, cyl_main, cyl_pre, stiffness, ejection, "SREL"],
+           'NULL', NULL), '', NULL)::numeric[] AS measurements
+FROM trace_common_fields
+WHERE record_type='tableting' AND batch IN (SELECT batch FROM seed_batch_scope);
+
+CREATE TEMP TABLE seed_production ON COMMIT DROP AS
+SELECT batch, code, campaign, source_type, lower_limit, file_code
+FROM (
+    SELECT batch, code, campaign, source_type, record_type, 95.0 AS lower_limit, '17' AS file_code FROM trace_17
+    UNION ALL
+    SELECT batch, code, campaign, source_type, record_type, approved_yield_lower_pct, '13' FROM trace_13
+) production
+WHERE record_type='production' AND batch IN (SELECT batch FROM seed_batch_scope);
+ALTER TABLE seed_production ADD PRIMARY KEY (batch);
+
+DO $$
+DECLARE invalid_sample record;
 BEGIN
-    IF EXISTS (SELECT FROM product WHERE product_code IS NULL) THEN
-        RAISE EXCEPTION '기존 제품의 product_code가 필요합니다'
-            USING HINT = 'product.product_code VARCHAR(20) 컬럼을 준비하고 실제 제품 코드를 채운 뒤 다시 실행하세요.';
+    SELECT p.batch,p.code,p.file_code,e.code AS expected INTO invalid_sample
+    FROM seed_production p LEFT JOIN seed_batch_spec e USING (batch)
+    WHERE e.batch IS NULL OR p.code IS DISTINCT FROM e.code OR p.file_code <> e.code
+    ORDER BY p.batch LIMIT 1;
+    IF FOUND THEN
+        RAISE EXCEPTION '배치 %: 제품 코드 불일치 (기대 %, 파일 %, 입력 %)',
+            invalid_sample.batch,invalid_sample.expected,invalid_sample.file_code,invalid_sample.code;
     END IF;
-END
-$product_code$;
-ALTER TABLE product ALTER COLUMN product_code SET NOT NULL;
 
-ALTER TABLE material
-    ADD COLUMN IF NOT EXISTS is_active_ingredient BOOLEAN DEFAULT false NOT NULL;
+    WITH ordered AS (
+        SELECT s.*, row_number() OVER seq AS expected_seq, lag(observed_at) OVER seq AS previous_at,
+               max(produced) OVER prior AS prior_produced, max(waste) OVER prior AS prior_waste
+        FROM tableting_samples s
+        WINDOW seq AS (PARTITION BY batch ORDER BY sample_seq),
+               prior AS (seq ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)
+    ), checks AS (
+        SELECT s.batch,s.sample_seq,s.expected_seq, CASE
+            WHEN s.sample_seq IS DISTINCT FROM s.expected_seq THEN
+                format('타정 순번이 연속되지 않습니다 (기대 %s, 입력 %s)', s.expected_seq,s.sample_seq)
+            WHEN p.batch IS NULL THEN
+                format('제품 코드 %s·캠페인 %s에 일치하는 생산 행이 없습니다', s.code,s.campaign)
+            WHEN s.observed_at IS NULL THEN '관측 시각이 없습니다'
+            WHEN s.measurements && ARRAY['NaN','Infinity','-Infinity']::numeric[] THEN
+                '타정 측정값에 NaN 또는 무한대가 있습니다'
+            WHEN s.observed_at < s.previous_at THEN '관측 시각이 이전 순번보다 이릅니다'
+            WHEN s.chipping_reject_qty_interval IS NULL THEN '구간 깨짐 수량이 없습니다'
+            WHEN s.chipping_reject_qty_interval < 0 THEN '구간 깨짐 수량은 음수일 수 없습니다'
+            WHEN s.produced IS NULL OR s.waste IS NULL THEN '누적 생산량 또는 폐기량이 없습니다'
+            WHEN s.produced < coalesce(s.prior_produced,0) THEN
+                format('누적 생산량이 이전 수량보다 작습니다 (기준 %s, 입력 %s)', coalesce(s.prior_produced,0),s.produced)
+            WHEN s.waste < coalesce(s.prior_waste,0) THEN
+                format('누적 폐기량이 이전 수량보다 작습니다 (기준 %s, 입력 %s)', coalesce(s.prior_waste,0),s.waste)
+        END AS reason
+        FROM ordered s LEFT JOIN seed_production p
+          ON (p.batch,p.code,p.campaign)=(s.batch,s.code,s.campaign)
+    )
+    SELECT * INTO invalid_sample FROM checks WHERE reason IS NOT NULL ORDER BY batch,expected_seq LIMIT 1;
+    IF FOUND THEN
+        RAISE EXCEPTION '배치 %, 순번 %: %', invalid_sample.batch, invalid_sample.sample_seq, invalid_sample.reason;
+    END IF;
 
-ALTER TABLE manufacturing_order
-    ALTER COLUMN instructor_id DROP NOT NULL,
-    ALTER COLUMN instructed_date DROP NOT NULL,
-    ADD COLUMN IF NOT EXISTS source_type VARCHAR(20);
+    -- 고정 시연 원본의 마지막 순번. 입력 파일 자체에서 기준을 구하면 끝부분 누락을 검출할 수 없다.
+    SELECT p.batch, e.last_seq, max(s.sample_seq) AS actual_seq INTO invalid_sample
+    FROM seed_production p
+    JOIN seed_batch_spec e USING (batch)
+    LEFT JOIN tableting_samples s USING (batch)
+    GROUP BY p.batch,e.last_seq
+    HAVING max(s.sample_seq) IS DISTINCT FROM e.last_seq
+    ORDER BY p.batch LIMIT 1;
+    IF FOUND THEN
+        RAISE EXCEPTION '배치 %: 타정 마지막 순번 불일치 (기대 %, 입력 %)',
+            invalid_sample.batch, invalid_sample.last_seq, coalesce(invalid_sample.actual_seq::text, '없음');
+    END IF;
+END $$;
 
-ALTER TABLE mo_step
-    ALTER COLUMN yield_lower_limit TYPE NUMERIC(6,3),
-    ADD COLUMN IF NOT EXISTS yield_upper_limit NUMERIC(6,3);
+-- 구간별 깨짐은 합산하고 누적 생산·폐기는 가장 마지막 관측값을 사용한다.
+CREATE TEMP TABLE import_batches ON COMMIT DROP AS
+WITH batch_totals AS (
+    SELECT DISTINCT ON (batch) batch, produced, waste,
+           min(observed_at) OVER samples AS first_at, max(observed_at) OVER samples AS last_at,
+           sum(chipping_reject_qty_interval) OVER samples AS chipped
+    FROM tableting_samples
+    WINDOW samples AS (PARTITION BY batch)
+    ORDER BY batch, sample_seq DESC
+)
+SELECT p.batch, p.code, p.campaign, p.source_type, t.first_at, t.last_at, t.chipped,
+       t.produced + t.waste AS batch_size, t.produced - t.chipped AS good_qty,
+       p.lower_limit, NULL::integer AS order_id
+FROM seed_production p JOIN batch_totals t USING (batch);
+ALTER TABLE import_batches ADD PRIMARY KEY (batch);
+ALTER TABLE import_batches ADD COLUMN yield_pct numeric
+    GENERATED ALWAYS AS (100.0 * good_qty / nullif(batch_size, 0)) STORED;
+SELECT count(*) = (SELECT count(*) FROM seed_batch_scope)
+       AND bool_and((source_type = 'synthetic' AND batch_size > 0 AND good_qty BETWEEN 0 AND batch_size
+                     AND lower_limit BETWEEN 0 AND 100) IS TRUE) AS valid FROM import_batches \gset
+\if :valid
+\else
+    DO $$ BEGIN RAISE EXCEPTION '요청한 배치의 CSV 수량·기준값을 확인하세요'; END $$;
+\endif
 
-ALTER TABLE batch_record
-    ALTER COLUMN recorder_id DROP NOT NULL;
+-- 적재와 재실행 검증에 동일한 열 이름·정밀도의 타정 기록을 사용한다.
+CREATE TEMP TABLE seed_tableting_log ON COMMIT DROP AS
+SELECT s.batch, s.sample_seq, s.observed_at,
+       'minute'::text AS observed_at_precision, s.measurements[1]::numeric(12,4) AS tbl_speed,
+       s.measurements[2]::numeric(12,4) AS fom,
+       s.measurements[3]::numeric(12,4) AS main_comp,
+       s.measurements[4]::numeric(12,4) AS pre_comp,
+       s.measurements[5]::numeric(12,4) AS tbl_fill,
+       s.measurements[6]::numeric(12,4) AS main_cyl_height,
+       s.measurements[7]::numeric(12,4) AS pre_cyl_height,
+       s.measurements[8]::numeric(12,4) AS stiffness,
+       s.measurements[9]::numeric(12,4) AS ejection,
+       s.measurements[10]::numeric(12,4) AS srel,
+       s.produced, s.waste, NULL::numeric AS tbl_cyl_height
+FROM tableting_samples s;
 
-ALTER TABLE ps_process_step
-    ALTER COLUMN yield_lower_limit TYPE NUMERIC(6,3),
-    ADD COLUMN IF NOT EXISTS yield_upper_limit NUMERIC(6,3);
+-- 타정 요약은 본생산(타정 속도 > 0) 구간의 원본 기록에서 계산한다. 소수 넷째 자리까지 반올림해 적재·대조에 같은 값을 쓴다.
+-- 원본에 없는 열(셋업·정지·시운전·정규화·정지 사유)과 정제 원통부 높이는 NULL로 둔다.
+CREATE TEMP TABLE seed_tableting_summary ON COMMIT DROP AS
+SELECT l.batch,
+       round(avg(l.tbl_speed),4) AS tbl_speed_mean,
+       round(avg(l.fom),4) AS fom_mean,
+       round(avg(l.main_comp),4) AS main_comp_force_mean,
+       round(stddev_samp(l.main_comp),4) AS main_comp_force_sd,
+       round((percentile_cont(0.5) WITHIN GROUP (ORDER BY l.main_comp))::numeric,4) AS main_comp_force_median,
+       round(avg(l.pre_comp),4) AS pre_comp_force_mean,
+       round(avg(l.tbl_fill),4) AS tbl_fill_mean,
+       round(stddev_samp(l.tbl_fill),4) AS tbl_fill_sd,
+       round(avg(l.stiffness),4) AS stiffness_mean,
+       max(l.stiffness) AS stiffness_max,
+       min(l.stiffness) AS stiffness_min,
+       round(avg(l.ejection),4) AS ejection_mean,
+       max(l.ejection) AS ejection_max,
+       min(l.ejection) AS ejection_min,
+       round(avg(l.srel),4) AS srel_production_mean,
+       max(l.srel) AS srel_production_max,
+       -- 작업 기간에 토·일요일이 걸치면 주말 운전
+       EXISTS (SELECT FROM generate_series(b.first_at::date, b.last_at::date, interval '1 day') d
+               WHERE extract(isodow FROM d) IN (6,7)) AS weekend_run
+FROM seed_tableting_log l JOIN import_batches b USING (batch)
+WHERE l.tbl_speed > 0
+GROUP BY l.batch, b.first_at, b.last_at;
 
-ALTER TABLE br_step
-    ALTER COLUMN operator_id DROP NOT NULL,
-    ALTER COLUMN verifier_id DROP NOT NULL,
-    ALTER COLUMN work_desc DROP NOT NULL,
-    ALTER COLUMN actual_output DROP NOT NULL,
-    ALTER COLUMN yield_pct DROP NOT NULL,
-    ALTER COLUMN work_start DROP NOT NULL,
-    ALTER COLUMN work_end DROP NOT NULL,
-    ADD COLUMN IF NOT EXISTS reject_count INTEGER,
-    ADD COLUMN IF NOT EXISTS yield_basis_qty NUMERIC,
-    ADD COLUMN IF NOT EXISTS yield_basis_unit VARCHAR(20),
-    ADD COLUMN IF NOT EXISTS yield_basis_type VARCHAR(30);
+-- 적재와 감사가 같은 CSV 기대값을 사용한다. 신규 배치는 제조지시 생성 후 batch로 연결한다.
+CREATE TEMP TABLE seed_containers ON COMMIT DROP AS
+WITH containers AS (
+    SELECT to_jsonb(t) AS fields FROM trace_17 t WHERE record_type='container_feed'
+    UNION ALL
+    SELECT to_jsonb(t) FROM trace_13 t WHERE record_type='container_feed'
+)
+SELECT fields->>'batch' AS batch, fields->>'container_id' AS container_id,
+       to_timestamp(fields->>U&'\FEFFtimestamp','DDMMYYYY HH24:MI')::timestamp AS observed_at,
+       to_timestamp(nullif(nullif(btrim(fields->>'moisture_sample_at'),''),'NULL'),
+                    'FXDDMMYYYY HH24:MI')::timestamp AS tested_at,
+       (fields->>'feed_moisture_pct')::numeric AS moisture, fields - U&'\FEFFtimestamp' AS detail
+FROM containers WHERE fields->>'batch' IN (SELECT batch FROM seed_batch_scope);
 
-ALTER TABLE incident_report
-    ALTER COLUMN reported_at DROP NOT NULL,
-    ALTER COLUMN department DROP NOT NULL,
-    ALTER COLUMN compare_avg_yield DROP NOT NULL,
-    ALTER COLUMN yield_lower_limit TYPE NUMERIC(6,3),
-    ALTER COLUMN yield_upper_limit TYPE NUMERIC(6,3),
-    ALTER COLUMN yield_upper_limit DROP NOT NULL,
-    ALTER COLUMN initial_action DROP NOT NULL,
-    ALTER COLUMN initial_action_from DROP NOT NULL,
-    ALTER COLUMN disposition DROP NOT NULL,
-    ALTER COLUMN reporter_id DROP NOT NULL,
-    ALTER COLUMN initial_action_person_id DROP NOT NULL,
-    ADD COLUMN IF NOT EXISTS yield_calc_basis VARCHAR(10) DEFAULT 'MASS' NOT NULL,
-    ADD COLUMN IF NOT EXISTS status VARCHAR(20) DEFAULT '발생보고서 작성 중' NOT NULL,
-    ADD COLUMN IF NOT EXISTS approved_at TIMESTAMP,
-    ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
-    ADD COLUMN IF NOT EXISTS approver_id INTEGER;
-
-ALTER TABLE rca_report
-    ALTER COLUMN department DROP NOT NULL,
-    ALTER COLUMN investigation_scope DROP NOT NULL,
-    ALTER COLUMN observed_problem DROP NOT NULL,
-    ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL;
-
-ALTER TABLE rca_data_source
-    ADD COLUMN IF NOT EXISTS category_6m VARCHAR(10),
-    ADD COLUMN IF NOT EXISTS current_value VARCHAR(50),
-    ADD COLUMN IF NOT EXISTS usual_value VARCHAR(50),
-    ADD COLUMN IF NOT EXISTS factor_order INTEGER,
-    ADD COLUMN IF NOT EXISTS related_causes VARCHAR(50),
-    ADD COLUMN IF NOT EXISTS variable_name VARCHAR(255);
-
-ALTER TABLE rca_hypothesis
-    ADD COLUMN IF NOT EXISTS category_6m VARCHAR(10),
-    ADD COLUMN IF NOT EXISTS title VARCHAR(100),
-    ADD COLUMN IF NOT EXISTS key_value VARCHAR(50),
-    ADD COLUMN IF NOT EXISTS priority VARCHAR(255),
-    ADD COLUMN IF NOT EXISTS score VARCHAR(255),
-    ADD COLUMN IF NOT EXISTS rationale VARCHAR(255);
-
-ALTER TABLE capa_plan
-    ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL;
-
-ALTER TABLE br_tableting_summary
-    ADD COLUMN IF NOT EXISTS setup_duration_min NUMERIC,
-    ADD COLUMN IF NOT EXISTS setup_stop_min NUMERIC,
-    ADD COLUMN IF NOT EXISTS production_stop_min NUMERIC,
-    ADD COLUMN IF NOT EXISTS trial_run_count INTEGER,
-    ADD COLUMN IF NOT EXISTS stop_reason TEXT;
-
--- ERD에서 추가한 테이블
-
-CREATE TABLE IF NOT EXISTS process_param (
-    param_id SERIAL NOT NULL,
-    param_code VARCHAR(50) NOT NULL,
-    param_name VARCHAR(100) NOT NULL,
-    unit VARCHAR(20),
-    process_id INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS ps_ipc_spec (
-    step_no INTEGER NOT NULL,
-    ps_id INTEGER NOT NULL,
-    ipc_item_id INTEGER NOT NULL,
-    lower_limit NUMERIC,
-    upper_limit NUMERIC
-);
-
-CREATE TABLE IF NOT EXISTS br_process_condition (
-    value_kind VARCHAR(10) NOT NULL,
-    seq INTEGER NOT NULL,
-    step_no INTEGER NOT NULL,
-    order_id INTEGER NOT NULL,
-    param_id INTEGER NOT NULL,
-    value NUMERIC,
-    observed_at TIMESTAMP
-);
-
-CREATE TABLE IF NOT EXISTS br_step_loss (
-    loss_seq INTEGER NOT NULL,
-    step_no INTEGER NOT NULL,
-    order_id INTEGER NOT NULL,
-    loss_type VARCHAR(50) NOT NULL,
-    loss_qty NUMERIC NOT NULL,
-    loss_unit VARCHAR(20) NOT NULL,
-    scope_type VARCHAR(20) NOT NULL,
-    elapsed_from_min NUMERIC,
-    elapsed_to_min NUMERIC,
-    detection_point VARCHAR(50),
-    source_ref TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS rca_five_why (
-    why_seq INTEGER NOT NULL,
-    hypothesis_id INTEGER NOT NULL,
-    rca_id INTEGER NOT NULL,
-    question TEXT NOT NULL,
-    answer TEXT NOT NULL,
-    confirmation VARCHAR(4) NOT NULL,
-    evidence VARCHAR(255) DEFAULT '[]'::jsonb NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS rca_report_field_edit (
-    field_key VARCHAR(100) NOT NULL,
-    rca_id INTEGER NOT NULL,
-    edited_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
-    editor_id INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS rca_agent_run (
-    run_id UUID NOT NULL,
-    run_no INTEGER NOT NULL,
-    status VARCHAR(10) NOT NULL,
-    started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
-    finished_at TIMESTAMP,
-    steps JSONB DEFAULT '[]'::jsonb NOT NULL,
-    incident_id INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS capa_eval_batch (
-    action_type VARCHAR(10) NOT NULL,
-    cause_no INTEGER NOT NULL,
-    rca_id INTEGER NOT NULL,
-    step_no INTEGER NOT NULL,
-    order_id INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS notification (
-    notification_id SERIAL NOT NULL,
-    notification_type VARCHAR(20) NOT NULL,
-    title VARCHAR(100) NOT NULL,
-    summary VARCHAR(200) NOT NULL,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
-    read_at TIMESTAMP,
-    recipient_id INTEGER NOT NULL,
-    order_id INTEGER NOT NULL,
-    dismissed_at TIMESTAMP
-);
-
-CREATE TABLE IF NOT EXISTS chat_thread (
-    thread_id UUID NOT NULL,
-    user_id VARCHAR(100) NOT NULL,
-    title VARCHAR(200) NOT NULL,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
-    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL
-);
-
--- 일부 ERD 내보내기 파일은 새 테이블에 기본 키 또는 외래 키만 추가했다.
--- 이미 있는 제약 이름을 유지하고 참조 대상 키를 먼저 선언한다.
-DO $constraints$
-DECLARE
-    item record;
+DO $$
+DECLARE invalid_container record;
 BEGIN
-    FOR item IN
-        SELECT * FROM (VALUES
-            ('br_process_condition', 'PK_BR_PROCESS_CONDITION',
-             'PRIMARY KEY (value_kind, seq, step_no, order_id, param_id)'),
-            ('br_step_loss', 'PK_BR_STEP_LOSS',
-             'PRIMARY KEY (loss_seq, step_no, order_id)'),
-            ('capa_eval_batch', 'PK_CAPA_EVAL_BATCH',
-             'PRIMARY KEY (action_type, cause_no, rca_id, step_no, order_id)'),
-            ('chat_thread', 'PK_CHAT_THREAD',
-             'PRIMARY KEY (thread_id)'),
-            ('notification', 'PK_NOTIFICATION',
-             'PRIMARY KEY (notification_id)'),
-            ('process_param', 'PK_PROCESS_PARAM',
-             'PRIMARY KEY (param_id)'),
-            ('process_param', 'process_param_param_code_key',
-             'UNIQUE (param_code)'),
-            ('product', 'product_product_code_key',
-             'UNIQUE (product_code)'),
-            ('ps_ipc_spec', 'PK_PS_IPC_SPEC',
-             'PRIMARY KEY (step_no, ps_id, ipc_item_id)'),
-            ('rca_agent_run', 'PK_RCA_AGENT_RUN',
-             'PRIMARY KEY (run_id)'),
-            ('rca_agent_run', 'rca_agent_run_incident_id_key',
-             'UNIQUE (incident_id, run_no)'),
-            ('rca_five_why', 'PK_RCA_FIVE_WHY',
-             'PRIMARY KEY (why_seq, hypothesis_id, rca_id)'),
-            ('rca_report_field_edit', 'PK_RCA_REPORT_FIELD_EDIT',
-             'PRIMARY KEY (field_key, rca_id)'),
-            ('br_process_condition', 'br_process_condition_value_kind_check',
-             $def$CHECK (value_kind IN ('설정', '실측'))$def$),
-            ('br_step_loss', 'br_step_loss_scope_type_check',
-             $def$CHECK (scope_type IN ('STEP_TOTAL', 'WINDOW', 'OUTSIDE_WINDOW'))$def$),
-            ('incident_report', 'incident_report_incident_type_check',
-             $def$CHECK (incident_type IN ('수율 이상', '수율 일탈'))$def$),
-            ('incident_report', 'incident_report_status_check',
-             $def$CHECK (status IN ('발생보고서 작성 중', '발생보고서 확인 중',
-                 'RCA 진행 중', 'RCA 보고서 작성 중', 'RCA 보고서 검토 중',
-                 'CAPA 진행 중', 'CAPA 보고서 작성 중', '완료보고서 작성 중', '완료'))$def$),
-            ('incident_report', 'incident_report_yield_calc_basis_check',
-             $def$CHECK (yield_calc_basis IN ('MASS', 'COUNT'))$def$),
-            ('manufacturing_order', 'manufacturing_order_source_type_check',
-             $def$CHECK (source_type IN ('lek', 'synthetic'))$def$),
-            ('rca_agent_run', 'rca_agent_run_status_check',
-             $def$CHECK (status IN ('running', 'done', 'failed', 'cancelled'))$def$),
-            ('rca_data_source', 'rca_data_source_category_6m_check',
-             $def$CHECK (category_6m IN ('자재', '설비', '방법', '측정', '인력', '환경'))$def$),
-            ('rca_data_source', 'rca_data_source_factor_order_check',
-             'CHECK (factor_order BETWEEN 1 AND 6)'),
-            ('rca_five_why', 'rca_five_why_confirmation_check',
-             $def$CHECK (confirmation IN ('확인', '추정'))$def$),
-            ('rca_five_why', 'rca_five_why_why_seq_check',
-             'CHECK (why_seq BETWEEN 1 AND 5)'),
-            ('rca_hypothesis', 'rca_hypothesis_category_6m_check',
-             $def$CHECK (category_6m IN ('자재', '설비', '방법', '측정', '인력', '환경'))$def$),
-            ('rca_hypothesis', 'rca_hypothesis_priority_check',
-             $def$CHECK (priority::numeric >= 1 AND priority::numeric < 'Infinity'::numeric)$def$),
-            ('rca_hypothesis', 'rca_hypothesis_review_status_check',
-             $def$CHECK (review_status IN ('채택', '보류', '기각', '미확인'))$def$),
-            ('rca_hypothesis', 'rca_hypothesis_score_check',
-             'CHECK (score::numeric BETWEEN 0 AND 1)'),
-            ('br_process_condition', 'FK_br_step_TO_br_process_condition_1',
-             'FOREIGN KEY (step_no, order_id) REFERENCES br_step (step_no, order_id)'),
-            ('br_process_condition', 'FK_process_param_TO_br_process_condition_1',
-             'FOREIGN KEY (param_id) REFERENCES process_param (param_id)'),
-            ('br_step_loss', 'FK_br_step_TO_br_step_loss_1',
-             'FOREIGN KEY (step_no, order_id) REFERENCES br_step (step_no, order_id)'),
-            ('capa_eval_batch', 'FK_br_step_TO_capa_eval_batch_1',
-             'FOREIGN KEY (step_no, order_id) REFERENCES br_step (step_no, order_id)'),
-            ('capa_eval_batch', 'FK_capa_action_TO_capa_eval_batch_1',
-             'FOREIGN KEY (action_type, cause_no, rca_id) REFERENCES capa_action (action_type, cause_no, rca_id)'),
-            ('incident_report', 'incident_report_approver_id_fkey',
-             'FOREIGN KEY (approver_id) REFERENCES people (person_id)'),
-            ('notification', 'FK_manufacturing_order_TO_notification_1',
-             'FOREIGN KEY (order_id) REFERENCES manufacturing_order (order_id)'),
-            ('notification', 'FK_people_TO_notification_1',
-             'FOREIGN KEY (recipient_id) REFERENCES people (person_id)'),
-            ('process_param', 'FK_process_TO_process_param_1',
-             'FOREIGN KEY (process_id) REFERENCES process (process_id)'),
-            ('ps_ipc_spec', 'FK_ipc_item_TO_ps_ipc_spec_1',
-             'FOREIGN KEY (ipc_item_id) REFERENCES ipc_item (ipc_item_id)'),
-            ('ps_ipc_spec', 'FK_ps_process_step_TO_ps_ipc_spec_1',
-             'FOREIGN KEY (step_no, ps_id) REFERENCES ps_process_step (step_no, ps_id)'),
-            ('rca_agent_run', 'FK_incident_report_TO_rca_agent_run_1',
-             'FOREIGN KEY (incident_id) REFERENCES incident_report (incident_id)'),
-            ('rca_five_why', 'FK_rca_hypothesis_TO_rca_five_why_1',
-             'FOREIGN KEY (hypothesis_id, rca_id) REFERENCES rca_hypothesis (hypothesis_id, rca_id)'),
-            ('rca_report_field_edit', 'FK_people_TO_rca_report_field_edit_1',
-             'FOREIGN KEY (editor_id) REFERENCES people (person_id)'),
-            ('rca_report_field_edit', 'FK_rca_report_TO_rca_report_field_edit_1',
-             'FOREIGN KEY (rca_id) REFERENCES rca_report (rca_id)')
-        ) AS rules(table_name, constraint_name, definition)
-        ORDER BY definition LIKE 'FOREIGN KEY%'
-    LOOP
-        IF NOT EXISTS (
-            SELECT FROM pg_constraint
-            WHERE conrelid = item.table_name::regclass AND conname = item.constraint_name
-        ) THEN
-            EXECUTE format('ALTER TABLE public.%I ADD CONSTRAINT %I %s',
-                           item.table_name, item.constraint_name, item.definition);
+    SELECT * INTO invalid_container FROM (
+        SELECT c.batch, c.container_id, c.tested_at, CASE
+            WHEN btrim(c.container_id) IN ('','NULL') THEN '용기 ID 누락'
+            WHEN c.observed_at IS NULL THEN '용기 기록 시각 누락'
+            WHEN c.tested_at IS NULL OR to_char(c.tested_at,'DDMMYYYY HH24:MI') <> c.detail->>'moisture_sample_at'
+                THEN '수분 측정 시각 누락 또는 형식 오류'
+            WHEN c.moisture IS NULL OR c.moisture NOT BETWEEN 0 AND 100 THEN '수분 범위 오류 (0~100%)'
+            WHEN p.batch IS NULL THEN '생산 행의 제품 코드 또는 캠페인과 불일치'
+        END AS reason
+        FROM seed_containers c LEFT JOIN seed_production p
+          ON (p.batch,p.code,p.campaign)=(c.batch,c.detail->>'code',c.detail->>'campaign')
+    ) checked
+    WHERE reason IS NOT NULL ORDER BY batch,tested_at,container_id LIMIT 1;
+    IF FOUND THEN
+        RAISE EXCEPTION '배치 %, 용기 %: %', invalid_container.batch, invalid_container.container_id,
+            invalid_container.reason;
+    END IF;
+END $$;
+
+ALTER TABLE seed_containers ADD PRIMARY KEY (batch,container_id,tested_at);
+
+DO $$
+DECLARE invalid_container record;
+BEGIN
+    -- seed_batch_spec.containers에 적은 용기만 각각 한 번 측정한다.
+    WITH inventory AS (
+        SELECT b.batch,
+               ARRAY(SELECT b.batch||'-'||u.suffix FROM seed_batch_spec sp,
+                     unnest(sp.containers) AS u(suffix)
+                     WHERE sp.batch=b.batch ORDER BY u.suffix COLLATE "C") AS expected,
+               ARRAY(SELECT c.container_id FROM seed_containers c
+                     WHERE c.batch=b.batch ORDER BY c.container_id COLLATE "C") AS actual
+        FROM import_batches b
+    )
+    SELECT * INTO invalid_container FROM inventory WHERE actual <> expected ORDER BY batch LIMIT 1;
+    IF FOUND THEN
+        RAISE EXCEPTION '배치 %: 용기 목록 불일치 (기대 %, 입력 %)',
+            invalid_container.batch, invalid_container.expected, invalid_container.actual;
+    END IF;
+END $$;
+
+CREATE TEMP TABLE powder_ipc ON COMMIT DROP AS
+SELECT batch, sample_seq AS test_seq, 'powder_interval_chipped'::text AS item_code,
+       chipping_reject_qty_interval::numeric AS measured_value, observed_at AS tested_at, ipc_detail AS detail
+FROM tableting_samples
+UNION ALL
+SELECT batch, row_number() OVER (PARTITION BY batch ORDER BY tested_at, container_id)::integer,
+       'powder_container_moisture', moisture, tested_at, detail
+FROM seed_containers
+UNION ALL
+-- 작업실 온·습도와 외기 습도는 같은 분의 첫 관측 하나만 분석할 수 있는 숫자 항목으로 적재한다.
+SELECT m.batch, row_number() OVER (PARTITION BY m.batch, v.item_code ORDER BY m.observed_at)::integer,
+       v.item_code, v.measured_value, m.observed_at, m.ipc_detail
+FROM (SELECT DISTINCT ON (batch, observed_at) batch, observed_at, ipc_detail
+      FROM tableting_samples ORDER BY batch, observed_at, sample_seq) m
+CROSS JOIN LATERAL (VALUES
+    ('powder_room_temp', nullif(nullif(m.ipc_detail->>'temp_c','NULL'),'')::numeric),
+    ('powder_room_rh', nullif(nullif(m.ipc_detail->>'rh_pct','NULL'),'')::numeric),
+    ('powder_outdoor_rh', nullif(nullif(m.ipc_detail->>'outdoor_rh_pct','NULL'),'')::numeric)
+) v(item_code, measured_value)
+WHERE v.measured_value IS NOT NULL
+UNION ALL
+-- 같은 분말을 같은 조건에서 개방/밀폐로 대기시킨 비교시험(CSV trial 행)은 제조지시가 없는 별도 번호로 들어 있다.
+-- 조사에서 확인한 시험 결과이므로 같은 제품·캠페인의 사건 배치(incident_no가 있는 배치)의 IPC 기록으로 적재한다.
+SELECT i.batch, 1, 'powder_trial_' || t.handling || '_' || v.metric, v.measured_value,
+       to_timestamp(nullif(U&"\FEFFtimestamp",'NULL'), 'DDMMYYYY HH24:MI')::timestamp,
+       jsonb_build_object('comparison_id', t.comparison_id, 'handling', t.handling, 'open_min', t.open_min,
+                          'trial_batch', t.batch)
+FROM trace_common_fields t
+JOIN (SELECT DISTINCT batch, code, campaign FROM tableting_samples) i
+  ON i.code=t.code AND i.campaign=t.campaign
+JOIN seed_batch_spec sp ON sp.batch=i.batch AND sp.incident_no IS NOT NULL
+CROSS JOIN LATERAL (VALUES
+    ('moisture', t.feed_moisture_pct),
+    ('peak_ejection', nullif(t.trial_peak_ejection_n,'N/A')::numeric),
+    ('chipped', t.trial_chipped),
+    ('examined', t.trial_examined),
+    ('chip_rate', round(100.0 * t.trial_chipped / nullif(t.trial_examined, 0), 3))
+) v(metric, measured_value)
+WHERE t.record_type='trial' AND t.handling IN ('open','closed') AND v.measured_value IS NOT NULL;
+
+CREATE TEMP TABLE seed_ipc_items ON COMMIT DROP AS
+SELECT * FROM (VALUES
+    ('powder_interval_chipped','타정 구간별 깨짐 수량','정',1),
+    ('powder_container_moisture','용기 투입 시 수분','%',1),
+    ('powder_room_temp','작업실 온도','°C',1),
+    ('powder_room_rh','작업실 상대습도','%',1),
+    ('powder_outdoor_rh','외기 상대습도','%',1),
+    ('powder_trial_open_moisture','시험 개방 대기 수분','%',1),
+    ('powder_trial_open_peak_ejection','시험 개방 대기 최대 배출력','N',1),
+    ('powder_trial_open_chipped','시험 개방 대기 치핑 수량','정',1),
+    ('powder_trial_open_examined','시험 개방 대기 검사 수량','정',1),
+    ('powder_trial_open_chip_rate','시험 개방 대기 치핑률','%',1),
+    ('powder_trial_closed_moisture','시험 밀폐 대기 수분','%',1),
+    ('powder_trial_closed_peak_ejection','시험 밀폐 대기 최대 배출력','N',1),
+    ('powder_trial_closed_chipped','시험 밀폐 대기 치핑 수량','정',1),
+    ('powder_trial_closed_examined','시험 밀폐 대기 검사 수량','정',1),
+    ('powder_trial_closed_chip_rate','시험 밀폐 대기 치핑률','%',1)
+) AS v(item_code,item_name,unit,process_id);
+
+CREATE TEMP VIEW seed_ipc_conflicts AS
+SELECT e.item_code AS item,
+       jsonb_build_object('process_id',e.process_id,'unit',e.unit) AS expected,
+       jsonb_build_object('process_id',i.process_id,'unit',i.unit) AS actual
+FROM seed_ipc_items e JOIN ipc_item i USING (item_code)
+WHERE (i.process_id,i.unit) IS DISTINCT FROM (e.process_id,e.unit);
+
+CREATE TEMP VIEW seed_step_results AS
+SELECT scope.requested, o.batch_no, o.order_id, o.campaign_id, s.step_no,
+       :seed_verifier_id::integer AS verifier_id, s.work_start, s.work_end,
+       m.process_id, p.process_name, s.yield_pct, m.yield_lower_limit, m.yield_upper_limit,
+       format('%s 수율 %s, 하한 %s 아래', p.process_name, s.yield_pct, m.yield_lower_limit) AS deviation_summary,
+       sp.alerts, sp.incident_no, sp.baseline_batch,
+       sp.alerts AND s.yield_pct < m.yield_lower_limit AS needs_alert,
+       n.notification_id, n.notification_type, n.created_at AS notified_at,
+       n.yield_pct AS notified_yield, n.yield_lower_limit AS notified_lower_limit,
+       i.incident_id, i.status, i.compare_batch_count, i.compare_avg_yield
+FROM seed_batch_scope scope JOIN manufacturing_order o ON o.batch_no=scope.batch
+JOIN seed_batch_spec sp ON sp.batch=o.batch_no
+JOIN br_step s USING (order_id)
+JOIN mo_step m USING (order_id,step_no) JOIN process p USING (process_id)
+LEFT JOIN notification n ON (n.order_id,n.step_no,n.recipient_id)=(s.order_id,s.step_no,:seed_verifier_id)
+                        AND n.notification_type='수율 일탈'
+LEFT JOIN incident_report i ON (i.order_id,i.step_no)=(s.order_id,s.step_no)
+                           AND i.incident_type='수율 일탈' AND i.incident_no=sp.incident_no
+WHERE o.source_type='synthetic' AND s.step_no=1 AND p.process_name='타정';
+
+-- 발생보고서를 만드는 배치(incident_no가 있는 배치)와 그 비교 배치의 수율
+CREATE TEMP VIEW seed_incident_report AS
+SELECT s.*, prev.yield_pct AS baseline_yield
+FROM seed_step_results s LEFT JOIN seed_step_results prev
+  ON prev.batch_no=s.baseline_batch AND prev.campaign_id=s.campaign_id AND prev.process_id=s.process_id
+WHERE s.incident_no IS NOT NULL AND s.needs_alert;
+
+-- 발생보고서 초안 칸. 적재할 때와 빠진 칸을 보충할 때 같은 값을 쓴다. 원인은 적지 않는다(RCA가 조사).
+CREATE TEMP VIEW seed_incident_draft AS
+SELECT s.requested, s.order_id, s.step_no, s.incident_id, s.notified_at AS reported_at,
+       '타정 공정팀' AS department,
+       format('수율 %s%%로 하한 %s%%에 %s%%p 미달. 원인은 RCA에서 조사한다.',
+              s.yield_pct, s.yield_lower_limit, s.yield_lower_limit - s.yield_pct) AS initial_assessment,
+       CASE WHEN w.first_at IS NULL THEN '해당 배치 출하 보류 후 타정 기록 확인'
+            ELSE format('해당 배치 출하 보류. 배출력이 비교 배치 최대값(%s N)을 넘은 %s~%s 생산분을 우선 보류하고 타정 기록 확인',
+                        trim(trailing '.' from trim(trailing '0' from w.baseline_max::text)),
+                        to_char(w.first_at,'HH24:MI'), to_char(w.last_at,'HH24:MI')) END AS initial_action,
+       s.notified_at AS initial_action_from, '출하 보류 및 격리' AS disposition,
+       -71601 AS initial_action_person_id
+FROM seed_incident_report s
+LEFT JOIN LATERAL (
+    SELECT b.baseline_max, min(l.observed_at) AS first_at, max(l.observed_at) AS last_at
+    FROM (SELECT max(ejection) AS baseline_max FROM seed_tableting_log WHERE batch=s.baseline_batch) b
+    JOIN seed_tableting_log l ON l.batch=s.batch_no AND l.ejection > b.baseline_max
+    GROUP BY b.baseline_max
+) w ON true;
+
+CREATE TEMP VIEW seed_missing_alerts AS
+SELECT s.batch_no, v.item
+FROM seed_step_results s
+CROSS JOIN LATERAL (VALUES ('notification', s.notification_id),
+                           ('incident_report', s.incident_id)) v(item, id)
+WHERE s.needs_alert AND v.id IS NULL
+  AND (v.item='notification' OR s.incident_no IS NOT NULL);
+
+CREATE TEMP VIEW seed_alert_conflicts AS
+SELECT s.batch_no AS batch, v.item, to_jsonb(v.expected) AS expected, to_jsonb(v.actual) AS actual
+FROM seed_step_results s
+CROSS JOIN LATERAL (VALUES ('notification.yield_pct',s.yield_pct,s.notified_yield),
+                           ('notification.yield_lower_limit',s.yield_lower_limit,s.notified_lower_limit)
+) AS v(item,expected,actual)
+WHERE s.alerts AND s.notification_id IS NOT NULL
+  AND v.expected IS DISTINCT FROM v.actual;
+
+-- 제조지시가 있는 배치의 IPC를 삽입 전후에 같은 기준으로 대조한다.
+CREATE TEMP VIEW seed_order_ipc AS
+SELECT b.requested, o.order_id, r.batch, r.item_code, r.test_seq,
+       r.measured_value, r.tested_at, r.detail::text AS result_text
+FROM powder_ipc r JOIN seed_batch_scope b USING (batch)
+JOIN manufacturing_order o ON o.batch_no=r.batch;
+
+CREATE TEMP VIEW seed_ipc_differences AS
+WITH expected_ipc AS (
+    SELECT batch, item_code, test_seq, measured_value, tested_at, result_text FROM seed_order_ipc
+), actual_ipc AS (
+    SELECT b.batch, i.item_code, a.test_seq, a.measured_value, a.tested_at, a.result_text
+    FROM seed_batch_scope b JOIN manufacturing_order o ON o.batch_no=b.batch
+    JOIN br_ipc_result a ON a.order_id=o.order_id AND a.step_no=1
+    JOIN ipc_item i USING (ipc_item_id) JOIN seed_ipc_items e USING (item_code)
+)
+SELECT batch, test_seq AS seq, item_code AS item, to_jsonb(e) AS expected, to_jsonb(a) AS actual,
+       a.batch IS NULL AS missing
+FROM expected_ipc e FULL JOIN actual_ipc a USING (batch,item_code,test_seq)
+WHERE e.batch IS NULL OR a.batch IS NULL
+   OR (e.measured_value,e.tested_at,e.result_text) IS DISTINCT FROM
+      (a.measured_value,a.tested_at,a.result_text);
+
+-- 제조지시가 있는 배치의 타정 요약을 CSV에서 계산한 값과 대조한다. 요약 행이 없으면 missing이다.
+CREATE TEMP VIEW seed_summary_differences AS
+SELECT b.batch, v.item, v.expected, v.actual, t.order_id IS NULL AS missing
+FROM seed_batch_scope b JOIN manufacturing_order o ON o.batch_no=b.batch
+JOIN seed_tableting_summary e USING (batch)
+LEFT JOIN br_tableting_summary t ON t.order_id=o.order_id AND t.step_no=1
+CROSS JOIN LATERAL (VALUES
+    ('tableting_summary.tbl_speed_mean',to_jsonb(e.tbl_speed_mean),to_jsonb(t.tbl_speed_mean)),
+    ('tableting_summary.fom_mean',to_jsonb(e.fom_mean),to_jsonb(t.fom_mean)),
+    ('tableting_summary.main_comp_force_mean',to_jsonb(e.main_comp_force_mean),to_jsonb(t.main_comp_force_mean)),
+    ('tableting_summary.main_comp_force_sd',to_jsonb(e.main_comp_force_sd),to_jsonb(t.main_comp_force_sd)),
+    ('tableting_summary.main_comp_force_median',to_jsonb(e.main_comp_force_median),to_jsonb(t.main_comp_force_median)),
+    ('tableting_summary.pre_comp_force_mean',to_jsonb(e.pre_comp_force_mean),to_jsonb(t.pre_comp_force_mean)),
+    ('tableting_summary.tbl_fill_mean',to_jsonb(e.tbl_fill_mean),to_jsonb(t.tbl_fill_mean)),
+    ('tableting_summary.tbl_fill_sd',to_jsonb(e.tbl_fill_sd),to_jsonb(t.tbl_fill_sd)),
+    ('tableting_summary.stiffness_mean',to_jsonb(e.stiffness_mean),to_jsonb(t.stiffness_mean)),
+    ('tableting_summary.stiffness_max',to_jsonb(e.stiffness_max),to_jsonb(t.stiffness_max)),
+    ('tableting_summary.stiffness_min',to_jsonb(e.stiffness_min),to_jsonb(t.stiffness_min)),
+    ('tableting_summary.ejection_mean',to_jsonb(e.ejection_mean),to_jsonb(t.ejection_mean)),
+    ('tableting_summary.ejection_max',to_jsonb(e.ejection_max),to_jsonb(t.ejection_max)),
+    ('tableting_summary.ejection_min',to_jsonb(e.ejection_min),to_jsonb(t.ejection_min)),
+    ('tableting_summary.srel_production_mean',to_jsonb(e.srel_production_mean),to_jsonb(t.srel_production_mean)),
+    ('tableting_summary.srel_production_max',to_jsonb(e.srel_production_max),to_jsonb(t.srel_production_max)),
+    ('tableting_summary.weekend_run',to_jsonb(e.weekend_run),to_jsonb(t.weekend_run))
+) v(item,expected,actual)
+WHERE v.expected IS DISTINCT FROM v.actual;
+
+-- 기존 제조지시가 있는 배치만 검사한다. 순번이 같은 추가 장비 기록도 추가 행으로 센다.
+CREATE TEMP TABLE seed_differences ON COMMIT DROP AS
+WITH existing AS (
+    SELECT b.batch, b.code, b.campaign, b.source_type, b.batch_size, b.chipped, b.good_qty, b.yield_pct, b.lower_limit,
+           b.first_at, b.last_at,
+           o.order_id AS stored_id, o.source_type AS stored_source, o.batch_size AS stored_size,
+           o.batch_size_unit, p.product_code, c.campaign_no
+    FROM import_batches b JOIN manufacturing_order o ON o.batch_no=b.batch
+    JOIN product_standard ps USING (ps_id) JOIN product p USING (product_id)
+    JOIN campaign c USING (campaign_id)
+), expected_log AS (
+    SELECT l.* FROM seed_tableting_log l JOIN existing USING (batch)
+), actual_log AS (
+    SELECT b.batch, l.sample_seq, l.observed_at, l.observed_at_precision,
+           l.tbl_speed,l.fom,l.main_comp,l.pre_comp,l.tbl_fill,l.main_cyl_height,
+           l.pre_cyl_height,l.stiffness,l.ejection,l.srel,
+           l.produced,l.waste,l.tbl_cyl_height,
+           row_number() OVER (PARTITION BY b.batch,l.sample_seq ORDER BY l.equipment_id) AS occurrence
+    FROM existing b JOIN br_tableting_log l ON l.order_id=b.stored_id AND l.step_no=1
+), logs AS (
+    SELECT coalesce(e.batch,a.batch) AS batch,coalesce(e.sample_seq,a.sample_seq) AS seq,
+           to_jsonb(e)-'sample_seq'-'batch' AS expected,
+           to_jsonb(a)-'sample_seq'-'batch'-'occurrence' AS actual
+    FROM expected_log e FULL JOIN actual_log a
+      ON (e.batch,e.sample_seq)=(a.batch,a.sample_seq) AND a.occurrence=1
+), summaries AS (
+    SELECT b.batch, v.item, v.expected, v.actual
+    FROM existing b
+    LEFT JOIN mo_step m ON m.order_id=b.stored_id AND m.step_no=1
+    LEFT JOIN process p ON p.process_id=m.process_id
+    LEFT JOIN br_step s ON s.order_id=b.stored_id AND s.step_no=1
+    LEFT JOIN batch_record r ON r.order_id=b.stored_id
+    LEFT JOIN LATERAL (
+        SELECT sum(loss_qty) AS chipped FROM br_step_loss
+        WHERE order_id=b.stored_id AND step_no=1 AND loss_type='깨짐'
+          AND scope_type='STEP_TOTAL' AND loss_unit='정'
+    ) loss ON true
+    CROSS JOIN LATERAL (VALUES
+        ('product_code',to_jsonb(b.code),to_jsonb(b.product_code)),
+        ('campaign_no',to_jsonb(b.campaign),to_jsonb(b.campaign_no)),
+        ('source_type',to_jsonb(b.source_type),to_jsonb(b.stored_source)),
+        ('batch_size',to_jsonb(b.batch_size),to_jsonb(b.stored_size)),
+        ('batch_size_unit',to_jsonb('정'::text),to_jsonb(b.batch_size_unit)),
+        ('chipped',to_jsonb(b.chipped),to_jsonb(loss.chipped)),
+        ('actual_output',to_jsonb(b.good_qty),to_jsonb(s.actual_output)),
+        ('work_start',to_jsonb(b.first_at),to_jsonb(s.work_start)),
+        ('verifier_id',to_jsonb(:seed_verifier_id),to_jsonb(s.verifier_id)),
+        ('equipment_id',to_jsonb(ARRAY[(SELECT equipment_id FROM equipment WHERE equipment_name=:'seed_equipment_name')]),
+            to_jsonb(ARRAY(SELECT eq.equipment_id FROM br_step_equipment eq
+                           WHERE eq.order_id=b.stored_id AND eq.step_no=1 ORDER BY eq.equipment_id))),
+        ('work_end',to_jsonb(b.last_at),to_jsonb(s.work_end)),
+        ('yield_basis_qty',to_jsonb(b.batch_size),to_jsonb(s.yield_basis_qty)),
+        ('yield_basis_unit',to_jsonb('정'::text),to_jsonb(s.yield_basis_unit)),
+        ('yield_basis_type',to_jsonb('제조지시 수량'::text),to_jsonb(s.yield_basis_type)),
+        ('yield_pct',to_jsonb(round(b.yield_pct,3)),to_jsonb(s.yield_pct)),
+        ('batch_yield',to_jsonb(round(b.yield_pct,2)),to_jsonb(r.batch_yield)),
+        ('yield_lower_limit',to_jsonb(round(b.lower_limit,3)),to_jsonb(m.yield_lower_limit)),
+        ('yield_upper_limit',to_jsonb(100),to_jsonb(m.yield_upper_limit)),
+        ('process_id',to_jsonb(1),to_jsonb(m.process_id)),
+        ('process_name',to_jsonb('타정'::text),to_jsonb(p.process_name))
+    ) v(item,expected,actual)
+), differences AS (
+    SELECT batch,seq,'타정 기록' AS item,expected,actual FROM logs WHERE expected IS NULL OR actual IS NULL
+    UNION ALL
+    SELECT batch,seq,e.key,e.value,actual->e.key
+    FROM logs CROSS JOIN LATERAL jsonb_each(expected) e
+    WHERE expected <> actual AND e.value IS DISTINCT FROM actual->e.key
+    UNION ALL
+    SELECT batch,NULL,item,expected,actual FROM summaries WHERE expected IS DISTINCT FROM actual
+    UNION ALL
+    SELECT '공통',NULL,item,expected,actual FROM seed_ipc_conflicts
+    UNION ALL
+    SELECT batch,NULL,item,expected,actual FROM seed_alert_conflicts
+    UNION ALL
+    SELECT batch_no,NULL,'incident_report.compare_batch_count',to_jsonb(1),to_jsonb(compare_batch_count)
+    FROM seed_incident_report WHERE incident_id IS NOT NULL AND compare_batch_count IS DISTINCT FROM 1
+    UNION ALL
+    SELECT batch_no,NULL,'incident_report.compare_avg_yield','"필수"'::jsonb,NULL::jsonb
+    FROM seed_incident_report WHERE incident_id IS NOT NULL AND compare_avg_yield IS NULL
+    UNION ALL
+    SELECT d.batch,d.seq,d.item,d.expected,d.actual
+    FROM seed_ipc_differences d JOIN seed_batch_scope b USING (batch)
+    WHERE NOT (:'run_backfill'::boolean AND b.requested AND d.missing)
+    UNION ALL
+    SELECT d.batch,NULL,d.item,d.expected,d.actual
+    FROM seed_summary_differences d JOIN seed_batch_scope b USING (batch)
+    WHERE NOT (:'run_backfill'::boolean AND b.requested AND d.missing)
+)
+SELECT DISTINCT ON (batch,item) batch,item,count(*) OVER (PARTITION BY batch,item) AS differences,
+       seq AS first_seq,expected,actual
+FROM differences ORDER BY batch,item,seq;
+
+\if :audit_only
+    SELECT batch, item, differences, first_seq, expected, actual FROM seed_differences
+    UNION ALL
+    SELECT batch_no, item, 1, NULL, 'true'::jsonb, 'false'::jsonb FROM seed_missing_alerts
+    ORDER BY batch,item;
+    SELECT batch FROM import_batches WHERE batch NOT IN (SELECT batch_no FROM manufacturing_order) ORDER BY batch;
+    -- 독립 비교시험은 제조지시 대신 같은 제품·캠페인으로 연결한다.
+    SELECT t.code, t.campaign, t.batch AS trial_batch, t.comparison_id, t.handling,
+           t.feed_moisture_pct, t.trial_peak_ejection_n, t.trial_chipped, t.trial_examined
+    FROM trace_common_fields t JOIN (SELECT DISTINCT code, campaign FROM import_batches) b USING (code, campaign)
+    WHERE t.record_type='trial'
+    ORDER BY t.code, t.batch, t.handling;
+    ROLLBACK;
+\else
+    DO $$
+    DECLARE d record;
+    BEGIN
+        SELECT * INTO d FROM seed_differences ORDER BY batch,item LIMIT 1;
+        IF FOUND THEN
+            RAISE EXCEPTION '배치 %, 항목 %, 불일치 %건, 첫 순번 %, 기대값 %, 실제값 %',
+                d.batch,d.item,d.differences,d.first_seq,d.expected,d.actual;
         END IF;
-    END LOOP;
-END
-$constraints$;
+    END $$;
+\if :run_seed
+\if :require_stored_baseline
+DO $$
+DECLARE missing record;
+BEGIN
+    SELECT sp.batch, sp.baseline_batch INTO missing
+    FROM seed_batch_spec sp JOIN seed_batch_scope b ON b.batch=sp.batch AND b.requested
+    WHERE sp.baseline_batch IS NOT NULL
+      AND NOT EXISTS (SELECT FROM manufacturing_order o WHERE o.batch_no=sp.baseline_batch)
+    ORDER BY sp.batch LIMIT 1;
+    IF FOUND THEN
+        RAISE EXCEPTION '배치 %의 비교 배치 %을 먼저 적재하거나 함께 지정하세요', missing.batch, missing.baseline_batch;
+    END IF;
+END $$;
+\endif
+\if :run_recovery
+DO $$
+DECLARE missing_items text; incident_batches text;
+BEGIN
+    SELECT string_agg(DISTINCT a.item, ', ' ORDER BY a.item), string_agg(DISTINCT a.batch_no, ', ')
+    INTO missing_items, incident_batches
+    FROM seed_missing_alerts a JOIN seed_batch_spec sp ON sp.batch=a.batch_no
+    WHERE sp.incident_no IS NOT NULL;
+    IF missing_items IS NOT NULL THEN
+        RAISE EXCEPTION '배치 %: % 누락. 2단계를 다시 실행하세요.', incident_batches, missing_items;
+    END IF;
+END $$;
+\endif
+DELETE FROM import_batches b USING manufacturing_order o WHERE o.batch_no = b.batch;
+SELECT EXISTS (SELECT FROM import_batches) AS has_new \gset
+-- 인증 정보는 백엔드에서 사용하는 Argon2id 해시를 외부에서 받는다.
+\set writer_hash ''
+\set reviewer_hash ''
+\getenv writer_hash POWDER_WRITER_HASH
+\getenv reviewer_hash POWDER_REVIEWER_HASH
+INSERT INTO people AS p (person_id, role, person_name, login_id, pwd_hash)
+VALUES (-71601, '작업자', '시연 작업자 716', 'powder-writer', nullif(:'writer_hash','')),
+       (:seed_verifier_id, '확인자', '시연 확인자 716', 'powder-reviewer', nullif(:'reviewer_hash',''))
+ON CONFLICT (person_id) DO UPDATE SET login_id = excluded.login_id, pwd_hash = coalesce(p.pwd_hash, excluded.pwd_hash)
+WHERE (p.role,p.person_name) = (excluded.role,excluded.person_name)
+  AND (p.login_id IS NULL OR p.login_id = excluded.login_id);
+-- 충돌 조건에 걸려 건너뛴 계정은 INSERT의 처리 행 수에 포함되지 않는다.
+SELECT :ROW_COUNT <> 2 AS account_conflict \gset
+\if :account_conflict
+    DO $$ BEGIN RAISE EXCEPTION '시드 담당자 ID가 기존 계정과 충돌합니다'; END $$;
+\endif
 
-COMMENT ON COLUMN product.product_code IS '제품 코드. UNIQUE. Lek code (예: 13). 화면 제품 선택(Code 13)에 사용';
+\if :has_new
+INSERT INTO process (process_id, process_name) VALUES (1, '타정') ON CONFLICT (process_id) DO NOTHING;
+DO $$ BEGIN
+    IF (SELECT process_name FROM process WHERE process_id = 1) <> '타정' THEN
+        RAISE EXCEPTION '공정 ID 1이 타정 이외의 공정에 사용 중입니다';
+    END IF;
+END $$;
+INSERT INTO equipment (equipment_name)
+SELECT :'seed_equipment_name' WHERE NOT EXISTS (SELECT FROM equipment WHERE equipment_name=:'seed_equipment_name');
+SELECT (SELECT equipment_id FROM equipment WHERE equipment_name=:'seed_equipment_name') AS equipment_id \gset import_
 
-COMMENT ON COLUMN material.is_active_ingredient IS '주성분 여부. 배치 카드의 원료 번호(주성분 로트)를 찾을 때 사용. Lek은 api_batch 원료만 true';
+INSERT INTO product (product_code, product_name, dosage_form, description)
+SELECT DISTINCT code, '테스트 제품 ' || code, '정제', '적재 검증용' FROM import_batches
+ON CONFLICT (product_code) DO NOTHING;
+INSERT INTO product_standard
+    (product_id, indications, dosage_admin, standard_batch_size, batch_size_unit, written_date)
+SELECT DISTINCT p.product_id, '테스트', '테스트', b.batch_size, '정', DATE '2020-01-01'
+FROM import_batches b JOIN product p ON p.product_code = b.code
+WHERE NOT EXISTS (SELECT FROM product_standard ps WHERE ps.product_id = p.product_id
+                  AND ps.standard_batch_size = b.batch_size AND ps.batch_size_unit = '정'
+                  AND ps.written_date = DATE '2020-01-01');
+INSERT INTO campaign (campaign_no) SELECT DISTINCT campaign FROM import_batches ON CONFLICT DO NOTHING;
 
-COMMENT ON COLUMN manufacturing_order.instructor_id IS '제조지시자 ID. Lek 적재분은 NULL (원본에 지시자 없음). 실제 기록은 앱에서 필수 입력';
-COMMENT ON COLUMN manufacturing_order.batch_size_unit IS '제조 수량의 실단위 (e.g. 만 정)';
-COMMENT ON COLUMN manufacturing_order.instructed_date IS '제조지시일자. Lek 적재분은 NULL (원본에 지시일자 없음). 실제 기록은 앱에서 필수 입력';
-COMMENT ON COLUMN manufacturing_order.source_type IS '데이터 출처. Lek 원본 배치는 lek, 합성 시연 배치는 synthetic으로 기록한다. 출처를 확인할 수 없으면 NULL이다. CHECK IN (lek, synthetic)';
+WITH orders AS (
+    INSERT INTO manufacturing_order
+        (batch_no, campaign_id, ps_id, batch_size, batch_size_unit, source_type, instructor_id, instructed_date)
+    SELECT b.batch, c.campaign_id, ps.ps_id, b.batch_size, '정', b.source_type, :seed_verifier_id, b.first_at::date - 1
+    FROM import_batches b JOIN product p ON p.product_code = b.code
+    JOIN product_standard ps ON ps.product_id = p.product_id AND ps.standard_batch_size = b.batch_size
+        AND ps.batch_size_unit = '정' AND ps.written_date = DATE '2020-01-01'
+    JOIN campaign c ON c.campaign_no = b.campaign
+    RETURNING batch_no, order_id
+)
+UPDATE import_batches b SET order_id = o.order_id FROM orders o WHERE b.batch = o.batch_no;
+INSERT INTO mo_step (order_id,step_no,process_id,yield_lower_limit,yield_upper_limit)
+SELECT order_id,1,1,lower_limit,100 FROM import_batches;
+INSERT INTO batch_record (order_id,recorder_id,mfg_date,batch_yield)
+SELECT order_id,-71601,last_at::date,yield_pct FROM import_batches;
+INSERT INTO br_step (order_id,step_no,operator_id,verifier_id,work_desc,actual_output,yield_pct,
+                     work_start,work_end,yield_basis_qty,yield_basis_unit,yield_basis_type,yield_out_reason)
+SELECT order_id,1,-71601,:seed_verifier_id,'타정 및 깨짐 선별',good_qty,yield_pct,
+       first_at,last_at,batch_size,'정','제조지시 수량',
+       CASE WHEN yield_pct < lower_limit THEN '깨짐 선별 후 수율 하한 미달' END
+FROM import_batches;
+INSERT INTO br_step_equipment (order_id, step_no, equipment_id)
+SELECT order_id, 1, :'import_equipment_id'::integer FROM import_batches;
 
-COMMENT ON TABLE process_param IS '공정 운전 인자 항목';
-COMMENT ON COLUMN process_param.param_id IS '운전 인자 ID';
-COMMENT ON COLUMN process_param.param_code IS '인자 코드. UNIQUE. 예: mixing_speed. 타정 인자는 br_tableting_log에 있으므로 등록하지 않음';
-COMMENT ON COLUMN process_param.param_name IS '인자명';
-COMMENT ON COLUMN process_param.unit IS '단위';
-COMMENT ON COLUMN process_param.process_id IS '공정 ID';
+INSERT INTO br_tableting_log (
+    order_id, step_no, equipment_id, sample_seq, observed_at, observed_at_precision,
+    tbl_speed, fom, main_comp, pre_comp, tbl_fill, main_cyl_height, pre_cyl_height,
+    stiffness, ejection, srel, produced, waste, tbl_cyl_height
+)
+SELECT b.order_id, 1, :'import_equipment_id'::integer, l.sample_seq, l.observed_at, l.observed_at_precision,
+       l.tbl_speed, l.fom, l.main_comp, l.pre_comp, l.tbl_fill, l.main_cyl_height, l.pre_cyl_height,
+       l.stiffness, l.ejection, l.srel, l.produced, l.waste, l.tbl_cyl_height
+FROM seed_tableting_log l JOIN import_batches b USING (batch);
+INSERT INTO br_step_loss (loss_seq,step_no,order_id,loss_type,loss_qty,loss_unit,scope_type,source_ref)
+SELECT 1,1,order_id,'깨짐',chipped,'정','STEP_TOTAL',
+       format('data/csv/%s_powder_trace.csv · chipping_reject_qty_interval',code)
+FROM import_batches;
+\endif
+\endif
 
-COMMENT ON COLUMN mo_step.yield_upper_limit IS '공정별 수율 상한 기준(%)';
+-- 같은 제품의 시나리오 배치는 같은 주성분 로트를 쓴다 (원료 로트·배합 동일 가설을 기각하는 근거).
+-- 로트 번호는 합성값이다. 요청 배치 중 제조지시가 있는 배치만 적재하고, 이미 있는 행은 건드리지 않는다.
+CREATE TEMP TABLE seed_api_lots ON COMMIT DROP AS
+SELECT r.record_id, sp.code, 'DEMO-' || sp.code || '-API-01' AS lot_no,
+       format('시연 주성분 (제품 %s)', sp.code) AS material_name
+FROM seed_batch_scope sc
+JOIN seed_batch_spec sp ON sp.batch = sc.batch
+JOIN manufacturing_order o ON o.batch_no = sc.batch
+JOIN batch_record r ON r.order_id = o.order_id
+WHERE sc.requested AND (:'run_seed'::boolean OR :'run_backfill'::boolean);
+INSERT INTO material (material_name, is_active_ingredient)
+SELECT DISTINCT l.material_name, true FROM seed_api_lots l
+WHERE NOT EXISTS (SELECT FROM material m WHERE m.material_name = l.material_name);
+INSERT INTO material_lot (material_lot_no, material_id)
+SELECT DISTINCT l.lot_no, m.material_id
+FROM seed_api_lots l JOIN material m ON m.material_name = l.material_name
+ON CONFLICT DO NOTHING;
+INSERT INTO br_material_usage (record_id, material_lot_no, material_id)
+SELECT l.record_id, l.lot_no, m.material_id
+FROM seed_api_lots l JOIN material m ON m.material_name = l.material_name
+ON CONFLICT DO NOTHING;
 
-COMMENT ON COLUMN batch_record.recorder_id IS '제조기록자 ID. Lek 적재분은 NULL (원본에 기록자 없음). 실제 기록은 앱에서 필수 입력';
+INSERT INTO ipc_item (item_code, item_name, unit, process_id)
+SELECT e.item_code,e.item_name,e.unit,e.process_id FROM seed_ipc_items e
+WHERE NOT EXISTS (SELECT FROM ipc_item i WHERE i.item_code=e.item_code)
+  AND (:'run_seed'::boolean OR EXISTS (
+      SELECT FROM seed_order_ipc r WHERE r.requested AND r.item_code=e.item_code
+  ))
+ON CONFLICT (item_code) DO NOTHING;
+DO $$ BEGIN
+    IF EXISTS (SELECT FROM seed_ipc_conflicts) THEN
+        RAISE EXCEPTION '시드 IPC 코드가 기존 공정 또는 단위와 충돌합니다';
+    END IF;
+END $$;
 
-COMMENT ON COLUMN br_material_usage.record_id IS '제조기록서 ID';
+INSERT INTO br_ipc_result (order_id, step_no, test_seq, ipc_item_id, measured_value, tested_at, result_text)
+SELECT r.order_id, 1, r.test_seq, i.ipc_item_id, r.measured_value, r.tested_at, r.result_text
+FROM seed_order_ipc r JOIN ipc_item i USING (item_code)
+WHERE r.requested AND (:'run_backfill'::boolean OR EXISTS (SELECT FROM import_batches b WHERE b.batch=r.batch))
+ON CONFLICT (test_seq,step_no,order_id,ipc_item_id) DO NOTHING;
+DO $$ BEGIN
+    IF EXISTS (SELECT FROM seed_ipc_differences) THEN
+        RAISE EXCEPTION 'IPC 적재 후 CSV와 다른 기록이 있습니다';
+    END IF;
+END $$;
 
-COMMENT ON COLUMN ps_process_step.step_no IS '제품표준서 공정별 ID';
-COMMENT ON COLUMN ps_process_step.yield_upper_limit IS '공정별 수율 상한 기준(%)';
+INSERT INTO br_tableting_summary (
+    order_id, step_no, tbl_speed_mean, fom_mean, main_comp_force_mean, main_comp_force_sd,
+    main_comp_force_median, pre_comp_force_mean, tbl_fill_mean, tbl_fill_sd, stiffness_mean,
+    stiffness_max, stiffness_min, ejection_mean, ejection_max, ejection_min,
+    srel_production_mean, srel_production_max, weekend_run
+)
+SELECT o.order_id, 1, s.tbl_speed_mean, s.fom_mean, s.main_comp_force_mean, s.main_comp_force_sd,
+       s.main_comp_force_median, s.pre_comp_force_mean, s.tbl_fill_mean, s.tbl_fill_sd, s.stiffness_mean,
+       s.stiffness_max, s.stiffness_min, s.ejection_mean, s.ejection_max, s.ejection_min,
+       s.srel_production_mean, s.srel_production_max, s.weekend_run
+FROM seed_tableting_summary s JOIN seed_batch_scope b USING (batch)
+JOIN manufacturing_order o ON o.batch_no=s.batch
+WHERE b.requested AND (:'run_backfill'::boolean OR EXISTS (SELECT FROM import_batches i WHERE i.batch=s.batch))
+ON CONFLICT (step_no, order_id) DO NOTHING;
+DO $$ BEGIN
+    IF EXISTS (SELECT FROM seed_summary_differences) THEN
+        RAISE EXCEPTION '타정 요약 적재 후 CSV와 다른 기록이 있습니다';
+    END IF;
+END $$;
 
-COMMENT ON COLUMN br_step.operator_id IS '주요 작업자 ID. Lek 적재분은 NULL (원본에 작업자 없음). 실제 기록은 앱에서 필수 입력';
-COMMENT ON COLUMN br_step.verifier_id IS '확인자 ID. Lek 적재분은 NULL (원본에 확인자 없음). 실제 기록은 앱에서 필수 입력';
-COMMENT ON COLUMN br_step.work_desc IS '작업 내용. Lek 적재분은 NULL. 실제 기록은 앱에서 필수 입력';
-COMMENT ON COLUMN br_step.actual_output IS '작업 결과. Lek 적재분은 NULL (원본에 공정별 생산량 없음). 실제 기록은 앱에서 필수 입력';
-COMMENT ON COLUMN br_step.yield_pct IS '측정된 수율. 타정 공정은 Lek tbl_yield 적재. 그 외 공정의 Lek 적재분은 NULL. 실제 기록은 앱에서 필수 입력';
-COMMENT ON COLUMN br_step.work_start IS '작업시작 시간. Lek 적재분은 NULL (원본에 없음, 로그 시각으로 추정해 채우지 않음). 실제 기록은 앱에서 필수 입력';
-COMMENT ON COLUMN br_step.work_end IS '작업끝 시간. Lek 적재분은 NULL. 실제 기록은 앱에서 필수 입력. NULL이면 공정 진행 중일 수 있음';
-COMMENT ON COLUMN br_step.reject_count IS '선별 불량 수량. 선별·포장 공정의 선별 불량 수량(정). 다른 공정은 NULL';
-COMMENT ON COLUMN br_step.yield_basis_qty IS '수율 분모 수량';
-COMMENT ON COLUMN br_step.yield_basis_unit IS '수율 계산 단위';
-COMMENT ON COLUMN br_step.yield_basis_type IS '수율 분모 유형';
+-- 시연 단계에서 선택한 851·852의 실제 타정 수율로 확인자 알림을 만든다.
+\if :run_seed
+INSERT INTO notification (
+    notification_type, title, summary, recipient_id, order_id, step_no, yield_pct, yield_lower_limit
+)
+SELECT '수율 일탈', format('수율 일탈, Batch %s', batch_no),
+       deviation_summary,
+       verifier_id, order_id, step_no, yield_pct, yield_lower_limit
+FROM seed_step_results WHERE requested AND needs_alert AND notification_id IS NULL
+ON CONFLICT ON CONSTRAINT notification_dedup_key DO NOTHING;
+DO $$ BEGIN
+    IF EXISTS (SELECT FROM seed_alert_conflicts) THEN
+        RAISE EXCEPTION '기존 수율 일탈 알림의 수율 또는 하한이 타정 기록과 다릅니다';
+    END IF;
+END $$;
 
-COMMENT ON COLUMN ps_step_equipment.step_no IS '제품표준서 공정별 ID';
+-- RCA 시작 API는 발생보고서 ID를 받는다. 사건 배치(seed_batch_spec.incident_no)만 준비하고 진행 상태는 보존한다.
+DO $$
+DECLARE missing record;
+BEGIN
+    SELECT batch_no, baseline_batch INTO missing FROM seed_incident_report
+    WHERE requested AND baseline_yield IS NULL ORDER BY batch_no LIMIT 1;
+    IF FOUND THEN
+        RAISE EXCEPTION '배치 %과 같은 캠페인·공정의 비교 배치 % 수율이 필요합니다', missing.batch_no, missing.baseline_batch;
+    END IF;
+END $$;
+INSERT INTO incident_report (
+    incident_no, incident_type, occurred_from, occurred_to, discovered_at,
+    compare_batch_count, compare_avg_yield, process_boundary, yield_lower_limit,
+    yield_upper_limit, occurrence_detail, reporter_id, step_no, order_id, yield_calc_basis, status,
+    reported_at, department, initial_assessment, initial_action, initial_action_from,
+    disposition, initial_action_person_id
+)
+SELECT s.incident_no, s.notification_type, s.work_start, s.work_end, s.notified_at,
+       1, s.baseline_yield,
+       s.process_name, s.yield_lower_limit,
+       s.yield_upper_limit, s.deviation_summary, s.verifier_id, s.step_no, s.order_id, 'COUNT', 'RCA 진행 중',
+       d.reported_at, d.department, d.initial_assessment, d.initial_action, d.initial_action_from,
+       d.disposition, d.initial_action_person_id
+FROM seed_incident_report s JOIN seed_incident_draft d ON (d.order_id,d.step_no)=(s.order_id,s.step_no)
+WHERE s.requested AND s.notification_id IS NOT NULL AND s.incident_id IS NULL;
+\endif
 
-COMMENT ON TABLE ps_ipc_spec IS '제품표준서별 공정 IPC 기준';
-COMMENT ON COLUMN ps_ipc_spec.step_no IS '공정 순서';
-COMMENT ON COLUMN ps_ipc_spec.ps_id IS '제품표준서 ID';
-COMMENT ON COLUMN ps_ipc_spec.ipc_item_id IS 'IPC 항목 ID';
-COMMENT ON COLUMN ps_ipc_spec.lower_limit IS '하한. ipc_item.unit 기준. 하한 없으면 NULL';
-COMMENT ON COLUMN ps_ipc_spec.upper_limit IS '상한. ipc_item.unit 기준. 상한 없으면 NULL';
+-- 보충 모드: 이미 있는 발생보고서의 비어 있는 초안 칸만 채운다. 사람이 적은 값은 덮어쓰지 않는다.
+\if :run_backfill
+UPDATE incident_report i SET
+    reported_at = coalesce(i.reported_at, d.reported_at),
+    department = coalesce(i.department, d.department),
+    initial_assessment = coalesce(i.initial_assessment, d.initial_assessment),
+    initial_action = coalesce(i.initial_action, d.initial_action),
+    initial_action_from = coalesce(i.initial_action_from, d.initial_action_from),
+    disposition = coalesce(i.disposition, d.disposition),
+    initial_action_person_id = coalesce(i.initial_action_person_id, d.initial_action_person_id)
+FROM seed_incident_draft d
+WHERE d.requested AND i.incident_id = d.incident_id;
+\endif
 
-COMMENT ON TABLE br_process_condition IS '제조기록서별 공정 운전 인자';
-COMMENT ON COLUMN br_process_condition.value_kind IS 'CHECK IN (''설정'',''실측'')';
-COMMENT ON COLUMN br_process_condition.seq IS '순번. 같은 인자를 여러 번 기록할 때 1부터 증가';
-COMMENT ON COLUMN br_process_condition.step_no IS '공정 순서';
-COMMENT ON COLUMN br_process_condition.order_id IS '제조 ID';
-COMMENT ON COLUMN br_process_condition.param_id IS '운전 인자 ID';
-COMMENT ON COLUMN br_process_condition.value IS '값. process_param.unit 기준';
-COMMENT ON COLUMN br_process_condition.observed_at IS '관측 일시';
-
-COMMENT ON TABLE br_step_loss IS '공정별 손실 실적';
-COMMENT ON COLUMN br_step_loss.loss_seq IS '손실 순번';
-COMMENT ON COLUMN br_step_loss.step_no IS '공정 순서';
-COMMENT ON COLUMN br_step_loss.order_id IS '제조 ID';
-COMMENT ON COLUMN br_step_loss.loss_type IS '손실 유형. 손실 사유 코드';
-COMMENT ON COLUMN br_step_loss.loss_qty IS '손실 수량';
-COMMENT ON COLUMN br_step_loss.loss_unit IS '손실 단위. 손실 수량의 단위';
-COMMENT ON COLUMN br_step_loss.scope_type IS '집계 범위. STEP_TOTAL은 공정 전체, WINDOW는 지정 구간, OUTSIDE_WINDOW는 지정 구간 밖이다. 동일 사유에는 한 집계 방식만 사용한다. CHECK IN (STEP_TOTAL, WINDOW, OUTSIDE_WINDOW)';
-COMMENT ON COLUMN br_step_loss.elapsed_from_min IS '구간 시작(분). 공정 시작 기준 경과 분의 하한이며, 공정 전체 집계에서는 NULL이다.';
-COMMENT ON COLUMN br_step_loss.elapsed_to_min IS '구간 종료(분). 공정 시작 기준 경과 분의 상한이며, 공정 전체 집계에서는 NULL이다.';
-COMMENT ON COLUMN br_step_loss.detection_point IS '검출 위치. 불량이 확인된 위치 코드';
-COMMENT ON COLUMN br_step_loss.source_ref IS '출처 참조. 선별 기록 등 손실 수량의 원천 참조';
-
-COMMENT ON COLUMN incident_report.incident_type IS '발생 유형. CHECK IN (수율 이상, 수율 일탈). 화면 이름은 API에서 바꿈 (수율 이상 → 이상 추세)';
-COMMENT ON COLUMN incident_report.reported_at IS '보고 일시. 시스템이 초안을 만들 때는 NULL, 승인 전에 앱에서 필수 확인';
-COMMENT ON COLUMN incident_report.department IS '관할 부서. 시스템이 초안을 만들 때는 NULL, 승인 전에 앱에서 필수 확인';
-COMMENT ON COLUMN incident_report.initial_assessment IS '초기 원인 추정, 공정 및 제품 품질 영향. 발생 보고서 4절 제품 품질 영향 평가도 여기에 기록';
-COMMENT ON COLUMN incident_report.initial_action IS '초기 조치 내용. 시스템이 초안을 만들 때는 NULL, 승인 전에 앱에서 필수 확인';
-COMMENT ON COLUMN incident_report.initial_action_from IS '초기 조치 시작 일시. 시스템이 초안을 만들 때는 NULL, 승인 전에 앱에서 필수 확인';
-COMMENT ON COLUMN incident_report.disposition IS '제품 처분 상태. 출하 보류 및 격리 / 폐기 / 재가공 / 기타. 시스템이 초안을 만들 때는 NULL, 승인 전에 앱에서 필수 확인';
-COMMENT ON COLUMN incident_report.reporter_id IS '보고자 ID. 시스템이 초안을 만들 때는 NULL, 승인 전에 앱에서 필수 확인';
-COMMENT ON COLUMN incident_report.initial_action_person_id IS '초기 조치 담당자 ID. 시스템이 초안을 만들 때는 NULL, 승인 전에 앱에서 필수 확인';
-COMMENT ON COLUMN incident_report.yield_calc_basis IS '수율 계산 방식. MASS는 회수 질량과 투입 질량으로 계산한다. COUNT는 연결된 공정 기록의 양품 수량과 수율 분모로 해당 공정 전체의 수율을 계산한다. CHECK IN (MASS, COUNT)';
-COMMENT ON COLUMN incident_report.status IS '진행 상태. 사건 전체 진행 상태 (발생·RCA·CAPA·완료가 1:1이라 여기서 하나로 관리). CHECK IN (발생보고서 작성 중, 발생보고서 확인 중, RCA 진행 중, RCA 보고서 작성 중, RCA 보고서 검토 중, CAPA 진행 중, CAPA 보고서 작성 중, 완료보고서 작성 중, 완료)';
-COMMENT ON COLUMN incident_report.approved_at IS '승인 일시. 발생보고서 승인 일시. NULL이면 승인 전';
-COMMENT ON COLUMN incident_report.updated_at IS '최근 갱신 일시. 수정 시 앱에서 갱신';
-COMMENT ON COLUMN incident_report.approver_id IS '승인자 ID. 발생보고서 승인자 ID. NULL이면 승인 전';
-
-COMMENT ON COLUMN rca_report.department IS '담당부서. Agent 초안에서 비어 있을 수 있음. 품질 담당자에게 보내기 전에 앱에서 필수 확인';
-COMMENT ON COLUMN rca_report.investigation_scope IS '조사 기간 및 비교 범위. Agent 초안에서 비어 있을 수 있음. 품질 담당자에게 보내기 전에 앱에서 필수 확인';
-COMMENT ON COLUMN rca_report.observed_problem IS '관찰된 문제. Agent 초안에서 비어 있을 수 있음. 품질 담당자에게 보내기 전에 앱에서 필수 확인';
-COMMENT ON COLUMN rca_report.five_why IS '요약. 가설별 단계는 RCA 가설별 5 Why(rca_five_why)';
-COMMENT ON COLUMN rca_report.updated_at IS '최근 갱신 일시. 수정 시 앱에서 갱신';
-
-COMMENT ON COLUMN rca_data_source.category_6m IS '6M 범주. 근거 자료 화면의 탭. CHECK IN (자재, 설비, 방법, 측정, 인력, 환경)';
-COMMENT ON COLUMN rca_data_source.current_value IS '이번 값. 단위 포함 표시값 (예: 212분, 기록 없음)';
-COMMENT ON COLUMN rca_data_source.usual_value IS '평소 값. 비교 배치 기준 표시값 (예: 48분). 없으면 NULL';
-COMMENT ON COLUMN rca_data_source.factor_order IS 'CHECK BETWEEN 1 AND 6. 1~6이면 RCA 결과의 영향을 준 인자, NULL이면 근거 자료 표에만 나옴. 배치별 값 그래프는 data_item으로 조회해 계산';
-COMMENT ON COLUMN rca_data_source.related_causes IS '관련 원인 표시값. 예: R1,R2 / 보류 / ?. 분석할 때마다 다시 씀';
-COMMENT ON COLUMN rca_data_source.variable_name IS '배치 비교 변수 열 이름 (예: setup_duration_min). 배치별 값 그래프 재계산용. 기록 항목이면 NULL';
-
-COMMENT ON COLUMN rca_hypothesis.hypothesis_text IS '가설 내용. 6M 칸·원인 후보 카드의 설명 줄, 근거 자료 탭의 요약 한 줄';
-COMMENT ON COLUMN rca_hypothesis.review_status IS '리뷰 상태. CHECK IN (채택, 보류, 기각, 미확인). 채택은 rca_root_cause가 참조, 미확인은 원인 후보 카드의 ?';
-COMMENT ON COLUMN rca_hypothesis.category_6m IS '6M 범주. CHECK IN (자재, 설비, 방법, 측정, 인력, 환경). 원인 후보의 공정 칸: 자재면 원료, 그 외는 발생 공정명';
-COMMENT ON COLUMN rca_hypothesis.title IS '짧은 이름. 예: 셋업 장기화, 주성분 로트 205, 원인 미확인';
-COMMENT ON COLUMN rca_hypothesis.key_value IS '대표 값. 단위 포함 표시값 (예: 212분, 205 로트, 42,173정)';
-COMMENT ON COLUMN rca_hypothesis.priority IS 'CHECK >= 1. 1이 가장 유력. RCA Agent가 근거 점수와 판정으로 매김';
-COMMENT ON COLUMN rca_hypothesis.score IS 'CHECK BETWEEN 0 AND 1. 근거 강도·이탈 정도·수율과의 연관성·변수 중요도로 계산';
-COMMENT ON COLUMN rca_hypothesis.rationale IS '판정 이유. 채택·보류·기각·미확인으로 본 이유와 우선순위 근거';
-
-COMMENT ON COLUMN rca_root_cause.hypothesis_id IS '검토 가설 ID. 같은 RCA의 검토 가설 참조 (NULL 허용). FOREIGN KEY (rca_id, hypothesis_id) REFERENCES rca_hypothesis (rca_id, hypothesis_id). ERDCloud는 rca_id를 두 관계가 공유하는 복합 FK를 표현 못 함 → DDL에 직접 추가';
-
-COMMENT ON TABLE rca_five_why IS 'RCA 가설별 5 Why';
-COMMENT ON COLUMN rca_five_why.hypothesis_id IS '원인 번호(R1, R2)는 rca_root_cause.hypothesis_id로 찾음. FK (hypothesis_id, rca_id) → rca_hypothesis';
-COMMENT ON COLUMN rca_five_why.rca_id IS 'RCA ID';
-COMMENT ON COLUMN rca_five_why.why_seq IS 'CHECK BETWEEN 1 AND 5';
-COMMENT ON COLUMN rca_five_why.question IS '질문. 예: 왜 셋업이 길어졌나';
-COMMENT ON COLUMN rca_five_why.answer IS '답. 예: 203분 정지';
-COMMENT ON COLUMN rca_five_why.confirmation IS '확인 여부. CHECK IN (확인, 추정). 기록으로 확인했으면 확인';
-COMMENT ON COLUMN rca_five_why.evidence IS '[{kind, tool, summary, variables, batches, ref}]. 확인이면 데이터·문서 근거가 1개 이상';
-
-COMMENT ON TABLE rca_report_field_edit IS 'RCA 보고서 칸별 수정 기록';
-COMMENT ON COLUMN rca_report_field_edit.rca_id IS 'RCA ID';
-COMMENT ON COLUMN rca_report_field_edit.field_key IS '칸 키. 예: observed_problem, root_cause:2:cause_desc. 행이 없으면 Agent 초안, 기록에서 온 칸(잠김)은 앱에서 정함';
-COMMENT ON COLUMN rca_report_field_edit.editor_id IS '마지막으로 고친 사람 ID';
-COMMENT ON COLUMN rca_report_field_edit.edited_at IS '마지막으로 고친 일시';
-
-COMMENT ON TABLE rca_agent_run IS 'RCA Agent 실행 기록';
-COMMENT ON COLUMN rca_agent_run.run_id IS '실행 ID. 로그의 run_id, LangSmith 루트 run id와 같은 값';
-COMMENT ON COLUMN rca_agent_run.incident_id IS '발생보고서 ID. 승인 시점엔 rca_report가 아직 없을 수 있어 발생보고서를 참조';
-COMMENT ON COLUMN rca_agent_run.run_no IS '실행 회차. RCA 분석 n회. UNIQUE (incident_id, run_no)';
-COMMENT ON COLUMN rca_agent_run.status IS '실행 상태. CHECK IN (running, done, failed, cancelled). failed·cancelled면 화면에 RCA 분석하기';
-COMMENT ON COLUMN rca_agent_run.started_at IS '시작 일시';
-COMMENT ON COLUMN rca_agent_run.finished_at IS '종료 일시. 걸린 초 = finished_at - started_at. 진행 중이면 NULL';
-COMMENT ON COLUMN rca_agent_run.steps IS '[{stage, text, at}]. 진행 중에도 덧붙임. 기록을 지워도 분석 결과는 남음';
-
-COMMENT ON COLUMN capa_plan.updated_at IS '최근 갱신 일시. 수정 시 앱에서 갱신';
-
-COMMENT ON TABLE capa_eval_batch IS 'CAPA 배치 연결';
-COMMENT ON COLUMN capa_eval_batch.action_type IS '시정조치 / 예방조치. 원인 1개당 각 1건. 조치 ID(CA-R1-01 등)는 유형+원인번호로 생성';
-COMMENT ON COLUMN capa_eval_batch.cause_no IS '원인 번호. R1=1, R2=2 … 최대 18';
-COMMENT ON COLUMN capa_eval_batch.rca_id IS 'RCA ID';
-COMMENT ON COLUMN capa_eval_batch.step_no IS '공정 순서. CAPA 조치의 유효성을 평가하는 후속 배치의 대상 공정 순번이다. step_no와 order_id로 br_step의 같은 공정 기록을 참조한다.';
-COMMENT ON COLUMN capa_eval_batch.order_id IS '제조 ID. 후속 배치의 평가 대상 공정 기록이 속한 제조지시서 ID이다. 같은 공정 키로 수율과 공정별 손실 실적을 조회한다.';
-
-COMMENT ON COLUMN br_tableting_log.tbl_cyl_height IS '정제 원통부 높이. mm';
-
-COMMENT ON COLUMN br_tableting_summary.step_no IS '공정 순서. 타정 공정인지는 FK로 못 막음 → 앱에서 확인. 공정당 타정기 1대 전제 (Lek). 2대 이상이면 설비 단위 요약 필요';
-COMMENT ON COLUMN br_tableting_summary.order_id IS '제조 ID. Lek batch를 manufacturing_order.batch_no로 찾아 변환해 저장';
-COMMENT ON COLUMN br_tableting_summary.setup_duration_min IS '셋업 시간(분). Lek 원본에 없음 → Lek 적재분은 NULL';
-COMMENT ON COLUMN br_tableting_summary.setup_stop_min IS '셋업 중 정지 시간(분). Lek 적재분은 NULL';
-COMMENT ON COLUMN br_tableting_summary.production_stop_min IS '본생산 중 정지 시간(분). 주말·휴일 정지 제외. Lek 적재분은 NULL';
-COMMENT ON COLUMN br_tableting_summary.trial_run_count IS '시운전 횟수(회). fom_change(충전장치 회전속도 변경 횟수)와 다른 값. Lek 적재분은 NULL';
-COMMENT ON COLUMN br_tableting_summary.stop_reason IS '정지 사유. 기록이 없으면 NULL (화면: 기록 없음)';
-
-COMMENT ON TABLE notification IS '알림';
-COMMENT ON COLUMN notification.notification_id IS '알림 ID';
-COMMENT ON COLUMN notification.notification_type IS '알림 유형. incident_report.incident_type과 같은 값 (수율 이상 / 수율 일탈)';
-COMMENT ON COLUMN notification.title IS '제목';
-COMMENT ON COLUMN notification.summary IS '한 줄 설명';
-COMMENT ON COLUMN notification.created_at IS '생성 일시';
-COMMENT ON COLUMN notification.read_at IS '읽은 일시. NULL이면 안 읽음 (빨간 점). 알림 센터 판을 열면 채움';
-COMMENT ON COLUMN notification.recipient_id IS '수신자 ID. 알림 받는 사람';
-COMMENT ON COLUMN notification.order_id IS '제조 ID. 알림 대상 배치. 배치 번호·제품은 제조지시서에서 조회';
-COMMENT ON COLUMN notification.dismissed_at IS '목록에서 뺀 일시. NULL이면 알림 센터 목록에 남음 (숫자 배지). 수율 대시보드에서 보기를 누르면 채움';
-
-COMMENT ON TABLE chat_thread IS '물어보기 대화 목록';
-COMMENT ON COLUMN chat_thread.thread_id IS '대화 ID. 에이전트 checkpointer의 thread_id와 같은 값 (메시지는 checkpointer에 저장)';
-COMMENT ON COLUMN chat_thread.user_id IS '내부 식별자만 (resolve_end_user 결과). 개인정보 금지. 인증 도입 전이라 people FK 없음';
-COMMENT ON COLUMN chat_thread.title IS '제목. 첫 질문 등';
-COMMENT ON COLUMN chat_thread.created_at IS '생성 일시';
-COMMENT ON COLUMN chat_thread.updated_at IS '최근 대화 일시';
+-- 이번 단계의 수율과 확인자 알림을 함께 출력한다. 851의 incident_id로 기존 RCA API를 열 수 있다.
+SELECT batch_no, yield_pct, yield_lower_limit, notification_id, incident_id, status
+FROM seed_step_results WHERE requested ORDER BY batch_no;
 
 COMMIT;
+\endif
+-- 같은 psql 세션에서 여러 파일을 이어 실행해도 이전 실행의 값이 남지 않게 지운다.
+\unset required_batches
+\unset check_batches
+\unset seeding
+\unset stored_baselines
+\unset require_stored_baseline
+\unset missing_required
+\unset has_new
+\unset valid
+\unset account_conflict
+\unset import_equipment_id
+\unset writer_hash
+\unset reviewer_hash
+\unset powder_os
+\unset windows_client
+\unset at_repo_root
+\unset wf_load_17
+\unset wf_load_13
+\unset run_initial
+\unset run_incident
+\unset run_recovery
+\unset run_invalid
+\unset run_backfill
+\unset run_seed
+\unset run_prepare_schema
+\unset run_empty_schema
+\unset seed_verifier_id
+\unset seed_equipment_name
+\unset seed_batches
+\unset audit_only
+\unset backfill_missing
+\unset backfill_missing_ipc
+\unset stage
