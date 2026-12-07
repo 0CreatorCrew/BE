@@ -4,7 +4,10 @@
 .env
 .env.*
 tests
-data
+data/*
+!data/csv
+data/csv/*
+!data/csv/13_powder_trace.csv
 docs
 **/__pycache__
 *.md

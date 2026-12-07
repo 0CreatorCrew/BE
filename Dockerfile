@@ -14,6 +14,8 @@ WORKDIR /app
 COPY --from=build /app/.venv /app/.venv
 COPY --from=build /models/e5 /models/e5
 COPY app ./app
+# 시연 배치 적재 API(/demo/batches)가 읽는 원본
+COPY data/csv/13_powder_trace.csv ./data/csv/
 ENV PATH=/app/.venv/bin:$PATH \
     PYTHONUNBUFFERED=1 \
     EMBEDDING_MODEL_DIR=/models/e5
