@@ -97,7 +97,7 @@ class IncidentService:
         """대시보드 배치 카드: 단계·보고서 상태·CAPA 조치 요약."""
         row = await self._repository.get_row(incident_id)
         if row is None:
-            raise ReportNotFoundError(incident_id, "Incident")
+            raise ReportNotFoundError(incident_id, "사건")
         actions = (
             await self._repository.list_capa_actions(row["rca_id"])
             if row["capa_id"] is not None
@@ -133,7 +133,9 @@ class IncidentService:
 def _check_values(name: str, values: Sequence[str], allowed: Sequence[str]) -> None:
     unknown = [v for v in values if v not in allowed]
     if unknown:
-        raise ReportInputError(f"Unknown {name}: {unknown} (allowed: {list(allowed)})")
+        raise ReportInputError(
+            f"알 수 없는 {name} 값입니다: {', '.join(unknown)} (가능한 값: {', '.join(allowed)})"
+        )
 
 
 def _list_item(row: dict[str, Any], profile: UserProfile) -> IncidentListItem:

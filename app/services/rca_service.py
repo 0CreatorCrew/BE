@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agents.rca import screening
 from app.agents.rca.five_why import MAX_TOOL_CALLS_KEY
 from app.agents.rca.state import CONTEXT_KEY
+from app.agents.tools import lookup
 from app.core.config import Settings
 from app.core.exceptions import (
     IncidentNotFoundError,
@@ -54,9 +55,12 @@ from app.schemas.rca import (
     RcaRunAccepted,
     RcaStartRequest,
     SeriesPoint,
+    SimilarCaseComparison,
+    SimilarCaseRow,
     SixMCell,
 )
 from app.schemas.rca_agent import CATEGORY_ORDER, RcaResult, WhyStep
+from app.services import report_workflow as wf
 from app.services.agent_service import ANONYMOUS_USER_ID, AgentService
 from app.services.background import (
     RunManager,
@@ -70,6 +74,7 @@ from app.services.investigation_context_service import InvestigationContextServi
 logger = logging.getLogger(__name__)
 
 AGENT_ID = "rca"
+ALREADY_RUNNING = "이미 RCA 분석이 진행 중입니다."
 START_STATUSES = ("RCA 진행 중", "RCA 보고서 작성 중")
 """RCA를 시작(다시 분석)할 수 있는 발생보고서 상태."""
 RUNNING_STATUS = "RCA 진행 중"
@@ -131,15 +136,20 @@ class RcaService:
                     raise IncidentNotFoundError(incident_id)
                 if incident.status not in START_STATUSES:
                     raise RcaConflictError(
-                        f"Incident {incident_id} is '{incident.status}'; "
-                        f"RCA can start only in {list(START_STATUSES)}"
+                        f"'{incident.status}' 상태에서는 RCA를 시작할 수 없습니다 "
+                        f"(가능한 상태: {', '.join(START_STATUSES)})",
+                        code="rca_invalid_status",
                     )
                 await repo.expire_stale_runs(incident_id, self._settings.RCA_RUN_TIMEOUT_SECONDS)
                 if await repo.get_running_run(incident_id) is not None:
-                    raise RcaConflictError(f"RCA for incident {incident_id} is already running")
+                    raise RcaConflictError(ALREADY_RUNNING, code="rca_running")
                 report = await repo.get_report(incident_id)
                 if report is not None and await repo.has_capa_work(report.rca_id):
                     raise RcaConflictError(f"RCA for incident {incident_id} is locked by CAPA work")
+                if report is not None and await repo.has_capa_plan(report.rca_id):
+                    raise RcaConflictError(
+                        "CAPA 계획이 있어 RCA를 다시 분석할 수 없습니다.", code="rca_locked"
+                    )
                 investigator_id = (
                     request.investigator_id
                     or (report.investigator_id if report is not None else None)
@@ -147,14 +157,16 @@ class RcaService:
                     or incident.reporter_id
                 )
                 if investigator_id is None:
-                    raise RcaInputError("investigator_id is required (incident has no approver)")
+                    raise RcaInputError(
+                        "조사자를 지정해 주세요 (발생보고서에 승인자와 보고자가 없습니다)."
+                    )
                 run = await repo.insert_run(incident_id, uuid4())
                 if incident.status != RUNNING_STATUS:
                     await repo.set_incident_status(incident_id, RUNNING_STATUS)
                 accepted = RcaRunAccepted(incident_id=incident_id, run=_run(run, 0.0))
                 discovered_at = incident.discovered_at
         except IntegrityError as exc:  # 다른 워커와 동시에 시작 (run_no UNIQUE)
-            raise RcaConflictError(f"RCA for incident {incident_id} is already running") from exc
+            raise RcaConflictError(ALREADY_RUNNING, code="rca_running") from exc
 
         self._runs.spawn(
             incident_id,
@@ -285,7 +297,7 @@ class RcaService:
             await repo.expire_stale_runs(incident_id, self._settings.RCA_RUN_TIMEOUT_SECONDS)
             marker = await repo.progress_marker(incident_id)
             if marker is None:
-                raise RcaNotFoundError(incident_id, "RCA run")
+                raise RcaNotFoundError(incident_id, "RCA 실행 기록")
             run = await repo.get_run(marker["run_id"])
             return _progress_key(run), fold_progress(incident_id, run, marker["elapsed_sec"])
 
@@ -325,6 +337,7 @@ class RcaService:
             ctx = await self._context_service(session).build_context(incident_id)
 
         labels = cause_labels(hypotheses, root_causes, done_run)
+        factor_list = factors(data_sources, ctx)
         stop_reasons = _stop_reasons(done_run)
         whys_by_hypothesis: dict[int, list[WhyStep]] = {}
         for why in whys:
@@ -343,7 +356,7 @@ class RcaService:
                 shortfall_pct=ctx.focus.shortfall_pct,
             ),
             cause_candidates=cause_candidates(hypotheses, root_causes, labels, ctx),
-            factors=factors(data_sources, ctx),
+            factors=factor_list,
             six_m=result_cells(hypotheses, labels),
             five_whys=[
                 FiveWhyCard(
@@ -371,7 +384,7 @@ class RcaService:
                 )
                 for h in hypotheses
             ],
-            similar_cases=screening.similar_cases(ctx, []),
+            similar_cases=await compare_similar_cases(ctx, factor_list),
             limitations=report.limitations,
         )
 
@@ -392,6 +405,8 @@ class RcaService:
             incident_id=incident_id,
             category_6m=category,
             summary=hypotheses[0].hypothesis_text if hypotheses else None,
+            current_label=current_label(category, ctx),
+            usual_label="평소",
             series=[
                 EvidenceSeries(
                     variable=v,
@@ -409,7 +424,7 @@ class RcaService:
                     usual_value=r.usual_value,
                     source_system=r.source_system,
                     data_detail=r.data_detail,
-                    related_causes=r.related_causes,
+                    related_causes=wf.related_causes(r.related_causes),
                     variable=r.variable_name,
                 )
                 for r in rows
@@ -566,12 +581,14 @@ def cause_candidates(
 ) -> list[CauseCandidate]:
     """채택 원인(R1, R2 …) 먼저, 남는 자리는 상위 보류·미확인 가설(?)."""
     by_id = {h.hypothesis_id: h for h in hypotheses}
+    units = {v.unit for v in ctx.variables.values() if v.unit}
     cards: list[CauseCandidate] = []
     for root in root_causes:
         h = by_id.get(root.hypothesis_id) if root.hypothesis_id is not None else None
         label = f"R{root.cause_no}"
         if h is None:
             continue
+        number, unit = screening.split_value(h.key_value, units)
         cards.append(
             CauseCandidate(
                 label=label,
@@ -579,6 +596,8 @@ def cause_candidates(
                 title=h.title or h.hypothesis_code,
                 subtitle=root.cause_desc,
                 value=h.key_value,
+                value_number=number,
+                value_unit=unit,
                 review_status=h.review_status,
                 priority=h.priority or len(hypotheses),
                 score=float(h.score or 0),
@@ -591,6 +610,7 @@ def cause_candidates(
             break
         if h.hypothesis_code in labels or h.review_status == "기각":
             continue
+        number, unit = screening.split_value(h.key_value, units)
         cards.append(
             CauseCandidate(
                 label="?",
@@ -598,6 +618,8 @@ def cause_candidates(
                 title=h.title or h.hypothesis_code,
                 subtitle=h.hypothesis_text,
                 value=h.key_value,
+                value_number=number,
+                value_unit=unit,
                 review_status=h.review_status,
                 priority=h.priority or len(hypotheses),
                 score=float(h.score or 0),
@@ -621,21 +643,95 @@ def factors(rows: Sequence[RcaDataSource], ctx: InvestigationContext) -> list[Fa
             if info is not None and row.variable_name
             else []
         )
+        unit = info.unit if info else None
         result.append(
             Factor(
                 order=row.factor_order,
                 variable=row.variable_name,
                 label=row.data_item,
-                unit=info.unit if info else None,
+                unit=unit,
                 category_6m=category,
                 current_value=row.current_value,
                 usual_value=row.usual_value,
+                current_number=_number(row.current_value, unit),
+                usual_number=_number(row.usual_value, unit),
                 is_outlier=any(p.is_focus and p.is_outlier for p in points),
-                related_causes=[c.strip() for c in (row.related_causes or "").split(",") if c],
+                related_causes=wf.related_causes(row.related_causes),
                 series=points,
             )
         )
     return sorted(result, key=lambda f: f.order)
+
+
+def _number(text: str | None, unit: str | None) -> float | None:
+    """저장된 표시값의 숫자. 화면 문자열과 어긋나지 않게 지금 DB로 다시 계산하지 않는다.
+
+    문자열의 단위가 응답의 `unit`과 다르면 잘못된 단위로 보이므로 null.
+    """
+    number, found = screening.split_value(text, [unit] if unit else [])
+    return number if found == unit else None
+
+
+async def compare_similar_cases(
+    ctx: InvestigationContext, factor_list: Sequence[Factor]
+) -> list[SimilarCaseComparison]:
+    """유사 사례마다 이번 배치와 나란히: 공정 수율 → 영향을 준 인자 → 주성분 로트."""
+    cases = screening.similar_cases(ctx, [])
+    if not cases:
+        return []
+    focus = ctx.focus.batch_no
+    variables = [f.variable for f in factor_list if f.variable in ctx.table.features]
+    table = await lookup.get_batch_values(
+        ctx,
+        batch_nos=[focus, *(c.batch_no for c in cases)],
+        variables=[ctx.outcome, *variables],
+    )
+
+    result: list[SimilarCaseComparison] = []
+    for case in cases:
+        facts = ctx.records.get(case.batch_no)
+        rows: list[SimilarCaseRow] = []
+        for row in table["rows"]:
+            mine, theirs = row["values"][focus], row["values"][case.batch_no]
+            is_outcome = row["variable"] == ctx.outcome
+            rows.append(
+                SimilarCaseRow(
+                    variable=row["variable"],
+                    label=f"{ctx.focus.process_name} 수율" if is_outcome else row["label"],
+                    unit=row["unit"],
+                    focus_value=mine,
+                    case_value=theirs,
+                    usual_value=row["usual"],
+                    # 결측을 0으로 계산하지 않는다
+                    diff=round(mine - theirs, 3)
+                    if mine is not None and theirs is not None
+                    else None,
+                )
+            )
+        rows.append(
+            SimilarCaseRow(
+                variable=None,
+                label="주성분 로트",
+                focus_text=", ".join(ctx.focus.material_lots) or None,
+                case_text=(", ".join(facts.material_lots) or None) if facts else None,
+            )
+        )
+        result.append(
+            SimilarCaseComparison(
+                batch_no=case.batch_no,
+                reason=case.reason,
+                work_start=facts.work_start if facts else None,
+                rows=rows,
+            )
+        )
+    return result
+
+
+def current_label(category: Category6M, ctx: InvestigationContext) -> str:
+    """근거 자료 표의 이번 값 열 제목. 자재 탭은 이번 배치가 쓴 주성분 로트."""
+    if category == "자재" and ctx.focus.material_lots:
+        return f"로트 {', '.join(ctx.focus.material_lots)}"
+    return "이번"
 
 
 def result_cells(hypotheses: Sequence[RcaHypothesis], labels: dict[str, str]) -> list[SixMCell]:

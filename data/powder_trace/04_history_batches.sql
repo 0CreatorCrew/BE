@@ -6,7 +6,7 @@
 \set ON_ERROR_STOP on
 BEGIN;
 SET LOCAL search_path = public;
-SET LOCAL TIME ZONE 'UTC';
+SET LOCAL TIME ZONE 'Asia/Seoul';
 
 -- -1 ~ 1 사이의 고정 값 (같은 입력은 항상 같은 값)
 CREATE FUNCTION pg_temp.noise(text) RETURNS numeric LANGUAGE sql IMMUTABLE AS
@@ -14,6 +14,7 @@ $$ SELECT (hashtextextended($1, 0) % 2001) / 2000.0 $$;
 
 CREATE TEMP TABLE history_base ON COMMIT DROP AS
 SELECT o.order_id AS base_order, o.batch_no::integer AS base_no, o.ps_id, o.campaign_id, o.batch_size,
+       o.instructor_id, o.engineer_id, o.qa_id, s.operator_id, s.verifier_id,
        s.yield_pct, s.work_start, s.work_end, m.yield_lower_limit,
        (SELECT equipment_id FROM br_step_equipment e WHERE e.order_id=o.order_id AND e.step_no=1 LIMIT 1) AS equipment_id
 FROM manufacturing_order o
@@ -39,8 +40,10 @@ UPDATE history_batch SET yield_new = round(yield_pct + pg_temp.noise(batch_no ||
 
 WITH inserted AS (
     INSERT INTO manufacturing_order
-        (batch_no, campaign_id, ps_id, batch_size, batch_size_unit, source_type, instructor_id, instructed_date)
-    SELECT h.batch_no, h.campaign_id, h.ps_id, h.batch_size, '정', 'synthetic', -71602, h.start_at::date - 1
+        (batch_no, campaign_id, ps_id, batch_size, batch_size_unit, source_type, instructor_id, instructed_date,
+         engineer_id, qa_id)
+    SELECT h.batch_no, h.campaign_id, h.ps_id, h.batch_size, '정', 'synthetic', h.instructor_id, h.start_at::date - 1,
+           h.engineer_id, h.qa_id
     FROM history_batch h
     WHERE NOT EXISTS (SELECT FROM manufacturing_order o WHERE o.batch_no = h.batch_no)
     RETURNING batch_no, order_id
@@ -50,10 +53,10 @@ UPDATE history_batch h SET order_id = i.order_id FROM inserted i WHERE h.batch_n
 INSERT INTO mo_step (order_id, step_no, process_id, yield_lower_limit, yield_upper_limit)
 SELECT h.order_id, 1, 1, h.yield_lower_limit, 100 FROM history_batch h WHERE h.order_id IS NOT NULL;
 INSERT INTO batch_record (order_id, recorder_id, mfg_date, batch_yield)
-SELECT h.order_id, -71601, h.end_at::date, round(h.yield_new, 2) FROM history_batch h WHERE h.order_id IS NOT NULL;
+SELECT h.order_id, h.operator_id, h.end_at::date, round(h.yield_new, 2) FROM history_batch h WHERE h.order_id IS NOT NULL;
 INSERT INTO br_step (order_id, step_no, operator_id, verifier_id, work_desc, actual_output, yield_pct,
                      work_start, work_end, yield_basis_qty, yield_basis_unit, yield_basis_type)
-SELECT h.order_id, 1, -71601, -71602, '타정 및 깨짐 선별 (합성 이력)', round(h.batch_size * h.yield_new / 100),
+SELECT h.order_id, 1, h.operator_id, h.verifier_id, '타정 및 깨짐 선별 (합성 이력)', round(h.batch_size * h.yield_new / 100),
        h.yield_new, h.start_at, h.end_at, h.batch_size, '정', '제조지시 수량'
 FROM history_batch h WHERE h.order_id IS NOT NULL;
 INSERT INTO br_step_equipment (order_id, step_no, equipment_id)

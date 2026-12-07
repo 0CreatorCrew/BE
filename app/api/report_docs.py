@@ -4,7 +4,7 @@ from typing import Any
 
 from fastapi import status
 
-from app.schemas.incident import ErrorResponse
+from app.schemas.error import ErrorResponse
 
 _DESCRIPTIONS = {
     status.HTTP_400_BAD_REQUEST: "허용되지 않은 모델",

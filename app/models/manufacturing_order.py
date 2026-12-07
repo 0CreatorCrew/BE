@@ -33,6 +33,12 @@ class ManufacturingOrder(Base):
         ForeignKeyConstraint(
             ["campaign_id"], ["campaign.campaign_id"], name="manufacturing_order_campaign_id_fkey"
         ),
+        ForeignKeyConstraint(
+            ["engineer_id"], ["people.person_id"], name="manufacturing_order_engineer_id_fkey"
+        ),
+        ForeignKeyConstraint(
+            ["qa_id"], ["people.person_id"], name="manufacturing_order_qa_id_fkey"
+        ),
         UniqueConstraint("batch_no", name="manufacturing_order_batch_no_key"),
         CheckConstraint(
             "source_type IN ('lek', 'synthetic')",
@@ -57,6 +63,10 @@ class ManufacturingOrder(Base):
     source_type: Mapped[str | None] = mapped_column(
         String(20), nullable=True, comment="데이터 출처"
     )
+    engineer_id: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, comment="담당 공정 엔지니어 ID"
+    )
+    qa_id: Mapped[int | None] = mapped_column(Integer, nullable=True, comment="담당 품질 담당자 ID")
 
 
 class MoMaterial(Base):

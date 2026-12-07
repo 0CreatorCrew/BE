@@ -13,17 +13,18 @@ RCA 재실행이 알림을 바꾸지 않는 것은 `tests/db/test_rca.py::test_r
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import aclosing
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.core.config import get_settings
 from app.db import Database
-from app.models import Notification
+from app.models import ManufacturingOrder, Notification
 from app.schemas.notification import NotificationStreamEvent, YieldEventRequest
 from app.services.notification_service import NotificationService
+from tests.db import report_seed as seed
 from tests.db.accounts import add_accounts, login
 from tests.db.test_investigation_context import TABLETING, _seed
 
@@ -111,12 +112,14 @@ async def test_deviation_popup_data_and_same_id_everywhere(
         "unit": "%p",
     }
     assert popup["title"] == "수율 일탈, Batch B8"
+    assert popup["popup_title"] == "Batch B8 수율 일탈"
     assert popup["summary"] == "타정 수율 96.506, 하한 97.684 아래"
     assert popup["target"] == {
         "order_id": FOCUS_ORDER,
         "batch_no": "B8",
         "step_no": TABLETING,
         "process_name": "타정",
+        "incident_id": seed.INCIDENT,
     }
     assert popup["read"] is False
     assert pushed.unread_count == 1
@@ -145,8 +148,22 @@ async def test_trend_then_deviation_are_two_and_redetection_keeps_them(
     for recipient in (A, B):
         items = (await _list(client, recipient))["items"]
         assert [n["type_label"] for n in items] == ["수율 일탈", "이상 추세"]  # 최신순
-        assert items[1]["created_at"] == "2021-01-21T12:00:00"
+        assert items[1]["created_at"] == "2021-01-21T12:00:00+09:00"
         assert items[1]["yield_detail"]["shortfall"] is None
+
+
+async def test_times_are_kst_whoever_writes_them(client: AsyncClient, database: Database) -> None:
+    """감지 모듈이 준 시각(UTC)도, DB가 찍는 시각도 같은 KST로 저장하고 +09:00을 붙여 준다."""
+    await _prepare(database)
+    await _notify(client, _event("수율 이상", detected_at="2021-01-21T03:00:00Z"))
+    before = datetime.now(UTC)
+    await _notify(client, _event())
+
+    deviation, trend = (await _list(client, A))["items"]
+    assert trend["created_at"] == "2021-01-21T12:00:00+09:00"
+    assert deviation["created_at"].endswith("+09:00")
+    created_at = datetime.fromisoformat(deviation["created_at"])
+    assert abs(created_at - before) < timedelta(minutes=1)
 
 
 async def test_later_keeps_unread_and_read_is_recorded_once(
@@ -223,6 +240,93 @@ async def test_other_recipient_cannot_read_and_bad_input_is_422(
         assert len(list(await session.scalars(select(Notification)))) == 1
 
 
+async def test_incident_id_follows_the_incident(client: AsyncClient, database: Database) -> None:
+    await _prepare(database)
+    order = FOCUS_ORDER - 1  # 아직 사건이 없는 배치
+    created = await _notify(client, _event(order_id=order, recipient_ids=[A]))
+    [notification] = created["notifications"]
+    assert notification["target"]["incident_id"] is None
+
+    async def add(incident_id: int, incident_type: str) -> None:
+        await seed.add_incident(
+            database,
+            incident_id,
+            order,
+            incident_no=f"INC-{incident_id}",
+            incident_type=incident_type,
+            engineer_id=None,
+            qa_id=None,
+        )
+
+    async def incident_id() -> int | None:
+        body = await _read(client, notification["notification_id"], A)
+        return body["notification"]["target"]["incident_id"]
+
+    await add(31, "수율 이상")  # 유형이 다른 사건뿐이면 그것이라도
+    assert await incident_id() == 31
+    await add(32, "수율 일탈")
+    await add(33, "수율 이상")  # 더 최신이지만 알림과 유형이 다르다
+    assert await incident_id() == 32
+    await add(34, "수율 일탈")
+    assert await incident_id() == 34
+
+    # 사건이 여러 건이어도 알림은 1건
+    assert len((await _list(client, A))["items"]) == 1
+
+
+async def test_list_pages_without_overlap(client: AsyncClient, database: Database) -> None:
+    await _prepare(database)
+    same_time = "2021-01-22T04:13:00"
+    for order in (1, 2, 3, 4):  # 발생 시각이 같은 알림 4건
+        await _notify(client, _event(order_id=order, detected_at=same_time))
+    # 나중에 만들었지만 발생 시각은 더 이르다 → ID 순서와 목록 순서가 다르다
+    await _notify(client, _event(order_id=5, detected_at="2021-01-20T00:00:00"))
+    expected = [n["notification_id"] for n in (await _list(client, A))["items"]]
+
+    async def page(before_id: int | None) -> dict:
+        params = {"limit": 2} | ({"before_id": before_id} if before_id else {})
+        response = await client.get(URL, params=params)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    first = await page(None)
+    seen = [n["notification_id"] for n in first["items"]]
+    assert first["next_before_id"] == seen[-1]
+    await _notify(client, _event(order_id=6))  # 보는 동안 새 알림 도착
+    cursor = first["next_before_id"]
+    sizes = [len(seen)]
+    while cursor is not None:
+        body = await page(cursor)
+        assert body["unread_count"] == 6
+        seen += [n["notification_id"] for n in body["items"]]
+        sizes.append(len(body["items"]))
+        cursor = body["next_before_id"]
+
+    assert seen == expected
+    assert sizes == [2, 2, 1]
+
+
+async def test_last_page_that_fills_limit_has_no_next(
+    client: AsyncClient, database: Database
+) -> None:
+    await _prepare(database)
+    await _notify(client, _event("수율 이상"))
+    await _notify(client, _event())
+    await login(client, A)
+    body = (await client.get(URL, params={"limit": 2})).json()
+    assert (len(body["items"]), body["next_before_id"]) == (2, None)
+
+
+async def test_before_id_must_be_my_notification(client: AsyncClient, database: Database) -> None:
+    await _prepare(database)
+    created = await _notify(client, _event())
+    await login(client, A)
+    for before_id in (_id_for(created, B), 9999):
+        response = await client.get(URL, params={"before_id": before_id})
+        assert response.status_code == 404
+    assert (await client.get(URL, params={"before_id": 0})).status_code == 422
+
+
 async def test_service_call_matches_http(database: Database) -> None:
     """감지 모듈이 같은 프로세스에서 서비스를 직접 불러도 같은 결과."""
     await _prepare(database)
@@ -243,3 +347,27 @@ def _id_for(result: dict, recipient_id: int) -> int:
     return next(
         n["notification_id"] for n in result["notifications"] if n["recipient_id"] == recipient_id
     )
+
+
+async def test_recipient_defaults_to_batch_engineer(
+    client: AsyncClient, database: Database
+) -> None:
+    await _prepare(database)
+    body = _event()
+    del body["recipient_ids"]
+
+    response = await client.post(f"{URL}/yield-events", json=body)
+    assert response.status_code == 422
+    assert "담당 공정 엔지니어" in response.json()["detail"]
+
+    async with database.transaction() as session:
+        await session.execute(
+            update(ManufacturingOrder)
+            .where(ManufacturingOrder.order_id == FOCUS_ORDER)
+            .values(engineer_id=A, qa_id=B)
+        )
+    created = await _notify(client, body)
+    assert [n["recipient_id"] for n in created["notifications"]] == [A]
+
+    explicit = await _notify(client, _event(recipient_ids=[B]))
+    assert [n["recipient_id"] for n in explicit["notifications"]] == [B]

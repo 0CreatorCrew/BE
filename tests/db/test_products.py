@@ -35,6 +35,20 @@ async def test_list_products(client: AsyncClient, database: Database) -> None:
     assert [p["product_name"] for p in body["items"]] == ["제품 2", "제품 3"]
 
 
+async def test_list_products_by_code(client: AsyncClient, database: Database) -> None:
+    await _insert_products(database, 3)
+
+    body = (await client.get("/api/v1/products", params={"product_code": "12"})).json()
+    assert body["total"] == 1
+    assert [p["product_name"] for p in body["items"]] == ["제품 2"]
+
+    # 일부만 같은 코드는 찾지 않는다
+    body = (await client.get("/api/v1/products", params={"product_code": "1"})).json()
+    assert (body["total"], body["items"]) == (0, [])
+    empty = await client.get("/api/v1/products", params={"product_code": ""})
+    assert empty.status_code == 422
+
+
 async def test_get_product(client: AsyncClient, database: Database) -> None:
     await _insert_products(database, 1)
 

@@ -1,4 +1,9 @@
-"""도메인 예외. services/agents는 이것만 raise하고 HTTP 변환은 app/api/errors.py에서."""
+"""도메인 예외. services/agents는 이것만 raise하고 HTTP 변환은 app/api/errors.py에서.
+
+메시지는 오류 응답의 `detail`로 화면에 나가므로 한국어로 쓴다.
+"""
+
+from typing import Literal
 
 from typing import Literal
 
@@ -9,25 +14,25 @@ class AppError(Exception):
 
 class AgentNotFoundError(AppError):
     def __init__(self, agent_id: str) -> None:
-        super().__init__(f"Agent '{agent_id}' not found")
+        super().__init__(f"에이전트를 찾을 수 없습니다: {agent_id}")
         self.agent_id = agent_id
 
 
 class AgentNotReadyError(AppError):
     def __init__(self, agent_id: str) -> None:
-        super().__init__(f"Agent '{agent_id}' is not loaded")
+        super().__init__(f"에이전트가 아직 준비되지 않았습니다: {agent_id}")
         self.agent_id = agent_id
 
 
 class ModelNotAvailableError(AppError):
     def __init__(self, model: str) -> None:
-        super().__init__(f"Model '{model}' is not available")
+        super().__init__(f"사용할 수 없는 모델입니다: {model}")
         self.model = model
 
 
 class ReservedConfigKeyError(AppError):
     def __init__(self, keys: set[str]) -> None:
-        super().__init__(f"agent_config contains reserved keys: {sorted(keys)}")
+        super().__init__(f"agent_config에 쓸 수 없는 키가 있습니다: {', '.join(sorted(keys))}")
         self.keys = keys
 
 
@@ -37,24 +42,34 @@ class NotFoundError(AppError):
 
 class ProductNotFoundError(NotFoundError):
     def __init__(self, product_id: int) -> None:
-        super().__init__(f"Product {product_id} not found")
+        super().__init__(f"제품을 찾을 수 없습니다 (제품 ID {product_id})")
         self.product_id = product_id
 
 
 class IncidentNotFoundError(NotFoundError):
     def __init__(self, incident_id: int) -> None:
-        super().__init__(f"Incident {incident_id} not found")
+        super().__init__(f"사건을 찾을 수 없습니다 (사건 ID {incident_id})")
         self.incident_id = incident_id
 
 
 class RcaNotFoundError(NotFoundError):
-    def __init__(self, incident_id: int, what: str = "RCA result") -> None:
-        super().__init__(f"{what} for incident {incident_id} not found")
+    def __init__(self, incident_id: int, what: str = "RCA 결과") -> None:
+        super().__init__(f"찾을 수 없습니다: {what} (사건 ID {incident_id})")
         self.incident_id = incident_id
 
 
 class RcaConflictError(AppError):
-    """지금 상태에서 RCA를 시작할 수 없음 (발생보고서 상태, 실행 중, CAPA로 잠김)."""
+    """지금 상태에서 RCA를 시작할 수 없음. 화면은 문구가 아니라 `code`로 원인을 구별한다.
+
+    `code`: `rca_running`(실행 중), `rca_locked`(CAPA로 잠김),
+    `rca_invalid_status`(발생보고서 상태가 아님).
+    """
+
+    def __init__(
+        self, message: str, *, code: Literal["rca_running", "rca_locked", "rca_invalid_status"]
+    ) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class CapaNotFoundError(NotFoundError):
@@ -100,7 +115,7 @@ class ChatThreadNotFoundError(NotFoundError):
     """없는 대화이거나 다른 사용자의 대화 (존재 여부를 드러내지 않는다)."""
 
     def __init__(self, thread_id: object) -> None:
-        super().__init__(f"Chat thread {thread_id} not found")
+        super().__init__(f"대화를 찾을 수 없습니다: {thread_id}")
         self.thread_id = str(thread_id)
 
 
@@ -108,7 +123,7 @@ class ChatThreadBusyError(AppError):
     """같은 대화에서 앞 질문의 답을 아직 만드는 중 (한 대화에 질문은 하나씩)."""
 
     def __init__(self, thread_id: str) -> None:
-        super().__init__(f"Chat thread {thread_id} is still answering the previous message")
+        super().__init__("앞 질문에 답하는 중입니다. 답이 끝난 뒤 다시 질문해 주세요.")
         self.thread_id = thread_id
 
 
@@ -116,7 +131,7 @@ class NotificationNotFoundError(NotFoundError):
     """없는 알림이거나 다른 수신자의 알림 (존재 여부를 드러내지 않는다)."""
 
     def __init__(self, notification_id: int) -> None:
-        super().__init__(f"Notification {notification_id} not found")
+        super().__init__(f"알림을 찾을 수 없습니다 (알림 ID {notification_id})")
         self.notification_id = notification_id
 
 
@@ -130,19 +145,19 @@ class RcaInputError(AppError):
 
 class DatabaseNotConfiguredError(AppError):
     def __init__(self) -> None:
-        super().__init__("Database is not configured (POSTGRES_* settings are missing)")
+        super().__init__("데이터베이스가 설정되지 않았습니다 (POSTGRES_* 설정 없음)")
 
 
 class VectorStoreNotConfiguredError(AppError):
     def __init__(self) -> None:
-        super().__init__("Vector store is not configured (QDRANT_* settings are missing)")
+        super().__init__("문서 검색이 설정되지 않았습니다 (QDRANT_* 설정 없음)")
 
 
 class VectorStoreUnavailableError(AppError):
     """Qdrant 접속 실패·타임아웃. 내부 메시지(호스트 등)는 노출하지 않는다."""
 
     def __init__(self) -> None:
-        super().__init__("Vector store unavailable")
+        super().__init__("문서 검색에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.")
 
 
 class StatsInputError(AppError):
@@ -172,7 +187,7 @@ class BatchDataNotFoundError(NotFoundError):
     """배치 번호 컨텍스트를 만들 배치가 하나도 없음 (빈 DB 등)."""
 
     def __init__(self) -> None:
-        super().__init__("No batch data to analyze")
+        super().__init__("분석할 배치 데이터가 없습니다.")
 
 
 class AuthenticationError(AppError):
@@ -187,7 +202,7 @@ class ReportNotFoundError(NotFoundError):
     """보고서가 아직 없다 (발생보고서는 있지만 RCA·CAPA·완료보고서가 만들어지기 전 등)."""
 
     def __init__(self, incident_id: int, report: str) -> None:
-        super().__init__(f"{report} for incident {incident_id} not found")
+        super().__init__(f"찾을 수 없습니다: {report} (사건 ID {incident_id})")
         self.incident_id = incident_id
         self.report = report
 
@@ -200,7 +215,7 @@ class ReportIncompleteError(AppError):
     """승인에 필요한 칸이 비어 있다. `missing_fields`는 응답 본문에도 담긴다."""
 
     def __init__(self, missing_fields: list[str]) -> None:
-        super().__init__(f"Required fields are missing: {', '.join(missing_fields)}")
+        super().__init__(f"필수 칸이 비어 있습니다: {', '.join(missing_fields)}")
         self.missing_fields = missing_fields
 
 

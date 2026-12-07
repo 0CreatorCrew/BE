@@ -10,13 +10,14 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.schemas.base import CustomModel
 from app.schemas.incident import PersonRef, ReportDocument, ReportUpdate
 
 type OverallJudgment = Literal["효과적", "미흡", "추가 관찰"]
 type YieldPhase = Literal["조치 전", "일탈", "조치 후"]
 
 
-class YieldPoint(BaseModel):
+class YieldPoint(CustomModel):
     batch_no: str
     order_id: int
     phase: YieldPhase
@@ -64,7 +65,7 @@ class EvidenceItem(BaseModel):
     detail: str | None = None
 
 
-class EffectivenessReview(BaseModel):
+class EffectivenessReview(CustomModel):
     evidence_summary: str | None
     review_opinion: str | None
     overall_judgment: OverallJudgment | None
@@ -73,7 +74,7 @@ class EffectivenessReview(BaseModel):
     updated_at: datetime | None
 
 
-class EffectivenessResponse(BaseModel):
+class EffectivenessResponse(CustomModel):
     incident_id: int
     capa_id: int
     capa_no: str

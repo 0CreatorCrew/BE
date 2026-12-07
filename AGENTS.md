@@ -17,6 +17,7 @@
 uv sync                                  # 의존성 설치 (.venv 생성)
 uv run uvicorn app.main:app --reload     # 개발 서버 (http://localhost:8000)
 docker compose up -d                     # 로컬 PostgreSQL 18 (첫 기동 시 data/schema.sql 적용)
+docker compose run --rm seed 1           # 시연 데이터 적재 (1 → 2 → 3, data/dump.sql)
 uv run pytest                            # 테스트 (Docker가 켜져 있으면 DB 통합 테스트 포함)
 uv run ruff check --fix .                # 린트
 uv run ruff format .                     # 포맷
@@ -72,7 +73,8 @@ app/
 ├── main.py              # create_app() 팩토리, lifespan, 라우터 등록, CORS
 ├── core/
 │   ├── config.py        # Settings(BaseSettings) + get_settings()
-│   ├── exceptions.py    # 도메인 예외 (AppError 하위)
+│   ├── exceptions.py    # 도메인 예외 (AppError 하위). 메시지 = 오류 응답 detail (한국어)
+│   ├── timezone.py      # KST, to_kst()·to_naive_kst()
 │   ├── logging_config.py # 로깅 설정, log context(bind_log_context), text/json 포맷터
 │   ├── tracing.py       # LangSmith Client 홀더(tracing) — 실행마다 LangChainTracer 생성
 │   ├── llm_models.py    # LLM 모델 이름 enum (OpenAIModelName)
@@ -161,7 +163,8 @@ app/
 │   ├── product_standard.py / manufacturing_order.py / batch_record.py / quality.py / incident.py / notification.py / chat.py
 │   └── __init__.py      # 전체 import → Base.metadata 등록
 ├── schemas/             # Pydantic 요청/응답 DTO
-│   ├── base.py          # 공용 CustomModel (필요 시 생성)
+│   ├── base.py          # 공용 CustomModel (시각을 KST `+09:00`으로 직렬화)
+│   ├── error.py         # 오류 응답 본문 ErrorResponse (모든 API 공용)
 │   ├── vector_search.py # KgmpChunk, KgmpSearchHit, KgmpKind
 │   ├── stats.py         # FeatureTable, *Params, *Report (통계 분석 입력·옵션·결과)
 │   ├── investigation.py # InvestigationContext, VariableInfo, FocusBatch, BatchFacts, EvidenceRef, AgentStep
@@ -170,7 +173,7 @@ app/
 │   ├── chat.py          # 물어보기 DTO (ChatSessionMemory·ChatFocus·InterestBatch, ChatResult, ChatIssue, 대화 ChatThread*, SSE ChatStreamEvent)
 │   ├── chat_agent.py    # Chat 그래프 내부 모델 (LLM 구조화 출력 ChatPlan, 확정 대상 ChatTargets)
 │   ├── notification.py  # 알림 DTO (YieldEventRequest, NotificationItem·YieldDetail·NotificationTarget, SSE NotificationStreamEvent)
-│   ├── incident.py      # 보고서 목록·카드·라이프사이클, 발생보고서, 공용 ReportUpdate(version)·ReportApproveRequest·ErrorResponse
+│   ├── incident.py      # 보고서 목록·카드·라이프사이클, 발생보고서, 공용 ReportUpdate(version)·ReportApproveRequest
 │   ├── rca_report.py    # RCA 보고서 (ReportField: editable | edited | locked)
 │   ├── capa.py          # CAPA 보고서·조치 이행 기록
 │   ├── effectiveness.py # 유효성 평가 (수율 차트, 지표 카드, 근거, 평가)
@@ -182,12 +185,17 @@ app/
     └── vector.py        # VectorDatabase 홀더 (AsyncQdrantClient) + vector_database 싱글톤
 data/
 ├── schema.sql           # PostgreSQL DDL 정본 (ERDCloud ERD261123에서 생성)
+├── dump.sql             # 시연 데이터 (1: 716·717·718·850, 2: 851, 3: 852). compose의 seed 서비스가 실행
+├── closed_incident_717.sql # 종결된 717 사건 (dump.sql이 포함)
+├── csv/                 # 시연 타정 원본
 └── alter/               # 이미 데이터가 있는 DB용 ALTER 스크립트 (날짜_설명.sql)
 compose.yaml             # 로컬 postgres:18
 tests/
 ├── conftest.py          # anyio_backend, client, fake_registry(echo 에이전트) fixture
 ├── test_{domain}.py     # DB 불필요한 테스트
 ├── test_chat_turns.py  # 물어보기 턴 태스크 — done 뒤 압축·저장, 연결 끊김, 409·대기 (DB 불필요)
+├── test_errors.py       # 오류 응답 본문 (DB 불필요)
+├── test_response_time.py # 응답 시각 +09:00, CustomModel 누락 검사 (DB 불필요)
 ├── test_notification_text.py # 알림 제목·요약·부족분(%p), SSE id 줄 (DB 불필요)
 ├── test_report_workflow.py # 보고서 상태 전이·권한·문서 상태 문구 (DB 불필요)
 ├── stats/               # app/core/stats 단위 테스트 (합성 데이터, 외부 의존 없음)
@@ -197,6 +205,7 @@ tests/
 ├── vector/              # 실제 Qdrant Cloud + 실제 임베딩 모델 테스트 (QDRANT_* 없으면 skip, 읽기 전용)
 └── db/                  # testcontainers postgres:18 통합 테스트 (Docker 없으면 skip)
     ├── conftest.py      # postgres_url(세션 스코프), database(get_database override + TRUNCATE)
+    ├── test_seed.py     # 시연 데이터 1 → 2 → 3단계 적재, 717 종결 보고서, 851 알림 → RCA 승인
     ├── test_schema.py   # schema.sql ↔ ORM 일치 검사
     ├── test_rca.py      # RCA API — 대본 RCA 그래프로 시작·진행·저장·다시 분석
     ├── test_agent_memory.py # Postgres checkpointer — 새 풀에서도 이어지는 thread, agent_memory 스키마
@@ -506,6 +515,12 @@ GET  /rca/{id}/evidence?category_6m=방법
 - 설정: `RCA_MAX_TOOL_CALLS_PER_HYPOTHESIS`(configurable `rca_max_tool_calls`), `RCA_MAX_CONCURRENCY`(동시 5 Why 수), `RCA_RUN_TIMEOUT_SECONDS`,
   `RCA_PROGRESS_POLL_SECONDS`(진행 SSE의 DB 확인 간격).
 
+### 결과 응답의 값
+- **숫자는 저장된 표시 문자열에서 뽑는다** (`screening.split_value`): `Factor.current_number`·`usual_number`, `CauseCandidate.value_number`·`value_unit`.
+  지금 DB로 다시 계산하면 분석 뒤 배치가 늘었을 때 `"48분"`과 어긋난다. 숫자 하나로 못 나누거나 단위가 다르면 null.
+- `similar_cases[].rows`: 공정 수율 → 영향을 준 인자 → 주성분 로트(`*_text`). `diff` = 이번 − 사례, 결측이면 null.
+- 관련 원인은 DB에 `"R1,R2"` 한 칸, 응답은 배열 (`wf.related_causes`). 근거 자료 표의 열 제목은 `current_label`·`usual_label`.
+
 ### 진행 구독 (SSE) — 실행과 분리
 - **SSE는 DB에 저장된 진행 기록(`rca_agent_run.steps`·status)만 보낸다.** 그래프의 진행 이벤트는 전부 `on_custom`이
   이벤트마다 저장하고, 구독은 그것을 `fold_progress`로 접어 보낸다. 그래서 실시간으로 보던 화면과 페이지를 벗어났다
@@ -517,7 +532,7 @@ GET  /rca/{id}/evidence?category_6m=방법
 - 형식: `retry: 3000` → `data: {"type": "progress", "content": RcaProgressResponse}`(매번 **전체 스냅샷**) …
   → 실행이 끝나면 `data: [DONE]`. 변화가 없으면 15초마다 `: ping`. 한 연결은 최대 600초, 지나면 `[DONE]` 없이 닫혀
   EventSource가 재연결하고 스냅샷부터 다시 받는다.
-- 경과 시간은 `run.elapsed_sec`(DB 시계 기준). `started_at`은 tz 없는 DB 시각이라 브라우저에서 빼면 어긋난다.
+- 경과 시간은 `run.elapsed_sec`(DB 시계 기준). 브라우저 시계가 틀려도 어긋나지 않는다.
 
 ### 테스트
 - 그래프: `tests/agents/rca/fake_model.ScriptedModel`(bind_tools·with_structured_output만 흉내)로 LLM만 대본으로 바꾸고 툴·통계는 실제로 돈다.
@@ -629,7 +644,7 @@ POST …/messages {"message": "...", "model": "..."}
 ### 흐름
 ```
 수율 감지 모듈 ─ POST /api/v1/notifications/yield-events  (또는 NotificationService.notify_yield_event)
-   {notification_type: 수율 일탈|수율 이상, order_id, step_no, yield_pct, yield_lower_limit?, detected_at?, recipient_ids}
+   {notification_type: 수율 일탈|수율 이상, order_id, step_no, yield_pct, yield_lower_limit?, detected_at?, recipient_ids?}
    → [tx] mo_step·수신자 확인(없으면 422) → 수신자별 INSERT … ON CONFLICT DO NOTHING (notification_dedup_key) → 커밋
 GET  /notifications          최신순 목록 + unread_count (종 배지)
 GET  /notifications/unread-count
@@ -638,12 +653,14 @@ GET  /notifications/events      SSE (DB 폴링, Last-Event-ID → after_id → �
 ```
 | 규칙 | 내용 |
 |---|---|
-| 생성 | 수율 알림(`수율 일탈`·`수율 이상`)은 **수율 감지 결과로만** 만든다. 수신자는 감지 모듈이 정한다(`recipient_ids`). 보고서 알림은 `RCA 보고서`(검토 요청) 하나 — `RcaReportService.submit`이 발송과 같은 트랜잭션에서 담당 품질 담당자(`qa_id`)에게 1건. 그 밖의 RCA·CAPA 서비스(재실행 포함)는 알림을 만들거나 지우지 않는다 |
+| 생성 | 수율 알림(`수율 일탈`·`수율 이상`)은 **수율 감지 결과로만** 만든다. 수신자는 감지 모듈이 정하고(`recipient_ids`), 생략하면 그 배치의 담당 공정 엔지니어(`manufacturing_order.engineer_id`, 없으면 422)다. 보고서 알림은 `RCA 보고서`(검토 요청) 하나 — `RcaReportService.submit`이 발송과 같은 트랜잭션에서 담당 품질 담당자(`qa_id`)에게 1건. 그 밖의 RCA·CAPA 서비스(재실행 포함)는 알림을 만들거나 지우지 않는다 |
 | 중복 | `notification_dedup_key` = (수신자, 배치, 공정, 유형) UNIQUE NULLS NOT DISTINCT. 같은 감지 결과 재전송·RCA 재실행 → 건수·읽음 그대로. 이상 추세 → 수율 일탈은 2건 |
 | 스냅샷 | `step_no`·`yield_pct`·`yield_lower_limit`는 **감지 당시 값**. 하한을 생략하면 mo_step 하한. 공정 이름·배치 번호는 조인 |
 | 부족분 | `yield_detail.shortfall` = 적용 하한 − 실제 수율 (Decimal, 단위 `%p`). 수율 일탈만, 이상 추세는 null |
 | 읽음 | 배지 = `read_at IS NULL` 건수. 지금 확인하기·수율 대시보드에서 보기 → `POST …/read`. 나중에 보기·X는 호출 없음. `dismissed_at`은 쓰지 않는다 |
-| 화면 이름 | 저장값 `수율 이상` → `type_label` `이상 추세` (`TYPE_LABELS`). 제목·요약은 생성 시 서버가 만든다 (`build_text`) |
+| 화면 이름 | 저장값 `수율 이상` → `type_label` `이상 추세` (`TYPE_LABELS`). 제목·요약은 생성 시 서버가 만든다 (`build_text`). 알림 센터는 `title`(`수율 일탈, Batch 851`), 알림 창은 `popup_title`(`Batch 851 수율 일탈`, 조회할 때 만든다) |
+| 사건 연결 | `target.incident_id` = 그 배치·공정의 사건 (유형이 같은 것 먼저, 최신 1건). 사건이 알림보다 늦게 생기면 그 전에는 null. (배치, 공정)에 UNIQUE가 없어 **JOIN하지 않고** 서브쿼리로 읽는다 |
+| 페이지 | `GET /notifications?before_id=` + 응답 `next_before_id`(끝이면 null). 보는 동안 새 알림이 와도 밀리지 않게 offset을 쓰지 않는다 |
 | 수신자 | 개인 알림은 로그인 세션의 people.person_id를 사용한다 |
 
 ### 실시간 (SSE)
@@ -682,7 +699,7 @@ GET  /notifications/events      SSE (DB 폴링, Last-Event-ID → after_id → �
   schema.sql CHECK의 상태 나열 순서와 진행 순서(`LIFECYCLE`)는 CAPA 두 상태가 다르다.
 - 역할 문자열은 `people.role`의 `'공정 엔지니어'`·`'품질 담당자'` (`ROLE_ENGINEER`·`ROLE_QA`).
   **역할만으로는 안 된다** — 그 배치의 담당자(`incident_report.engineer_id`/`qa_id`)여야 한다. 담당자가 NULL이면 아무도 못 한다(403).
-  담당자는 발생보고서를 만드는 쪽(수율 감지)이 채운다.
+  배치 담당자는 제조지시(`manufacturing_order.engineer_id`/`qa_id`)에 있고, 발생보고서를 만드는 쪽(수율 감지, 시연 데이터)이 사건으로 복사한다.
 - 목록(`GET /incidents`)은 내가 담당자인 사건만 보인다. 조회(GET)는 로그인만, 저장·승인은 역할 + 담당자.
 
 ### 저장·승인 규칙
@@ -886,27 +903,16 @@ class UserCreate(BaseModel):
 
 ### 공용 base model — `app/schemas/base.py`
 
-`json_encoders`는 Pydantic v2에서 deprecated. 필드별 규칙은 `@field_serializer`,
-커스텀 타입은 `Annotated[T, PlainSerializer(...)]`를 쓴다.
+응답의 시각은 모두 KST이고 `+09:00`을 붙인다 (예: `2021-01-22T04:13:00+09:00`).
 
-```python
-# app/schemas/base.py
-from datetime import datetime
-from zoneinfo import ZoneInfo
-from pydantic import BaseModel, ConfigDict, field_serializer
-
-
-class CustomModel(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
-    @field_serializer("*", when_used="json", check_fields=False)
-    def _serialize_datetimes(self, value):
-        if isinstance(value, datetime):
-            if value.tzinfo is None:
-                value = value.replace(tzinfo=ZoneInfo("UTC"))
-            return value.strftime("%Y-%m-%dT%H:%M:%S%z")
-        return value
-```
+- 시각(`datetime`)이 있는 **응답 모델은 `CustomModel`을 상속**한다. `tests/test_response_time.py`가 빠진 모델을 잡는다.
+  LLM 구조화 출력 모델은 상속하지 않는다.
+- DB 열은 시간대 없는 `TIMESTAMP`이고 값은 KST다. 앱 연결은 `app/db/session.py`가 세션 시간대를 `Asia/Seoul`로 고정해
+  `CURRENT_TIMESTAMP`도 KST로 찍힌다. psql로 직접 넣는 SQL은 `SET LOCAL TIME ZONE 'Asia/Seoul'`을 쓴다 (`data/dump.sql`).
+- 입력 시각은 `to_naive_kst()`(`app/core/timezone.py`)로 KST로 바꾼 뒤 시간대를 뗀다. 시간대가 없으면 KST로 본다.
+  `replace(tzinfo=None)`으로 떼기만 하면 UTC 입력이 9시간 어긋난다.
+- **마이크로초를 버리지 않는다.** 보고서 `version`(= `incident_report.updated_at`)은 마이크로초까지 비교하므로
+  잘라 내면 모든 저장이 409가 된다.
 
 ## Settings — `app/core/config.py`
 
@@ -1182,6 +1188,19 @@ app = FastAPI(
 )
 ```
 
+### 오류 응답 — `app/api/errors.py`, `app/schemas/error.py`
+모든 오류 본문은 `ErrorResponse` 모양이다. `detail` 외의 칸은 해당할 때만 붙는다.
+
+| 칸 | 내용 |
+|---|---|
+| `detail` | 항상 **한국어 문자열**. 화면에 그대로 보여 줄 수 있다 |
+| `code` | 같은 상태 코드의 원인 구별. RCA 시작 409: `rca_running`·`rca_locked`·`rca_invalid_status` |
+| `errors` | 입력 검증 실패(422)에서 문제가 된 칸 `{loc, type, msg}`. **입력값(`input`·`ctx`)은 넣지 않는다** (비밀번호 노출) |
+| `missing_fields` | 승인에 필요한데 빈 보고서 칸 (422) |
+
+- 도메인 예외(`app/core/exceptions.py`)의 메시지가 `detail`이 되므로 한국어로 쓴다. 화면이 문구로 원인을 구별해야 하면 `code`를 준다.
+- Swagger 공통 422는 `app/main.py`에서 `ErrorResponse`로 바꿔 적는다 (FastAPI 기본 `HTTPValidationError` 아님).
+
 ### 엔드포인트 문서화
 ```python
 from fastapi import APIRouter, status
@@ -1227,6 +1246,8 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | `from jose import jwt` | `python-jose` 유지보수 중단 | `import jwt` (PyJWT) |
 | `from async_asgi_testclient import TestClient` / Starlette `TestClient` | 유지보수 중단 / 이 프로젝트 표준 아님 | `httpx.AsyncClient` + `ASGITransport` |
 | `pytest-asyncio` 추가, `@pytest.mark.asyncio` | anyio 플러그인과 중복 | `@pytest.mark.anyio` |
+| 시각이 있는 응답 모델을 `BaseModel`로 선언, 시각을 `strftime`으로 자르기 | 시간대 없는 시각이 나가 화면이 9시간 어긋남 / `version` 비교 실패로 저장이 409 | `app.schemas.base.CustomModel` |
+| 입력 검증 오류 응답에 FastAPI 기본 `exc.errors()`를 그대로 노출 | 비밀번호 등 입력값이 응답에 남음 | `app/api/errors.py` 공통 처리 (`loc`·`type`·`msg`만) |
 | `model_config = ConfigDict(json_encoders={...})` | Pydantic v2에서 deprecated | `@field_serializer` 또는 `Annotated[T, PlainSerializer(...)]` |
 | `Field(ge=18, default=None)` | 제약과 기본값 모순 | 필수/선택 중 하나만 |
 | `def get_user(id: int = Depends(...))` | legacy 형태, 기본값 관련 함정 | `user: Annotated[User, Depends(...)]` |

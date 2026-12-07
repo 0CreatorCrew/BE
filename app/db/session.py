@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from app.core.exceptions import DatabaseNotConfiguredError
+from app.core.timezone import KST_NAME
 
 CONNECT_TIMEOUT_SECONDS = 5
 
@@ -30,8 +31,12 @@ class Database:
         self._engine = create_async_engine(
             url,
             pool_pre_ping=True,
-            # 호스트에 닿지 않을 때 /health 등이 무한 대기하지 않도록
-            connect_args={"connect_timeout": CONNECT_TIMEOUT_SECONDS},
+            connect_args={
+                # 호스트에 닿지 않을 때 /health 등이 무한 대기하지 않도록
+                "connect_timeout": CONNECT_TIMEOUT_SECONDS,
+                # CURRENT_TIMESTAMP 등 DB가 찍는 시각도 공장 기록과 같은 KST로 저장한다
+                "options": f"-c timezone={KST_NAME}",
+            },
         )
         self._sessionmaker = async_sessionmaker(self._engine, expire_on_commit=False)
 

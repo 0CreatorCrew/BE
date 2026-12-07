@@ -1,0 +1,225 @@
+"""시연 데이터 적재(data/dump.sql) — 빈 postgres:18에 1 → 2 → 3단계를 실제로 넣고 API로 확인한다."""
+
+from collections.abc import AsyncIterator, Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from httpx import AsyncClient
+from sqlalchemy import make_url
+
+from app.api.deps import get_database
+from app.db import Database
+from app.main import app
+from app.services import report_workflow as wf
+from app.services.rca_service import rca_runs
+from tests.db.accounts import PASSWORD, password_hash
+from tests.db.conftest import _docker_available
+from tests.db.test_rca import rca_registry  # noqa: F401 (fixture)
+
+pytestmark = pytest.mark.anyio
+
+DATA = Path(__file__).resolve().parents[2] / "data"
+
+
+class SeedDb:
+    def __init__(self, container: Any) -> None:
+        self._container = container
+        self.url = make_url(container.get_connection_url())
+
+    def _exec(self, *args: str, hashed: bool = True) -> tuple[int, str]:
+        value = password_hash() if hashed else ""
+        result = self._container.get_wrapped_container().exec_run(
+            ["psql", "-X", "-U", self.url.username, "-d", self.url.database, *args],
+            workdir="/data",
+            environment={"SEED_ENGINEER_PWD_HASH": value, "SEED_QA_PWD_HASH": value},
+        )
+        return result.exit_code, result.output.decode()
+
+    def stage(self, number: int, *, hashed: bool = True) -> tuple[int, str]:
+        return self._exec("-q", "-v", f"stage={number}", "-f", "dump.sql", hashed=hashed)
+
+    def load(self, *numbers: int) -> None:
+        for number in numbers:
+            code, output = self.stage(number)
+            assert code == 0, output
+
+    def rows(self, sql: str) -> list[list[str]]:
+        code, output = self._exec("-At", "-c", sql)
+        assert code == 0, output
+        return [line.split("|") for line in output.splitlines()]
+
+
+@pytest.fixture
+def seed_db() -> Iterator[SeedDb]:
+    if not _docker_available():
+        pytest.skip("Docker is not available")
+    from testcontainers.community.postgres import PostgresContainer
+
+    container = PostgresContainer("postgres:18", driver="psycopg").with_volume_mapping(
+        str(DATA), "/data", "ro"
+    )
+    with container:
+        yield SeedDb(container)
+
+
+@pytest.fixture
+async def seed_database(seed_db: SeedDb) -> AsyncIterator[Database]:
+    db = Database()
+    db.connect(seed_db.url)
+    app.dependency_overrides[get_database] = lambda: db
+    yield db
+    app.dependency_overrides.pop(get_database, None)
+    await db.disconnect()
+
+
+async def _login(client: AsyncClient, login_id: str) -> None:
+    response = await client.post(
+        "/api/v1/auth/login", json={"login_id": login_id, "password": PASSWORD}
+    )
+    assert response.status_code == 204, response.text
+
+
+async def _ok(client: AsyncClient, method: str, url: str, body: dict | None = None) -> Any:
+    response = await client.request(method, f"/api/v1{url}", json=body)
+    assert response.status_code in (200, 202), (url, response.text)
+    return response.json()
+
+
+BATCHES = "SELECT string_agg(batch_no, ',' ORDER BY batch_no) FROM manufacturing_order"
+INCIDENTS = (
+    "SELECT o.batch_no, i.status FROM incident_report i"
+    " JOIN manufacturing_order o USING (order_id) ORDER BY 1"
+)
+UNREAD = "SELECT recipient_id, title FROM notification WHERE read_at IS NULL"
+COUNTS = (
+    "SELECT (SELECT count(*) FROM notification), (SELECT count(*) FROM rca_report),"
+    " (SELECT count(*) FROM capa_action), (SELECT count(*) FROM br_tableting_log),"
+    " (SELECT count(*) FROM br_ipc_result)"
+)
+
+
+def test_stages_load_in_order_and_rerun_safely(seed_db: SeedDb) -> None:
+    code, output = seed_db.stage(1, hashed=False)
+    assert code != 0 and "SEED_ENGINEER_PWD_HASH" in output
+    code, output = seed_db.stage(2)
+    assert code != 0 and "직전 단계" in output
+
+    seed_db.load(1)
+    assert seed_db.rows(BATCHES) == [["716,717,718,850"]]
+    assert seed_db.rows(INCIDENTS) == [["717", wf.CLOSED]]
+    assert seed_db.rows(UNREAD) == []
+
+    seed_db.load(2)
+    assert seed_db.rows(BATCHES) == [["716,717,718,850,851"]]
+    incidents = [["717", wf.CLOSED], ["851", wf.INCIDENT_REVIEW]]
+    assert seed_db.rows(INCIDENTS) == incidents
+    assert seed_db.rows(UNREAD) == [["7", "수율 일탈, Batch 851"]]
+
+    seed_db.load(3)
+    assert seed_db.rows(BATCHES) == [["716,717,718,850,851,852"]]
+    before = seed_db.rows(COUNTS)
+    seed_db.load(1, 2, 3)
+    assert seed_db.rows(COUNTS) == before
+    assert seed_db.rows(INCIDENTS) == incidents
+    assert len(seed_db.rows(UNREAD)) == 1
+
+    assignees = seed_db.rows(
+        "SELECT DISTINCT e.role, q.role, count(*) OVER () FROM manufacturing_order o"
+        " JOIN people e ON e.person_id = o.engineer_id JOIN people q ON q.person_id = o.qa_id"
+    )
+    assert assignees == [[wf.ROLE_ENGINEER, wf.ROLE_QA, "6"]]
+    assert seed_db.rows(
+        "SELECT count(*) FROM incident_report i JOIN manufacturing_order o USING (order_id)"
+        " WHERE (i.engineer_id, i.qa_id) IS DISTINCT FROM (o.engineer_id, o.qa_id)"
+    ) == [["0"]]
+
+
+def test_outdated_schema_is_rejected(seed_db: SeedDb) -> None:
+    seed_db.load(1)
+    seed_db.rows("ALTER TABLE manufacturing_order DROP COLUMN engineer_id")
+    code, output = seed_db.stage(2)
+    assert code != 0 and "docker compose down -v" in output
+
+
+async def test_closed_717_reports(
+    client: AsyncClient, seed_db: SeedDb, seed_database: Database
+) -> None:
+    seed_db.load(1)
+    await _login(client, "qa")
+    [row] = (await _ok(client, "GET", "/incidents"))["items"]
+    incident_id = row["incident_id"]
+
+    await _ok(client, "GET", f"/incidents/{incident_id}/report")
+    await _ok(client, "GET", f"/rca/{incident_id}/report")
+    await _ok(client, "GET", f"/capa/{incident_id}")
+    await _ok(client, "GET", f"/capa/{incident_id}/actions")
+    for category in ("자재", "설비", "방법", "측정", "인력", "환경"):
+        await _ok(client, "GET", f"/rca/{incident_id}/evidence?category_6m={category}")
+    rca = await _ok(client, "GET", f"/rca/{incident_id}")
+    assert rca["cause_candidates"][0]["label"] == "R1"
+    assert len(rca["factors"]) == 3
+    for factor in rca["factors"]:  # 저장한 값 = 배치 기록에서 계산한 값
+        focus = next(p for p in factor["series"] if p["is_focus"])
+        assert factor["current_number"] == pytest.approx(focus["value"], abs=0.01)
+
+    review = await _ok(client, "GET", f"/capa/{incident_id}/effectiveness")
+    assert [(p["batch_no"], p["phase"]) for p in review["yield_chart"]] == [
+        ("716", "조치 전"),
+        ("717", "일탈"),
+        ("718", "조치 후"),
+    ]
+    [ejection] = [m for m in review["metrics"] if m["variable"] == "ejection_max"]
+    assert (ejection["before"], ejection["after"]) == (295.7, 155.0)
+
+    closing = await _ok(client, "GET", f"/completion/{incident_id}")
+    assert closing["status"] == wf.CLOSED
+    assert closing["sections"]["yield_detail"]["judgment"] == "하한 미달"
+    lifecycle = await _ok(client, "GET", f"/incidents/{incident_id}/lifecycle")
+    assert [s["state"] for s in lifecycle["stages"]] == ["done"] * 4
+
+    # 보고서 본문에 적은 수치가 CSV에서 적재한 기록과 같다
+    [[yield_pct, good, chipped, window]] = seed_db.rows(
+        "SELECT s.yield_pct, s.actual_output::int, l.loss_qty::int,"
+        " (SELECT sum(r.measured_value)::int FROM br_ipc_result r JOIN ipc_item i"
+        "  USING (ipc_item_id) WHERE r.order_id = o.order_id"
+        "  AND i.item_code = 'powder_interval_chipped'"
+        "  AND r.tested_at >= '2020-08-26 11:20' AND r.tested_at < '2020-08-26 12:50')"
+        " FROM manufacturing_order o JOIN br_step s USING (order_id)"
+        " JOIN br_step_loss l USING (order_id, step_no) WHERE o.batch_no = '717'"
+    )
+    detail = closing["sections"]["yield_detail"]["occurrence_detail"]
+    for text in (f"{yield_pct}%", f"{int(chipped):,}정", f"{int(window):,}정"):
+        assert text in detail
+    assert good == "94217"
+
+
+@pytest.mark.usefixtures("rca_registry")
+async def test_851_from_alert_to_rca_approval(
+    client: AsyncClient, seed_db: SeedDb, seed_database: Database
+) -> None:
+    seed_db.load(1, 2)
+    await _login(client, "pro")
+    notices = await _ok(client, "GET", "/notifications")
+    assert notices["unread_count"] == 1
+    alert = notices["items"][0]
+    assert alert["target"]["batch_no"] == "851"
+    incident_id = alert["target"]["incident_id"]
+
+    version = (await _ok(client, "GET", f"/incidents/{incident_id}/report"))["version"]
+    await _ok(client, "POST", f"/incidents/{incident_id}/approve", {"version": version})
+    await rca_runs.wait(incident_id)
+
+    url = f"/rca/{incident_id}/report"
+    report = await _ok(client, "GET", url)
+    assert report["status"] == wf.RCA_WRITING
+    body = {"version": report["version"], "fields": {"department": "타정 공정팀"}}
+    report = await _ok(client, "PATCH", url, body)
+    report = await _ok(client, "POST", f"{url}/submit", {"version": report["version"]})
+
+    await _login(client, "qa")
+    notices = await _ok(client, "GET", "/notifications")
+    assert notices["unread_count"] == 1
+    assert notices["items"][0]["title"] == "RCA 보고서 검토 요청, Batch 851"
+    report = await _ok(client, "POST", f"{url}/approve", {"version": report["version"]})
+    assert report["status"] == wf.CAPA_WRITING

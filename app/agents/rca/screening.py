@@ -4,7 +4,9 @@ LLM 없이 같은 컨텍스트면 같은 결과가 나온다. 서비스도 결�
 `similar_cases`·`series` 계산에 이 모듈을 쓴다.
 """
 
+import re
 import statistics
+from collections.abc import Iterable
 from typing import Any
 
 from app.agents.tools import analysis
@@ -16,6 +18,9 @@ MAX_SIMILAR_CASES = 5
 SIMILAR_BY_LOT = 3
 SIMILAR_BY_PATTERN = 2
 SERIES_POINTS = 6
+_NUMBER = r"[+-]?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?"
+# 모르는 단위는 글자 한 덩어리만 ("48~52분", "2021-01-22", "212분 (평소 48분)"은 나누지 않음)
+_NUMBER_AND_UNIT = re.compile(rf"({_NUMBER})\s*((?:[^\W0-9_]|[%/°·]){{0,10}})")
 
 
 def format_value(value: float | None, unit: str | None) -> str | None:
@@ -24,6 +29,25 @@ def format_value(value: float | None, unit: str | None) -> str | None:
         return None
     text = f"{value:,.0f}" if float(value).is_integer() else f"{value:,.3f}".rstrip("0").rstrip(".")
     return f"{text}{unit or ''}"[:50]
+
+
+def split_value(text: str | None, units: Iterable[str] = ()) -> tuple[float | None, str | None]:
+    """`format_value`의 반대. 화면 표시값 → (숫자, 단위). 숫자 하나로 못 나누면 (None, None).
+
+    `units`는 알고 있는 단위. 숫자나 띄어쓰기가 든 단위(`0/1`, `천 정/시간`)는 이것이 있어야 나눈다.
+
+    >>> split_value("24,254정"), split_value("10/1", ["0/1"]), split_value("기록 없음")
+    ((24254.0, '정'), (1.0, '0/1'), (None, None))
+    """
+    body = (text or "").strip()
+    for unit in sorted(units, key=len, reverse=True):
+        number = body.removesuffix(unit).rstrip()
+        if body.endswith(unit) and re.fullmatch(_NUMBER, number):
+            return float(number.replace(",", "")), unit
+    match = _NUMBER_AND_UNIT.fullmatch(body)
+    if match is None:
+        return None, None
+    return float(match[1].replace(",", "")), match[2] or None
 
 
 async def build_screening(ctx: InvestigationContext) -> Screening:

@@ -63,27 +63,38 @@ LANGSMITH_API_KEY=lsv2_...
 | 로컬 재생성 | `docker compose down -v && docker compose up -d` (**데이터 삭제**) |
 | RDS | `psql "host=<endpoint> dbname=<db> user=<user> sslmode=require" -v ON_ERROR_STOP=1 -f data/schema.sql` (빈 DB에 1회) |
 
-시연용 배치 데이터를 적재하려면 스키마를 적용한 빈 DB에 저장소 루트에서 `psql -X -h localhost -U p8_3 -d p8_3 -f data/dump.sql`을 한 번 실행합니다. 제품 17의 716·717·718번 배치와 제품 13의 850·851·852번 배치를 [data/csv](data/csv)에서 읽습니다.
+시연 데이터는 아래 [시연 환경 만들기](#시연-환경-만들기)를 따릅니다.
 
 배포 환경 `.env`/환경변수: `POSTGRES_HOST`(RDS 엔드포인트), `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_SSLMODE=require`
 
 스키마 변경 절차: ERDCloud → `data/schema.sql` → `app/models/` → `uv run pytest tests/db` (SQL과 ORM 일치 검사). 데이터가 있는 RDS에는 별도 `ALTER` 스크립트로 반영합니다.
 
-### 타정 시나리오 실행
+### 시연 환경 만들기
 
-시나리오 계정 인증을 위해 저장소 루트에서 `uv sync`를 실행합니다. Bash에서는 아래 함수를 사용하면 실행할 때마다 시나리오 계정 비밀번호를 숨겨 입력할 수 있습니다.
+Docker만 있으면 어느 컴퓨터에서나 같은 수율 일탈 시나리오를 만들 수 있습니다. 호스트에 psql은 필요 없습니다.
+
+1. `cp .env.example .env` 후 `POSTGRES_USER`·`POSTGRES_PASSWORD`·`POSTGRES_DB`와 `SEED_ENGINEER_PWD_HASH`·`SEED_QA_PWD_HASH`를 채웁니다. 해시는 슬랙에 공유된 값을 작은따옴표로 감싸 넣습니다.
+2. DB를 띄우고 단계별로 적재합니다.
 
 ```bash
-powder_psql() (
-    printf '계정 비밀번호: ' >&2
-    IFS= read -rs POWDER_TRACE_PASSWORD || return 1
-    printf '\n' >&2
-    export POWDER_TRACE_PASSWORD
-    psql -X -h localhost -U p8_3 -d p8_3 "$@"
-)
+docker compose up -d
+docker compose run --rm seed 1   # 716·717·718·850 (717은 종결된 일탈 사건)
+docker compose run --rm seed 2   # 851 수율 일탈 → 공정 엔지니어 알림 + 발생보고서
+docker compose run --rm seed 3   # 852 수율 회복
 ```
 
-계정 등록과 조회 예시는 [선행 정상 배치](data/powder_trace/01_normal_716_850.sql)와 [후속 정상 배치](data/powder_trace/03_normal_718_852.sql) 파일 첫머리에 있습니다.
+같은 단계를 다시 실행해도 데이터가 늘지 않습니다. 스키마가 바뀌었다는 안내가 나오면 `docker compose down -v`(**데이터 삭제**) 후 처음부터 실행합니다. `data/alter`의 SQL은 RDS용이므로 실행하지 않습니다.
+
+| 로그인 ID | 역할 | 시연에서 하는 일 |
+|---|---|---|
+| `pro` | 공정 엔지니어 | 851 일탈 알림 확인 → 발생보고서 승인 → RCA 보고서 작성·발송 |
+| `qa` | 품질 담당자 | RCA 검토 요청 알림 확인 → RCA 승인 |
+
+비밀번호를 직접 정하려면 해시를 만들어 두 키에 넣습니다.
+
+```bash
+uv run python -c "from argon2 import PasswordHasher; from getpass import getpass; print(PasswordHasher().hash(getpass()))"
+```
 
 ## Product API (샘플 도메인)
 
@@ -110,7 +121,8 @@ DB 계층(repository → service → api) 패턴 예시입니다.
 
 ## 사용자 인증과 마이페이지
 
-기존 DB에는 `data/alter/2026-12-04_user_session.sql`을 먼저 적용합니다. 로그인을 허용할 사람의
+기존 DB에는 `data/alter/2026-12-04_user_session.sql`, `data/alter/2026-12-07_people_department.sql`을 차례로
+먼저 적용합니다. 적용하지 않고 새 서버를 띄우면 로그인이 실패합니다. 로그인을 허용할 사람의
 `people.login_id`에 고유 ID를, `pwd_hash`에 Argon2id 해시를 저장합니다. 해시는
 `uv run python -c 'from argon2 import PasswordHasher; from getpass import getpass; print(PasswordHasher().hash(getpass()))'`
 로 생성할 수 있습니다. dev·prod는 모든 워커에 동일한 `SESSION_SECRET`(무작위 32자 이상)이 필요합니다.
@@ -121,13 +133,26 @@ DB 계층(repository → service → api) 패턴 예시입니다.
 | `POST /api/v1/auth/login` · JSON `{"login_id":"…","password":"…"}` | 성공 시 204와 8시간 세션 쿠키, 자격 증명 불일치 시 401 |
 | `POST /api/v1/auth/logout` | 204, 브라우저 세션 쿠키 삭제 |
 | `GET /api/v1/auth/status` | 200, `{"authenticated":true}` 또는 `{"authenticated":false}` |
-| `GET /api/v1/users/me` | 로그인한 사람의 `person_id`, `login_id`, `person_name`, `role`. 미로그인은 401 |
+| `GET /api/v1/users/me` | 로그인한 사람의 `person_id`, `login_id`, `person_name`, `role`, `department`(없으면 null). 미로그인은 401 |
 
 채팅과 개인 알림에는 로그인 쿠키가 필요합니다. 아래 curl 예시는 로그인 응답을
 `-c "$COOKIE_JAR"`로 저장한 쿠키 파일을 사용합니다. 다른 origin에서 호출하는 프런트엔드는
 `CORS_ORIGINS`에 등록하고 fetch에 `credentials: "include"`, EventSource에
 `{withCredentials: true}`를 지정합니다. 쿠키는 SameSite=Lax이므로 프런트와 API를 같은 사이트에서
 제공하고, 운영 환경에서는 HTTPS를 사용합니다. 인증 도입 전 대화는 검증된 소유자 연결이 있어야 열 수 있습니다.
+
+## 공통 응답 형식
+
+- **시각**은 모두 KST이고 `+09:00`이 붙습니다 (예: `2021-01-22T04:13:00+09:00`). 요청에 시간대를 빼면 KST로 봅니다.
+- **오류**의 `detail`은 항상 한국어 문자열입니다. 상황에 따라 아래 칸이 더 붙습니다.
+
+| 칸 | 언제 |
+|---|---|
+| `code` | 같은 상태 코드의 원인 구별. RCA 시작 409: `rca_running`(실행 중), `rca_locked`(CAPA로 잠김), `rca_invalid_status`(상태가 맞지 않음) |
+| `errors` | 입력 검증 실패(422)에서 문제가 된 칸 `[{"loc": ["body", "version"], "type": "missing", "msg": "Field required"}]` |
+| `missing_fields` | 승인에 필요한데 빈 보고서 칸 (422) |
+
+이전에 UTC로 저장된 시각은 자동으로 고쳐지지 않아 9시간 이르게 보입니다. 로컬은 DB를 다시 만들면 됩니다.
 
 ## Chat API (물어보기)
 
@@ -182,7 +207,7 @@ data: {"type":"done","content":{"answer":"...","intent":"compare","session":{"fo
 | Method | Path | 설명 |
 |---|---|---|
 | POST | `/api/v1/notifications/yield-events` | 감지 결과 → 수신자별 알림 (201). 같은 배치·공정·유형은 다시 만들지 않음 |
-| GET | `/api/v1/notifications` | 최신순 목록 + 미읽음 건수 |
+| GET | `/api/v1/notifications` | 최신순 목록 + 미읽음 건수. 이전 알림은 응답의 `next_before_id`를 `before_id`로 |
 | GET | `/api/v1/notifications/unread-count` | 종 배지 |
 | POST | `/api/v1/notifications/{id}/read` | 지금 확인하기·대시보드에서 보기 (읽음은 처음 한 번만 기록) |
 | GET | `/api/v1/notifications/events` | 새 알림 SSE (`Last-Event-ID`로 재연결하면 놓친 알림부터) |
@@ -192,15 +217,16 @@ curl -N -b "$COOKIE_JAR" "http://localhost:8000/api/v1/notifications/events" &
 
 curl -s -X POST http://localhost:8000/api/v1/notifications/yield-events \
   -H 'Content-Type: application/json' \
-  -d '{"notification_type": "수율 일탈", "order_id": 851, "step_no": 3, "yield_pct": 96.506, "recipient_ids": [7, 8]}'
+  -d '{"notification_type": "수율 일탈", "order_id": 851, "step_no": 3, "yield_pct": 96.506}'
 ```
 
 ```
 id: 3
 event: notification
-data: {"type":"notification","content":{"notification_id":3,"recipient_id":7,"type_label":"수율 일탈","title":"수율 일탈, Batch 851","summary":"타정 수율 96.506, 하한 97.684 아래","read":false,"target":{"order_id":851,"batch_no":"851","step_no":3,"process_name":"타정"},"yield_detail":{"yield_pct":"96.506","yield_lower_limit":"97.684","shortfall":"1.178","unit":"%p",...},...},"unread_count":2}
+data: {"type":"notification","content":{"notification_id":3,"recipient_id":7,"type_label":"수율 일탈","title":"수율 일탈, Batch 851","popup_title":"Batch 851 수율 일탈","summary":"타정 수율 96.506, 하한 97.684 아래","read":false,"target":{"order_id":851,"batch_no":"851","step_no":3,"process_name":"타정","incident_id":1},"yield_detail":{"yield_pct":"96.506","yield_lower_limit":"97.684","shortfall":"1.178","unit":"%p",...},...},"unread_count":2}
 ```
 
+- `target.incident_id`는 사건이 아직 없으면 null입니다. 배치를 열 때 부르는 읽음 응답에서 다시 확인합니다.
 - 나중에 보기·알림 센터 닫기는 API를 부르지 않습니다 (알림 상태 유지).
 - RCA 보고서를 품질 담당자에게 보내면 담당 QA에게 `RCA 보고서`(화면 이름 `RCA 보고서 검토 요청`) 알림이 같은 목록·SSE로 갑니다.
 - 이미 데이터가 있는 DB에는 `data/alter/2026-12-04_notification.sql`을 적용합니다.

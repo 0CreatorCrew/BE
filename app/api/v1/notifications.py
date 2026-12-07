@@ -11,6 +11,7 @@ from fastapi.responses import StreamingResponse
 
 from app.api import sse
 from app.api.deps import NotificationServiceDep, PersonIdDep
+from app.schemas.error import ErrorResponse
 from app.schemas.notification import (
     NotificationListResponse,
     NotificationReadResponse,
@@ -39,7 +40,8 @@ _SSE_RESPONSE = sse.response_doc(
         "수율 일탈 또는 이상 추세(`수율 이상`) 한 건을 받아 수신자마다 알림을 만든다. "
         "같은 수신자·배치·공정·유형의 알림이 이미 있으면 새로 만들지 않고 기존 알림을 돌려준다 "
         "(RCA를 다시 실행하거나 같은 감지 결과를 다시 보내도 건수·읽음 상태 유지). "
-        "없는 배치 공정·수신자는 422."
+        "`recipient_ids`를 생략하면 그 배치의 담당 공정 엔지니어에게 보낸다. "
+        "없는 배치 공정·수신자, 수신자를 생략했는데 담당자가 없는 배치는 422."
     ),
 )
 async def create_yield_notifications(
@@ -48,13 +50,29 @@ async def create_yield_notifications(
     return await service.notify_yield_event(event)
 
 
-@router.get("", summary="알림 목록 (최신순) + 미읽음 건수")
+@router.get(
+    "",
+    summary="알림 목록 (최신순) + 미읽음 건수",
+    description=(
+        "한 번에 `limit`건. 이전 알림은 응답의 `next_before_id`를 `before_id`로 보내 이어 읽는다 "
+        "(null이면 끝). 보는 동안 새 알림이 와도 겹치거나 빠지지 않는다."
+    ),
+    responses={
+        status.HTTP_404_NOT_FOUND: {
+            "model": ErrorResponse,
+            "description": "`before_id`가 없는 알림이거나 다른 수신자의 알림",
+        }
+    },
+)
 async def list_notifications(
     recipient_id: PersonIdDep,
     service: NotificationServiceDep,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    before_id: Annotated[
+        int | None, Query(ge=1, description="이 알림보다 이전 알림부터 (앞 응답의 next_before_id)")
+    ] = None,
 ) -> NotificationListResponse:
-    return await service.list_for(recipient_id, limit=limit)
+    return await service.list_for(recipient_id, limit=limit, before_id=before_id)
 
 
 @router.get("/unread-count", summary="종 배지: 미읽음 알림 건수")
