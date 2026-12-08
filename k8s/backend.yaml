@@ -11,7 +11,7 @@ metadata:
   name: backend-config
   namespace: p8-3
 data:
-  APP_ENV: "dev"                # 주소가 HTTPS인 것을 확인한 뒤 "prod"로 바꾼다 (prod는 HTTPS에서만 로그인 쿠키 전달)
+  APP_ENV: "dev"                # 시연이 끝날 때까지 dev 로 둔다. prod 로 바꾸면 시연 배치 API(/demo)와 /docs 가 꺼진다
   LOG_FORMAT: "json"
   POSTGRES_HOST: "database-pg2.c90c2ii6yx10.ap-northeast-2.rds.amazonaws.com"
   POSTGRES_PORT: "5432"
@@ -25,6 +25,48 @@ data:
   # memory로 바꾸면 기억이 파드마다 따로라 replicas를 1로 내려야 한다.
   AGENT_MEMORY_BACKEND: "postgres"
   EMBEDDING_THREADS: "2"
+---
+# 로그 전달 도우미(사이드카)의 설정. 백엔드가 /logs/app.log 에 쓴 것을 읽어 로키로 보낸다.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: logship-config
+  namespace: p8-3
+data:
+  fluent-bit.yaml: |
+    # 백엔드 파드 옆 도우미(사이드카)의 설정. /logs/app.log 를 읽어 로키로 보낸다.
+    service:
+      flush: 2
+      log_level: info
+      http_server: on
+      http_listen: 127.0.0.1
+      scheduler.base: 3      # 로키가 죽었다 살아나면 3~30초 간격으로 다시 보낸다
+      scheduler.cap: 30
+      http_port: 2020
+      json.escape_unicode: false   # 한글을 \uXXXX 로 바꾸지 않고 그대로 보낸다 (한글 검색이 되게)
+    parsers:
+      - name: backend_json
+        format: json
+    pipeline:
+      inputs:
+        - name: tail
+          tag: backend
+          path: /logs/app.log
+          parser: backend_json
+          db: /state/tail.db
+          read_from_head: true
+          refresh_interval: 5
+          mem_buf_limit: 8MB
+          skip_long_lines: on
+          buffer_max_size: 256k   # 긴 오류 기록(traceback)이 한 줄에 들어와도 버리지 않는다
+      outputs:
+        - name: loki
+          match: backend
+          host: loki
+          port: 3100
+          labels: job=backend, pod=${HOSTNAME}
+          line_format: json
+          retry_limit: no_limits
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -46,7 +88,9 @@ spec:
     metadata:
       labels: {app: backend}
     spec:
-      terminationGracePeriodSeconds: 30
+      # 종료 신호 뒤 강제로 죽이기까지 기다리는 시간. preStop 5초 + 백엔드 정리 20초 + 여유.
+      # 30초면 여유가 5초뿐이라, 돌던 분석이 '취소'로 기록되지 못하고 'running'으로 남아 최대 15분 잠길 수 있다.
+      terminationGracePeriodSeconds: 60
       # 두 파드를 되도록 서로 다른 노드에 놓는다. 노드 하나가 고장 나도 하나는 남는다.
       topologySpreadConstraints:
         - maxSkew: 1
@@ -54,10 +98,32 @@ spec:
           whenUnsatisfiable: ScheduleAnyway
           labelSelector: {matchLabels: {app: backend}}
       securityContext: {runAsNonRoot: true, runAsUser: 10001}
+      # 로그 전달 도우미. initContainers 에 restartPolicy: Always 를 붙이면 백엔드보다 먼저 뜨고 나중에 꺼지는 '곁 컨테이너'가 된다.
+      # 로키가 꺼져 있어도 백엔드는 영향받지 않는다(도우미가 다시 보낼 때까지 들고 있는다).
+      initContainers:
+        - name: logship
+          image: ghcr.io/fluent/fluent-bit:5.2.1   # Docker Hub 는 익명으로 받는 횟수에 한도가 있어 ghcr 에서 받는다
+          restartPolicy: Always
+          args: ["--config=/fluent-bit/etc/fluent-bit.yaml"]
+          resources:
+            requests: {cpu: 20m, memory: 32Mi}
+            limits: {cpu: 100m, memory: 128Mi}
+          volumeMounts:
+            - {name: logs, mountPath: /logs, readOnly: true}
+            - {name: logship-state, mountPath: /state}
+            - {name: logship-config, mountPath: /fluent-bit/etc}
       containers:
         - name: backend
           image: IMAGE_PLACEHOLDER   # deploy.yml이 방금 만든 이미지 주소로 바꿔서 적용한다
+          # Dockerfile 의 CMD 와 같은 명령에, 로그를 화면(kubectl logs)과 파일(/logs/app.log) 양쪽에 쓰는 부분만 붙였다.
+          # exec 로 실행해서 uvicorn 이 1번 프로세스가 된다(종료 신호를 직접 받는다). Dockerfile 의 CMD 를 바꾸면 여기도 같이 바꾼다.
+          command:
+            - bash
+            - -c
+            - exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips '*' --timeout-graceful-shutdown 20 > >(tee -a /logs/app.log) 2>&1
           ports: [{containerPort: 8000}]
+          volumeMounts:
+            - {name: logs, mountPath: /logs}
           envFrom:
             - configMapRef: {name: backend-config}
           # 비밀값 5개는 Secret에서 읽는다. 파드 지시서에 값을 적으면 반 계정(읽기 전용)이 볼 수 있어서 Secret에만 둔다.
@@ -100,6 +166,10 @@ spec:
             periodSeconds: 30
             timeoutSeconds: 10
             failureThreshold: 10
+      volumes:
+        - {name: logs, emptyDir: {sizeLimit: 1Gi}}            # 파드가 바뀌면 비워진다. 오래 볼 로그는 로키에 있다
+        - {name: logship-state, emptyDir: {sizeLimit: 64Mi}}  # 어디까지 읽었는지 적어 두는 곳
+        - {name: logship-config, configMap: {name: logship-config}}
 ---
 apiVersion: v1
 kind: Service
