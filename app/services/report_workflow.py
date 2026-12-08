@@ -12,7 +12,7 @@
       → [품질 담당자 승인] CAPA 보고서 작성 중 (CAPA Agent 자동 → 품질 담당자 알림)
       → [품질 담당자 승인] CAPA 진행 중 (조치 수행 대기)
          조치 수행 기록이 모두 들어오면 수행 완료(품질 담당자 알림) → CAPA Agent 유효성 평가
-      → 완료보고서 작성 중 (유효성 평가 끝 → 품질 담당자 알림)
+      → [품질 담당자 유효성 평가 승인] 완료보고서 작성 중 (품질 담당자 알림)
       → [품질 담당자 승인] 완료 (사건 종결)
 """
 
@@ -22,7 +22,7 @@ from typing import Any, Literal
 
 from app.core.exceptions import PermissionDeniedError, ReportConflictError
 from app.schemas.auth import UserProfile
-from app.schemas.incident import ReportDocument, ReportKind, StageState
+from app.schemas.incident import DisplayStatus, ReportDocument, ReportKind, StageState
 
 ROLE_ENGINEER = "공정 엔지니어"
 ROLE_QA = "품질 담당자"
@@ -51,6 +51,17 @@ LIFECYCLE = (
 )
 """진행 순서. 화면의 단계 표시·보고서별 상태 문구는 이 순서로 판단한다."""
 
+DISPLAY_STATUSES: dict[DisplayStatus, tuple[str, ...]] = {
+    "발생 보고서 검토 중": (INCIDENT_DRAFT, INCIDENT_REVIEW),
+    "RCA 진행 중": (RCA_RUNNING,),
+    "RCA 보고서 검토 중": (RCA_WRITING, RCA_REVIEW),
+    "CAPA 보고서 검토 중": (CAPA_WRITING,),
+    "CAPA 진행 중": (CAPA_RUNNING,),
+    "완료 보고서 검토 중": (COMPLETION_WRITING,),
+    "완료": (CLOSED,),
+}
+"""보고서 관리 화면의 상태 7개 → 저장된 상태 9개. 권한·승인은 저장된 상태로만 판단한다."""
+
 
 @dataclass(frozen=True, slots=True)
 class Step:
@@ -67,6 +78,7 @@ EDIT_STEPS: dict[ReportKind, Step] = {
     "incident": Step(ROLE_ENGINEER, (INCIDENT_DRAFT, INCIDENT_REVIEW)),
     "rca": Step(ROLE_ENGINEER, (RCA_WRITING,)),
     "capa": Step(ROLE_QA, (CAPA_WRITING,)),
+    "effectiveness": Step(ROLE_QA, (CAPA_RUNNING,)),
     "completion": Step(ROLE_QA, (COMPLETION_WRITING,)),
 }
 """보고서별로 저장할 수 있는 역할·상태."""
@@ -76,6 +88,7 @@ type ApproveAction = Literal[
     "rca.submit",
     "rca.approve",
     "capa.approve",
+    "effectiveness.approve",
     "completion.approve",
 ]
 
@@ -84,10 +97,10 @@ APPROVE_STEPS: dict[ApproveAction, Step] = {
     "rca.submit": Step(ROLE_ENGINEER, (RCA_WRITING,), RCA_REVIEW),
     "rca.approve": Step(ROLE_QA, (RCA_REVIEW,), CAPA_WRITING),
     "capa.approve": Step(ROLE_QA, (CAPA_WRITING,), CAPA_RUNNING),
+    "effectiveness.approve": Step(ROLE_QA, (CAPA_RUNNING,), COMPLETION_WRITING),
     "completion.approve": Step(ROLE_QA, (COMPLETION_WRITING,), CLOSED),
 }
-"""승인(발송) 단계. 상태를 next_status로 바꾼다. `CAPA 진행 중 → 완료보고서 작성 중`은 사람이
-아니라 CAPA Agent 유효성 평가가 끝날 때 바꾼다 (`capa_agent_service`)."""
+"""승인(발송) 단계. 상태를 next_status로 바꾼다."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,6 +133,14 @@ def pending_statuses(role: str | None) -> tuple[str, ...]:
 def stage_of(status: str) -> int:
     """진행 순서상 위치 (0부터). 모르는 상태는 ValueError."""
     return LIFECYCLE.index(status)
+
+
+def display_status(status: str) -> DisplayStatus:
+    """저장된 상태 → 화면 상태. 모르는 상태는 ValueError."""
+    for display, statuses in DISPLAY_STATUSES.items():
+        if status in statuses:
+            return display
+    raise ValueError(f"unknown incident status: {status}")
 
 
 def stage_owner_role(status: str) -> Role:

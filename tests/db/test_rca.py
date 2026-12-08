@@ -263,7 +263,7 @@ async def test_rca_start_progress_and_result(
     assert accepted["run"]["run_no"] == 1
     assert accepted["run"]["status"] == "running"
 
-    progress = (await client.get(f"{URL}/progress")).json()
+    progress = await _final_progress(client)
     assert progress["run"]["status"] == "done"
     assert (progress["stage"], progress["stage_label"]) == (6, "원인 번호 매기기")
     assert (progress["five_why_done"], progress["five_why_total"]) == (2, 2)
@@ -275,6 +275,7 @@ async def test_rca_start_progress_and_result(
     assert all(s["data"].get("event") != "start" for s in progress["steps"])
 
     result = (await client.get(URL)).json()
+    assert result["steps"] == progress["steps"] != []
     assert result["rca_no"] == "RCA-2021-0101-B8"
     assert result["focus"]["batch_no"] == "B8"
     labels = [c["label"] for c in result["cause_candidates"]]
@@ -454,7 +455,7 @@ async def test_rca_failure_is_recorded(
     _use_graph(_fake_rca_graph(fail=True))
     await _run(client)
 
-    progress = (await client.get(f"{URL}/progress")).json()
+    progress = await _final_progress(client)
     assert progress["run"]["status"] == "failed"
     assert progress["steps"][-1]["text"] == "분석 중 오류로 멈춤"
     assert (await client.get(URL)).status_code == 404
@@ -538,7 +539,7 @@ async def test_rca_not_found(
 ) -> None:
     await _prepare(database)
     assert (await client.post("/api/v1/rca/999")).status_code == 404
-    assert (await client.get(f"{URL}/progress")).status_code == 404
+    assert (await client.get(f"{URL}/events")).status_code == 404
     assert (await client.get(URL)).status_code == 404
     assert (await client.post(URL, json={"investigator_id": 0})).status_code == 422
 
@@ -550,10 +551,11 @@ def _sse_events(body: str) -> list[str]:
     return [line.removeprefix("data: ") for line in body.splitlines() if line.startswith("data: ")]
 
 
-def _without_elapsed(progress: RcaProgressResponse | dict) -> dict:
-    """같은 시점 비교용. 경과 초는 읽는 순간마다 다르다."""
-    data = progress if isinstance(progress, dict) else progress.model_dump(mode="json")
-    return {**data, "run": {k: v for k, v in data["run"].items() if k != "elapsed_sec"}}
+async def _final_progress(client: AsyncClient) -> dict:
+    """끝난 실행의 진행 상태. 실행 중이면 스트림이 닫히지 않으므로 끝난 뒤에만 쓴다."""
+    first, last = _sse_events((await client.get(f"{URL}/events")).text)
+    assert last == "[DONE]"
+    return json.loads(first)["content"]
 
 
 async def test_rca_events_after_done(
@@ -572,8 +574,8 @@ async def test_rca_events_after_done(
     assert last == "[DONE]"
     event = json.loads(first)
     assert event["type"] == "progress"
-    # 끝난 실행은 경과 시간까지 고정 → GET /progress와 완전히 같다
-    assert event["content"] == (await client.get(f"{URL}/progress")).json()
+    assert event["content"]["run"]["status"] == "done"
+    # 끝난 실행은 경과 시간이 고정된다
     assert event["content"]["run"]["elapsed_sec"] == event["content"]["run"]["duration_sec"]
 
 
@@ -628,9 +630,17 @@ def _paused_rca_graph(gates: list[asyncio.Event]):
     return builder.compile()
 
 
+async def _snapshot(service: RcaService) -> RcaProgressResponse:
+    """지금 진행 상태 (새 구독의 첫 스냅샷)."""
+    watch = await service.watch_progress(INCIDENT)
+    snapshot = await anext(watch)
+    await watch.aclose()
+    return snapshot
+
+
 async def _wait_until(service: RcaService, check) -> RcaProgressResponse:
     for _ in range(250):
-        progress = await service.get_progress(INCIDENT)
+        progress = await _snapshot(service)
         if check(progress):
             return progress
         await asyncio.sleep(0.02)
@@ -667,7 +677,6 @@ async def test_rca_events_leave_and_return_match_live_progress(
         # 구독 A: 첫 스냅샷 = 지금 실제 진행 (방법 칸 5 Why 중)
         watch_a = await service.watch_progress(INCIDENT)
         first_a = await anext(watch_a)
-        assert _without_elapsed(first_a) == _without_elapsed(await service.get_progress(INCIDENT))
         cells = {c.category_6m: c.status for c in first_a.six_m}
         assert (cells["방법"], cells["자재"]) == ("5 Why 중", "대기")
         assert (first_a.five_why_done, first_a.run.status) == (0, "running")
@@ -680,12 +689,11 @@ async def test_rca_events_leave_and_return_match_live_progress(
         live = await _wait_until(service, lambda p: p.five_why_done == 1)
         await asyncio.sleep(0.05)
         assert live.run.elapsed_sec is not None
-        assert (await service.get_progress(INCIDENT)).run.elapsed_sec >= live.run.elapsed_sec
+        assert (await _snapshot(service)).run.elapsed_sec >= live.run.elapsed_sec
 
         # 구독 B (재진입): 끊긴 사이의 진행이 반영된 실제 상태부터
         watch_b = await service.watch_progress(INCIDENT)
         first_b = await anext(watch_b)
-        assert _without_elapsed(first_b) == _without_elapsed(await service.get_progress(INCIDENT))
         cells = {c.category_6m: c.status for c in first_b.six_m}
         assert (cells["방법"], cells["자재"]) == ("5 Why 끝", "5 Why 중")
         assert first_b.five_why_done == 1
@@ -702,7 +710,7 @@ async def test_rca_events_leave_and_return_match_live_progress(
     assert stages == sorted(stages)
     final = snapshots[-1]
     assert (final.run.status, final.stage, final.five_why_done) == ("done", 6, 2)
-    assert final == await service.get_progress(INCIDENT)  # 끝난 뒤에는 경과 시간까지 같다
+    assert final == await _snapshot(service)  # 끝난 뒤에는 경과 시간까지 같다
     # A가 끊긴 뒤에도 분석은 끝까지 돌아 결과가 저장됐다
     assert await _count(database, RcaHypothesis) == 3
 

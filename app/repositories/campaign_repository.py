@@ -1,5 +1,6 @@
 """캠페인별 배치 수율 조회 (수율 대시보드 상단 그래프, 읽기 전용)."""
 
+from collections.abc import Sequence
 from typing import Any
 
 from sqlalchemy import and_, select, true
@@ -37,9 +38,14 @@ class CampaignRepository:
         )
 
     async def list_batches(
-        self, *, product_id: int, campaign_status: str, process_name: str, closed_status: str
+        self,
+        *,
+        product_id: int,
+        campaign_statuses: Sequence[str],
+        process_name: str,
+        closed_status: str,
     ) -> list[Row]:
-        """이 제품의 배치 중 캠페인이 `campaign_status`인 것 전부. 캠페인 → 작업 시작순.
+        """이 제품의 배치 중 캠페인 상태가 `campaign_statuses`에 있는 것 전부. 캠페인 → 시작순.
 
         공정 기준·기록이 없는 배치도 나온다 (그 열은 NULL). 공정 단계와 사건은 배치마다 한 행만
         골라(LATERAL … LIMIT 1) 배치가 중복되지 않는다. 사건은 `closed_status`가 아닌 것이 먼저다.
@@ -92,7 +98,7 @@ class CampaignRepository:
             .join(pstd, pstd.c.ps_id == mo.c.ps_id)
             .outerjoin(step, true())
             .outerjoin(incident, true())
-            .where(pstd.c.product_id == product_id, camp.c.status == campaign_status)
+            .where(pstd.c.product_id == product_id, camp.c.status.in_(campaign_statuses))
             .order_by(camp.c.campaign_id, step.c.work_start.asc().nulls_last(), mo.c.order_id)
         )
         return [dict(r) for r in (await self._session.execute(stmt)).mappings()]

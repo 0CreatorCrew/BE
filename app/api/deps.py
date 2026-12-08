@@ -34,6 +34,7 @@ from app.services.effectiveness_service import EffectivenessService
 from app.services.health_service import HealthService
 from app.services.incident_report_service import IncidentReportService
 from app.services.incident_service import IncidentService
+from app.services.incident_watch_service import IncidentWatchService
 from app.services.investigation_context_service import InvestigationContextService
 from app.services.notification_service import NotificationService
 from app.services.product_service import ProductService
@@ -273,6 +274,16 @@ async def get_incident_service(session: DbSessionDep) -> IncidentService:
 IncidentServiceDep = Annotated[IncidentService, Depends(get_incident_service)]
 
 
+async def get_incident_watch_service(
+    db: DatabaseDep, settings: SettingsDep
+) -> IncidentWatchService:
+    """SSE 폴링이 요청 내내 세션을 붙잡지 않도록 확인할 때마다 짧은 트랜잭션을 연다."""
+    return IncidentWatchService(db, settings)
+
+
+IncidentWatchServiceDep = Annotated[IncidentWatchService, Depends(get_incident_watch_service)]
+
+
 async def get_incident_report_service(
     db: DatabaseDep, rca_service: RcaServiceDep
 ) -> IncidentReportService:
@@ -291,11 +302,13 @@ async def get_rca_report_service(db: DatabaseDep, capa: CapaAgentServiceDep) -> 
 RcaReportServiceDep = Annotated[RcaReportService, Depends(get_rca_report_service)]
 
 
-async def get_capa_service(db: DatabaseDep, settings: SettingsDep) -> CapaService:
+async def get_capa_service(
+    db: DatabaseDep, settings: SettingsDep, capa: CapaAgentServiceDep
+) -> CapaService:
     """시연 환경(local·dev)에서는 851 사건의 CAPA 보고서 승인이 커밋되면 852를 적재한다."""
     if settings.APP_ENV == "prod":
         return CapaService(db)
-    return CapaService(db, on_approved=DemoService(db).load_after_capa_approval)
+    return CapaService(db, on_approved=DemoService(db, capa).load_after_capa_approval)
 
 
 CapaServiceDep = Annotated[CapaService, Depends(get_capa_service)]
@@ -322,8 +335,8 @@ CompletionServiceDep = Annotated[CompletionService, Depends(get_completion_servi
 # --- Demo (라이브 시연) -----------------------------------------------------------
 
 
-async def get_demo_service(db: DatabaseDep) -> DemoService:
-    return DemoService(db)
+async def get_demo_service(db: DatabaseDep, capa: CapaAgentServiceDep) -> DemoService:
+    return DemoService(db, capa)
 
 
 DemoServiceDep = Annotated[DemoService, Depends(get_demo_service)]

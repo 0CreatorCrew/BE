@@ -1,7 +1,7 @@
 """CAPA 서비스 — 실제 PostgreSQL 18 (testcontainers) + 실제 CAPA 그래프 + 대본 LLM.
 
 자동 흐름: RCA 승인 → 초안·평가 계획 → CAPA 보고서 확정, CAPA 보고서 승인 → 수행 기록 → 수행 완료
-→ 유효성 평가 → 완료보고서 작성 중. 상태 검사·실패 재시도·저장 보호를 실제 DB로 확인한다.
+→ 유효성 평가 초안(승인은 품질 담당자). 상태 검사·실패 재시도·저장 보호를 실제 DB로 확인한다.
 """
 
 import asyncio
@@ -347,6 +347,8 @@ async def test_running_run_blocks_start_until_it_goes_stale(database: Database) 
 async def test_auto_flow_builds_the_capa_report_without_review(database: Database) -> None:
     rca_id = await prepare(database)
     service, runs, _ = make_service(database)
+    async with database.transaction() as session:
+        before = (await session.get(IncidentReport, INCIDENT)).updated_at
 
     await service.start_after_approval(INCIDENT)  # RCA 보고서 승인 커밋 뒤
     await runs.wait(rca_id)
@@ -370,6 +372,7 @@ async def test_auto_flow_builds_the_capa_report_without_review(database: Databas
         assert {d.reviewer_id for d in decisions} == {None}
         incident = await session.get(IncidentReport, INCIDENT)
         assert incident.status == "CAPA 보고서 작성 중"  # 상태는 보고서 서비스가 바꾼다
+        assert incident.updated_at > before  # 보고서 목록의 최근 갱신
         notices = list(await session.scalars(select(Notification)))
         assert [(n.notification_type, n.recipient_id) for n in notices] == [
             ("CAPA 보고서", REVIEWER)
@@ -479,10 +482,10 @@ async def test_watcher_drafts_an_rca_approval_that_missed_the_hook(database: Dat
     assert await service.draft_missed_approvals() == []
 
 
-# ── 수행 완료 → 유효성 평가 → 완료보고서 ─────────────────────────────────────
+# ── 수행 완료 → 유효성 평가 초안 ─────────────────────────────────────────────
 
 
-async def test_execution_records_start_the_evaluation_and_open_the_completion_report(
+async def test_execution_records_start_the_evaluation_and_draft_the_review(
     database: Database,
 ) -> None:
     rca_id = await prepare(database)
@@ -494,6 +497,13 @@ async def test_execution_records_start_the_evaluation_and_open_the_completion_re
     assert await service.evaluate_done_actions() == []
     await record_execution(database, cause_no=1)
     assert await service.evaluate_done_actions() == []  # 일부만 수행됨
+    with conflict("capa_actions_pending"):  # 다시 시작 API로도 시작하지 않는다
+        await service.start_auto(INCIDENT, QA)
+    assert await service.start_evaluation(INCIDENT) is False
+    async with database.transaction() as session:  # 일부만 수행됐으면 완료·알림도 없다
+        assert set(await session.scalars(select(CapaAction.status))) == {"미착수"}
+        types = await session.scalars(select(Notification.notification_type))
+        assert "CAPA 수행 완료" not in set(types)
     await record_execution(database)
 
     assert await service.evaluate_done_actions() == [INCIDENT]
@@ -507,22 +517,42 @@ async def test_execution_records_start_the_evaluation_and_open_the_completion_re
         assert await count(database, CapaEvalBatch) == 4 * len(later)
         summary = (await session.scalars(select(CapaEffectivenessReview))).one()
         assert summary.overall_judgment == "효과적" and "CA-R1-01 유효" in summary.evidence_summary
-        assert summary.approved_at is not None  # 사람의 평가 승인 단계는 없다
-        completion = (await session.scalars(select(CompletionReport))).one()
-        incident = await session.get(IncidentReport, INCIDENT)
-        assert incident.status == "완료보고서 작성 중"
-        assert completion.completion_no == "CR-" + incident.incident_no.removeprefix("INC-")
+        # 초안까지만: 평가 의견·승인은 품질 담당자가 한다
+        assert (summary.review_opinion, summary.reviewer_id, summary.approved_at) == (None,) * 3
+        assert (await session.get(IncidentReport, INCIDENT)).status == "CAPA 진행 중"
+        assert list(await session.scalars(select(CompletionReport))) == []
         notices = list(
             await session.execute(
                 select(Notification.notification_type, Notification.recipient_id)
-                .where(Notification.notification_type.in_(["CAPA 수행 완료", "완료 보고서"]))
+                .where(Notification.notification_type != "CAPA 보고서")
                 .order_by(Notification.notification_id)
             )
         )
-    assert [tuple(n) for n in notices] == [("CAPA 수행 완료", REVIEWER), ("완료 보고서", REVIEWER)]
+    assert [tuple(n) for n in notices] == [("CAPA 수행 완료", REVIEWER), ("유효성 평가", REVIEWER)]
     assert await service.evaluate_done_actions() == []  # 한 번만
-    with conflict("capa_invalid_status"):
+    with conflict("capa_nothing_to_write"):
         await service.start_auto(INCIDENT, QA)
+
+
+async def test_evaluation_keeps_what_the_qa_saved_first(database: Database) -> None:
+    """품질 담당자가 먼저 저장한 칸은 Agent 초안이 덮어쓰지 않고, 빈 칸만 채운다."""
+    rca_id = await prepare(database, causes=(1,))
+    await add_later_batches(database, [98.9])
+    service, runs, _ = make_service(database)
+    await build_capa_report(database, service, runs, rca_id)
+    async with database.transaction() as session:
+        plan = (await session.scalars(select(CapaPlan))).one()
+        await CapaAgentRepository(session).upsert_review(
+            plan.capa_id, {"overall_judgment": "추가 관찰", "review_opinion": "더 본다"}
+        )
+    await record_execution(database)
+
+    assert await service.start_evaluation(INCIDENT) is True
+    await runs.wait(rca_id)
+    async with database.transaction() as session:
+        review = (await session.scalars(select(CapaEffectivenessReview))).one()
+    assert (review.overall_judgment, review.review_opinion) == ("추가 관찰", "더 본다")
+    assert "CA-R1-01 유효" in review.evidence_summary
 
 
 async def test_evaluation_without_later_batches_is_on_hold(database: Database) -> None:
@@ -584,7 +614,7 @@ async def test_flows_survive_a_restart_with_the_postgres_checkpointer(
         await runs.wait(rca_id)
     assert {k[2] for k, _ in scripted.structured_calls} == {"유효성 평가"}
     async with database.transaction() as session:
-        assert (await session.get(IncidentReport, INCIDENT)).status == "완료보고서 작성 중"
+        assert (await session.scalars(select(CapaEffectivenessReview))).one().overall_judgment
 
 
 def thread_of(rca_id: int, cause_no: int, action_type: str) -> str:

@@ -218,3 +218,12 @@ def test_plan_approval_not_yet_in_the_flow_goes_straight_to_the_evaluation() -> 
     assert plan(paused, *rows).step == "resume"  # 확정 전: 승인으로 이어 조치 대기
     task = plan(paused, *rows, executed=True)
     assert (task.step, task.stage, task.writes) == ("restore", "유효성 평가", True)
+
+
+def test_evaluated_action_is_not_started_again() -> None:
+    """평가가 승인된 안은 흐름이 어디에 있든 할 일이 없다 (다음은 품질 담당자의 평가 승인)."""
+    done = row(1, "시정조치", "유효성 평가", 2, 1, "승인")
+    written = row(1, "시정조치", "유효성 평가", 1, 1, "검토 대기", effectiveness="유효")
+    pause = {"kind": "review", "stage": "유효성 평가", "revision": 1}
+    for th in (ThreadState(), thread(stage="유효성 평가", interrupt=pause)):
+        assert plan(th, written, done, executed=True) is None

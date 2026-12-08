@@ -75,7 +75,7 @@ CRITERIA_BASES = ("수율", "공정 변수", "기록·절차")
 """capa_action.criteria_basis 값 (합격기준의 성격). NULL = 이전 데이터, 수율로 본다."""
 
 CAPA_ACTION_DONE = "완료"
-"""capa_action.status 완료 값 (미착수·진행 중·완료·보류). CAPA 보고서 승인 = 모든 조치 완료."""
+"""capa_action.status 완료 값 (미착수·진행 중·완료·보류)."""
 
 OVERALL_JUDGMENTS = ("효과적", "미흡", "추가 관찰")
 """capa_effectiveness_review.overall_judgment 값 (유효성 평가 종합 판정)."""

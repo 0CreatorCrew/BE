@@ -127,6 +127,7 @@ def test_progress_text_and_report_button() -> None:
         "RCA 보고서": ("RCA 보고서 작성 완료", "rca"),
         "CAPA 보고서": ("CAPA 보고서 작성 완료", "capa"),
         "CAPA 수행 완료": ("CAPA 수행 완료", "capa"),
+        "유효성 평가": ("유효성 평가 초안 작성 완료", "effectiveness"),
         "완료 보고서": ("유효성 평가 완료", "completion"),
     }
     for notification_type, (label, report) in expected.items():

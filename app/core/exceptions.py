@@ -95,6 +95,7 @@ type CapaConflictCode = Literal[
     "capa_invalid_status",
     "capa_running",
     "capa_nothing_to_write",
+    "capa_actions_pending",
     "capa_not_approved",
     "capa_finalized",
 ]
@@ -104,7 +105,8 @@ class CapaConflictError(AppError):
     """지금 상태에서 CAPA 요청을 처리할 수 없음. 화면은 문구가 아니라 `code`로 원인을 구별한다.
 
     `capa_invalid_status`(사건 상태), `capa_running`(작성 중), `capa_nothing_to_write`(할 일 없음),
-    `capa_not_approved`(앞 단계 미승인), `capa_finalized`(CAPA 보고서가 이미 있음).
+    `capa_actions_pending`(끝나지 않은 조치가 있음), `capa_not_approved`(앞 단계 미승인),
+    `capa_finalized`(CAPA 보고서가 이미 있음).
     """
 
     def __init__(self, message: str, *, code: CapaConflictCode) -> None:
@@ -144,6 +146,10 @@ class NotificationInputError(AppError):
     """알림을 만들 수 없는 입력 (없는 배치 공정, 없는 수신자)."""
 
 
+class CampaignInputError(AppError):
+    """과거 이력 조회 기간이 잘못됨 (시작일이 종료일보다 늦음)."""
+
+
 class DemoBatchNotFoundError(NotFoundError):
     """시연 API로 다룰 수 없는 배치."""
 
@@ -152,7 +158,7 @@ class DemoBatchNotFoundError(NotFoundError):
 
 
 class DemoConflictError(AppError):
-    """지금 적재할 수 없는 시연 배치 (이미 있음, 앞 배치가 없음)."""
+    """지금 할 수 없는 시연 요청 (이미 적재·수행됨, 앞 배치·앞 단계가 없음)."""
 
 
 class RcaInputError(AppError):

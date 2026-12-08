@@ -1,11 +1,19 @@
-"""유효성 평가 조회(읽기 전용, 평가는 CAPA Agent가 씀) — 실제 PostgreSQL 18 (testcontainers)."""
+"""유효성 평가 조회·임시 저장·승인(→ 완료보고서 초안) — 실제 PostgreSQL 18 (testcontainers)."""
+
+from uuid import uuid4
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import update
+from sqlalchemy import select, update
 
 from app.db import Database
-from app.models import CapaAction, CapaEffectivenessReview, IncidentReport
+from app.models import (
+    CapaAction,
+    CapaAgentRun,
+    CapaEffectivenessReview,
+    CompletionReport,
+    Notification,
+)
 from app.services import report_workflow as wf
 from tests.db import report_seed as seed
 from tests.db.accounts import login
@@ -13,12 +21,13 @@ from tests.db.accounts import login
 pytestmark = pytest.mark.anyio
 
 URL = f"/api/v1/capa/{seed.INCIDENT}/effectiveness"
+DONE = ("완료", "완료")
 
 
-async def _prepare(db: Database) -> None:
+async def _prepare(db: Database, action_statuses: tuple[str, str] = ("진행 중", "미착수")) -> None:
     await seed.prepare_incident(db, status=wf.CAPA_RUNNING)
     await seed.add_rca(db)
-    await seed.add_capa(db)
+    await seed.add_capa(db, action_statuses=action_statuses)
     await seed.add_data_source(db)
     await seed.add_followup_batch(db)
     await seed.add_eval_batch(db)
@@ -36,7 +45,9 @@ async def test_effectiveness_view(client: AsyncClient, database: Database) -> No
 
     body = await _view(client)
     assert body["status_label"] == "조치 수행 후 평가"
-    assert body["capa_running"] is False
+    assert (body["can_edit"], body["can_approve"], body["capa_running"]) == (True, False, False)
+    assert body["pending_actions"] == ["CA-R1-01", "PA-R1-01"]
+    assert body["missing_fields"] == ["review_opinion", "overall_judgment"]
     assert [(p["batch_no"], p["phase"]) for p in body["yield_chart"]] == [
         ("B5", "조치 전"),
         ("B6", "조치 전"),
@@ -63,7 +74,7 @@ async def test_effectiveness_view(client: AsyncClient, database: Database) -> No
     assert body["review"]["overall_judgment"] is None
 
     await login(client, seed.ENGINEER)  # 조회는 로그인만
-    await _view(client)
+    assert (await _view(client))["can_edit"] is False
 
 
 async def test_effectiveness_not_found_without_capa(
@@ -74,27 +85,116 @@ async def test_effectiveness_not_found_without_capa(
     assert (await client.get(URL)).status_code == 404
 
 
-async def test_effectiveness_is_read_only(client: AsyncClient, database: Database) -> None:
-    """평가는 CAPA Agent가 쓴다. 화면은 저장·승인하지 않는다."""
-    await _prepare(database)
+async def test_save_and_approve_review(client: AsyncClient, database: Database) -> None:
+    await _prepare(database, DONE)
     await login(client, seed.QA)
-    assert (await client.patch(URL, json={"overall_judgment": "효과적"})).status_code == 405
-    assert (await client.post(f"{URL}/approve")).status_code in (404, 405)
+    before = (await _view(client))["updated_at"]
+
+    draft = {"evidence_summary": "조치 후 B9 시동 폐기 6000정", "overall_judgment": "효과적"}
+    response = await client.patch(URL, json=draft)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["updated_at"] > before
+    assert body["review"]["overall_judgment"] == "효과적"
+    assert body["missing_fields"] == ["review_opinion"]
+    assert (await client.patch(URL, json=draft)).json()["updated_at"] == body["updated_at"]
+
+    assert (await client.patch(URL, json={"overall_judgment": "좋음"})).status_code == 422
+
+    incomplete = await client.post(f"{URL}/approve")
+    assert incomplete.status_code == 422
+    assert incomplete.json()["missing_fields"] == ["review_opinion"]
+
+    opinion = {"review_opinion": "합격기준 충족, 재발 없음"}
+    assert (await client.patch(URL, json=opinion)).status_code == 200
+    for person in (seed.OTHER_QA, seed.ENGINEER):
+        await login(client, person)
+        assert (await client.patch(URL, json=opinion)).status_code == 403
+        assert (await client.post(f"{URL}/approve")).status_code == 403
+
+    await login(client, seed.QA)
+    response = await client.post(f"{URL}/approve")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == wf.COMPLETION_WRITING
+    assert body["status_label"] == "평가 완료"
+    assert (body["can_edit"], body["can_approve"]) == (False, False)
+    assert body["review"]["reviewer"]["person_id"] == seed.QA
+    assert body["review"]["approved_at"] is not None
+    completion = body["documents"][4]
+    assert (completion["document_no"], completion["status_label"]) == (
+        "CR-2021-0122-851",
+        "품질 담당자 작성 중",
+    )
+
+    async with database.transaction() as session:
+        report = await session.scalar(select(CompletionReport))
+        review = await session.get(CapaEffectivenessReview, seed.CAPA)
+        notices = list(await session.scalars(select(Notification)))
+    assert report is not None
+    assert (report.writer_id, report.final_disposition, report.qa_approved_at) == (
+        seed.QA,
+        None,
+        None,
+    )
+    assert review is not None and review.review_opinion == "합격기준 충족, 재발 없음"
+    assert [(n.notification_type, n.recipient_id) for n in notices] == [("완료 보고서", seed.QA)]
+
+    again = await client.post(f"{URL}/approve")
+    assert again.status_code == 409
+    edit = await client.patch(URL, json={"review_opinion": "x"})
+    assert edit.status_code == 409
 
 
-async def test_effectiveness_after_agent_evaluation(
+async def test_approve_blocked_until_every_action_is_done(
     client: AsyncClient, database: Database
 ) -> None:
-    """Agent가 평가를 끝내면 사건은 완료보고서 작성 중이고 평가 보고서는 평가 완료."""
-    await _prepare(database)
-    async with database.transaction() as session:
-        await session.execute(
-            update(IncidentReport)
-            .where(IncidentReport.incident_id == seed.INCIDENT)
-            .values(status=wf.COMPLETION_WRITING)
-        )
+    """조치가 남아 있으면 저장은 되지만 승인은 409."""
+    await _prepare(database, ("완료", "진행 중"))
     await login(client, seed.QA)
-    assert (await _view(client))["status_label"] == "평가 완료"
+    saved = await client.patch(
+        URL, json={"review_opinion": "재발 없음", "overall_judgment": "효과적"}
+    )
+    assert saved.status_code == 200, saved.text
+    body = saved.json()
+    assert (body["can_edit"], body["can_approve"], body["actions_done"]) == (True, False, False)
+    assert body["pending_actions"] == ["PA-R1-01"]
+
+    blocked = await client.post(f"{URL}/approve")
+    assert (blocked.status_code, blocked.json()["code"]) == (409, "capa_actions_pending")
+
+
+async def test_approve_blocked_while_capa_agent_runs(
+    client: AsyncClient, database: Database
+) -> None:
+    """Agent가 평가를 쓰는 중에 승인하면 그 결과가 버려지므로 409. 끝나면 승인할 수 있다."""
+    await _prepare(database, DONE)
+    async with database.transaction() as session:
+        session.add(CapaAgentRun(run_id=uuid4(), rca_id=seed.RCA, run_no=1, status="running"))
+    await login(client, seed.QA)
+    saved = await client.patch(
+        URL, json={"review_opinion": "재발 없음", "overall_judgment": "효과적"}
+    )
+    assert saved.status_code == 200, saved.text
+
+    body = await _view(client)
+    assert (body["capa_running"], body["can_approve"]) == (True, False)
+    running = await client.post(f"{URL}/approve")
+    assert (running.status_code, running.json()["code"]) == (409, "capa_running")
+
+    async with database.transaction() as session:
+        await session.execute(update(CapaAgentRun).values(status="done"))
+    body = await _view(client)
+    assert (body["capa_running"], body["can_approve"]) == (False, True)
+    done = await client.post(f"{URL}/approve")
+    assert done.status_code == 200, done.text
+
+
+async def test_review_not_found_without_capa(client: AsyncClient, database: Database) -> None:
+    await seed.prepare_incident(database, status=wf.CAPA_RUNNING)
+    await login(client, seed.QA)
+    assert (await client.patch(URL, json={"review_opinion": "x"})).status_code == 404
+    assert (await client.post(f"{URL}/approve")).status_code == 404
 
 
 async def test_effectiveness_shows_recurrence_and_criteria_basis(

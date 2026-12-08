@@ -1,6 +1,6 @@
-"""수율 대시보드 상단 그래프 DTO: 제품 코드별 운영 중인 캠페인과 배치별 타정 수율."""
+"""수율 대시보드 그래프 DTO: 제품 코드별 캠페인(운영 중 / 과거 이력)과 배치별 타정 수율."""
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Literal
 
@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from app.schemas.base import CustomModel
 
 type BatchState = Literal["조치 필요", "종결", "정상", "현재 공정", "예정"]
+type HistoryPeriod = Literal["3m", "6m", "1y", "all"]
 
 
 class CampaignBatch(CustomModel):
@@ -58,3 +59,43 @@ class ActiveCampaignResponse(BaseModel):
     product_code: str
     product_name: str
     campaigns: list[ActiveCampaign] = Field(description="운영 중인 캠페인. 없으면 빈 목록")
+
+
+class HistoryBatch(CustomModel):
+    """과거 이력 그래프의 점 하나: 그때 기록된 수율."""
+
+    batch_no: str
+    work_end: datetime = Field(description="타정 공정 완료 일시")
+    yield_pct: Decimal | None = Field(description="그 배치의 타정 수율(%). 기록이 없으면 null")
+
+
+class HistoryCampaign(CustomModel):
+    """과거 이력 카드 하나: 캠페인 하한선 1개 + 배치별 수율."""
+
+    campaign_id: int
+    campaign_no: str
+    status: str = Field(description="운영 중 | 종료")
+    yield_lower_limit: Decimal | None = Field(
+        description="캠페인 하한선(%). 배치마다 다르면 가장 최근 배치의 기준"
+    )
+    batch_count: int = Field(description="이 캠페인의 완료 배치 수")
+    batches: list[HistoryBatch] = Field(description="작업 시작순")
+
+
+class CampaignHistoryResponse(CustomModel):
+    """과거 이력 조회: 범위에 걸친 캠페인(운영 중·종료)과 그 완료 배치 전부."""
+
+    product_code: str
+    product_name: str
+    date_from: date | None = Field(
+        description="적용한 시작일 (타정 완료일 기준, 포함). 전체·데이터 없음이면 null"
+    )
+    date_to: date | None = Field(
+        description=(
+            "적용한 종료일 (포함). 기간 선택이면 가장 최근 완료일. 전체·데이터 없음이면 null"
+        )
+    )
+    batch_count: int = Field(description="보여 주는 배치 수 (모든 캠페인 합)")
+    campaigns: list[HistoryCampaign] = Field(
+        description="범위 안에 완료 배치가 하나라도 있는 캠페인, 최근 것부터. 없으면 빈 목록"
+    )
