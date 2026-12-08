@@ -1,4 +1,4 @@
-"""시연 데이터 적재(data/dump.sql) — 빈 postgres:18에 1 → 2 → 3단계를 실제로 넣고 API로 확인한다."""
+"""시연 데이터 적재 — 빈 postgres:18에 schema.sql → dump.sql을 실제로 넣고 API로 확인한다."""
 
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
@@ -36,12 +36,12 @@ class SeedDb:
         )
         return result.exit_code, result.output.decode()
 
-    def stage(self, number: int, *, hashed: bool = True) -> tuple[int, str]:
-        return self._exec("-q", "-v", f"stage={number}", "-f", "dump.sql", hashed=hashed)
+    def run(self, file: str, *, hashed: bool = True) -> tuple[int, str]:
+        return self._exec("-q", "-v", "ON_ERROR_STOP=1", "-f", file, hashed=hashed)
 
-    def load(self, *numbers: int) -> None:
-        for number in numbers:
-            code, output = self.stage(number)
+    def load(self) -> None:
+        for file in ("schema.sql", "dump.sql"):
+            code, output = self.run(file)
             assert code == 0, output
 
     def rows(self, sql: str) -> list[list[str]]:
@@ -80,6 +80,12 @@ async def _login(client: AsyncClient, login_id: str) -> None:
     assert response.status_code == 204, response.text
 
 
+async def _load_demo(client: AsyncClient, batch_no: str) -> dict:
+    response = await client.post(f"/api/v1/demo/batches/{batch_no}")
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
 async def _ok(client: AsyncClient, method: str, url: str, body: dict | None = None) -> Any:
     response = await client.request(method, f"/api/v1{url}", json=body)
     assert response.status_code in (200, 202), (url, response.text)
@@ -99,54 +105,52 @@ COUNTS = (
 )
 
 
-def test_stages_load_in_order_and_rerun_safely(seed_db: SeedDb) -> None:
-    code, output = seed_db.stage(1, hashed=False)
-    assert code != 0 and "SEED_ENGINEER_PWD_HASH" in output
-    code, output = seed_db.stage(2)
-    assert code != 0 and "직전 단계" in output
+HISTORY = [*map(str, range(704, 716)), *map(str, range(838, 850))]
 
-    seed_db.load(1)
-    assert seed_db.rows(BATCHES) == [["716,717,718,850"]]
+
+def test_schema_then_dump_prepares_everything(seed_db: SeedDb) -> None:
+    code, output = seed_db.run("dump.sql")
+    assert code != 0 and "schema.sql" in output
+    assert seed_db.run("schema.sql")[0] == 0
+    code, output = seed_db.run("dump.sql", hashed=False)
+    assert code != 0 and "SEED_ENGINEER_PWD_HASH" in output
+
+    assert seed_db.run("dump.sql")[0] == 0
+    batches = sorted(["716", "717", "718", "850", *HISTORY])
+    assert seed_db.rows(BATCHES) == [[",".join(batches)]]
     assert seed_db.rows(INCIDENTS) == [["717", wf.CLOSED]]
     assert seed_db.rows(UNREAD) == []
 
-    seed_db.load(2)
-    assert seed_db.rows(BATCHES) == [["716,717,718,850,851"]]
-    incidents = [["717", wf.CLOSED], ["851", wf.INCIDENT_REVIEW]]
-    assert seed_db.rows(INCIDENTS) == incidents
-    deviation = [["7", "수율 일탈, Batch 851"], ["8", "수율 일탈, Batch 851"]]  # pro·qa
-    assert sorted(seed_db.rows(UNREAD)) == deviation
-
-    seed_db.load(3)
-    assert seed_db.rows(BATCHES) == [["716,717,718,850,851,852"]]
     before = seed_db.rows(COUNTS)
-    seed_db.load(1, 2, 3)
+    code, output = seed_db.run("dump.sql")
+    assert code == 0 and "건너뜁니다" in output
     assert seed_db.rows(COUNTS) == before
-    assert seed_db.rows(INCIDENTS) == incidents
-    assert sorted(seed_db.rows(UNREAD)) == deviation
 
     assignees = seed_db.rows(
         "SELECT DISTINCT e.role, q.role, count(*) OVER () FROM manufacturing_order o"
         " JOIN people e ON e.person_id = o.engineer_id JOIN people q ON q.person_id = o.qa_id"
     )
-    assert assignees == [[wf.ROLE_ENGINEER, wf.ROLE_QA, "6"]]
+    assert assignees == [[wf.ROLE_ENGINEER, wf.ROLE_QA, "28"]]
     assert seed_db.rows(
         "SELECT count(*) FROM incident_report i JOIN manufacturing_order o USING (order_id)"
         " WHERE (i.engineer_id, i.qa_id) IS DISTINCT FROM (o.engineer_id, o.qa_id)"
     ) == [["0"]]
 
 
-def test_outdated_schema_is_rejected(seed_db: SeedDb) -> None:
-    seed_db.load(1)
+def test_old_database_is_rejected(seed_db: SeedDb) -> None:
+    seed_db.load()
+    seed_db.rows("DELETE FROM br_ipc_result; DELETE FROM ipc_item")  # 이전 버전의 적재
+    code, output = seed_db.run("dump.sql")
+    assert code != 0 and "이전 버전" in output
     seed_db.rows("ALTER TABLE manufacturing_order DROP COLUMN engineer_id")
-    code, output = seed_db.stage(2)
+    code, output = seed_db.run("dump.sql")
     assert code != 0 and "docker compose down -v" in output
 
 
 async def test_closed_717_reports(
     client: AsyncClient, seed_db: SeedDb, seed_database: Database
 ) -> None:
-    seed_db.load(1)
+    seed_db.load()
     await _login(client, "qa")
     [row] = (await _ok(client, "GET", "/incidents"))["items"]
     incident_id = row["incident_id"]
@@ -165,11 +169,9 @@ async def test_closed_717_reports(
         assert factor["current_number"] == pytest.approx(focus["value"], abs=0.01)
 
     review = await _ok(client, "GET", f"/capa/{incident_id}/effectiveness")
-    assert [(p["batch_no"], p["phase"]) for p in review["yield_chart"]] == [
-        ("716", "조치 전"),
-        ("717", "일탈"),
-        ("718", "조치 후"),
-    ]
+    chart = [(p["batch_no"], p["phase"]) for p in review["yield_chart"]]
+    assert chart[-3:] == [("716", "조치 전"), ("717", "일탈"), ("718", "조치 후")]
+    assert {phase for _, phase in chart[:-3]} <= {"조치 전"}  # 과거 배치
     [ejection] = [m for m in review["metrics"] if m["variable"] == "ejection_max"]
     assert (ejection["before"], ejection["after"]) == (295.7, 155.0)
 
@@ -187,7 +189,8 @@ async def test_closed_717_reports(
         "  AND i.item_code = 'powder_interval_chipped'"
         "  AND r.tested_at >= '2020-08-26 11:20' AND r.tested_at < '2020-08-26 12:50')"
         " FROM manufacturing_order o JOIN br_step s USING (order_id)"
-        " JOIN br_step_loss l USING (order_id, step_no) WHERE o.batch_no = '717'"
+        " JOIN br_step_loss l USING (order_id, step_no)"
+        " WHERE o.batch_no = '717' AND l.loss_type = '깨짐'"
     )
     detail = closing["sections"]["yield_detail"]["occurrence_detail"]
     for text in (f"{yield_pct}%", f"{int(chipped):,}정", f"{int(window):,}정"):
@@ -199,8 +202,9 @@ async def test_closed_717_reports(
 async def test_851_from_alert_to_rca_approval(
     client: AsyncClient, seed_db: SeedDb, seed_database: Database
 ) -> None:
-    seed_db.load(1, 2)
+    seed_db.load()
     await _login(client, "pro")
+    await _load_demo(client, "851")
     notices = await _ok(client, "GET", "/notifications")
     assert notices["unread_count"] == 1
     alert = notices["items"][0]
@@ -228,20 +232,23 @@ async def test_851_from_alert_to_rca_approval(
     assert report["status"] == wf.CAPA_WRITING
 
 
-async def test_active_campaigns_follow_stages(
+async def test_active_campaigns_follow_demo_batches(
     client: AsyncClient, seed_db: SeedDb, seed_database: Database
 ) -> None:
-    """수율 대시보드: 제품 13은 단계마다 배치가 늘고, 제품 17은 끝난 캠페인이라 비어 있다."""
-    expected = [("850", "정상"), ("851", "조치 필요"), ("852", "정상")]
-    for stage in (1, 2, 3):
-        seed_db.load(stage)
-        await _login(client, "pro")
+    """수율 대시보드: 제품 13은 적재할 때마다 배치가 늘고, 제품 17은 끝난 캠페인이라 비어 있다."""
+    seed_db.load()
+    await _login(client, "pro")
+    expected = [(str(n), "정상") for n in range(838, 851)]
+    for batch_no, state in ((None, None), ("851", "조치 필요"), ("852", "정상")):
+        if batch_no is not None:
+            await _load_demo(client, batch_no)
+            expected.append((batch_no, state))
         body = await _ok(client, "GET", "/campaigns/active?product_code=13")
         [campaign] = body["campaigns"]
         states = [(b["batch_no"], b["state"]) for b in campaign["batches"]]
-        assert states == expected[:stage]
+        assert states == expected
         assert campaign["campaign_no"] == "920013"
-        assert campaign["below_limit_count"] == (1 if stage > 1 else 0)
+        assert campaign["below_limit_count"] == (1 if batch_no else 0)
 
     body = await _ok(client, "GET", "/campaigns/active?product_code=17")
     assert body["campaigns"] == []
@@ -251,8 +258,9 @@ async def test_851_card_compares_with_same_lot_average(
     client: AsyncClient, seed_db: SeedDb, seed_database: Database
 ) -> None:
     """배치 카드: 851은 타정에서 멈췄고, 같은 로트 배치가 늘면 평균도 바뀐다."""
-    seed_db.load(1, 2)
+    seed_db.load()
     await _login(client, "pro")
+    await _load_demo(client, "851")
     card = await _ok(client, "GET", "/batches/851/card")
     assert [(s["process_name"], s["state"], s["on_hold"]) for s in card["steps"]] == [
         ("칭량", "완료", False),
@@ -266,11 +274,19 @@ async def test_851_card_compares_with_same_lot_average(
     assert (current["min_good_qty"], current["short_qty"]) == (95000, 998)
     assert card["lot_comparison"]["batch_nos"] == ["850"]
     labels = [r["label"] for r in card["lot_comparison"]["rows"]]
-    assert labels == ["타정 수율", "타정 속도", "최대 배출력", "본압축력 평균"]
+    assert labels == [
+        "타정 수율",
+        "셋업 폐기",
+        "셋업 시간",
+        "시운전 횟수",
+        "타정 속도",
+        "최대 배출력",
+        "본압축력 평균",
+    ]
     report = await _ok(client, "GET", f"/incidents/{card['incident']['incident_id']}/report")
     assert report["can_approve"] is True
 
-    seed_db.load(3)
+    await _load_demo(client, "852")
     card = await _ok(client, "GET", "/batches/851/card")
     assert card["lot_comparison"]["batch_nos"] == ["850", "852"]
     assert {r["n_used"] for r in card["lot_comparison"]["rows"]} == {2}
