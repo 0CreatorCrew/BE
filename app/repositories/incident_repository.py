@@ -72,6 +72,10 @@ def _sort_column(
             return ir.c.updated_at
 
 
+def _assigned_to(person_id: int) -> ColumnElement[bool]:
+    return or_(ir.c.engineer_id == person_id, ir.c.qa_id == person_id)
+
+
 def _latest_run_status():
     """최신 RCA 실행 상태 (없으면 null). 실행이 여러 번이어도 행이 늘지 않게 JOIN하지 않는다."""
     return (
@@ -147,7 +151,7 @@ class IncidentRepository:
         `status_order`(진행 순서)·`engineer_statuses`(공정 엔지니어 단계)는
         상태·담당자 정렬에만 쓴다.
         """
-        stmt = self._rows().where(or_(ir.c.engineer_id == person_id, ir.c.qa_id == person_id))
+        stmt = self._rows().where(_assigned_to(person_id))
         if statuses:
             stmt = stmt.where(ir.c.status.in_(statuses))
         if incident_types:
@@ -178,6 +182,11 @@ class IncidentRepository:
         )
         rows = (await self._session.execute(stmt.limit(limit).offset(offset))).mappings()
         return [dict(r) for r in rows], int(total or 0)
+
+    async def list_assigned(self, person_id: int) -> list[Row]:
+        """이 사람이 담당인 사건의 목록 행 전부 (사건 ID 순). 목록이 바뀌었는지 비교할 때 쓴다."""
+        stmt = self._rows().where(_assigned_to(person_id)).order_by(ir.c.incident_id)
+        return [dict(r) for r in (await self._session.execute(stmt)).mappings()]
 
     async def count_by_status(
         self, person_id: int, *, column: Literal["engineer", "qa"]

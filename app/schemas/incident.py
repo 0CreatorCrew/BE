@@ -78,6 +78,12 @@ class IncidentListResponse(BaseModel):
     offset: int
 
 
+class IncidentListEvent(BaseModel):
+    """내 목록이 바뀌었다는 신호. 내용은 화면이 목록·상단 카드 API로 다시 조회한다."""
+
+    type: Literal["incidents"] = "incidents"
+
+
 class SummaryCard(BaseModel):
     key: str
     label: str

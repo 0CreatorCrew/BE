@@ -34,6 +34,7 @@ from app.services.effectiveness_service import EffectivenessService
 from app.services.health_service import HealthService
 from app.services.incident_report_service import IncidentReportService
 from app.services.incident_service import IncidentService
+from app.services.incident_watch_service import IncidentWatchService
 from app.services.investigation_context_service import InvestigationContextService
 from app.services.notification_service import NotificationService
 from app.services.product_service import ProductService
@@ -271,6 +272,16 @@ async def get_incident_service(session: DbSessionDep) -> IncidentService:
 
 
 IncidentServiceDep = Annotated[IncidentService, Depends(get_incident_service)]
+
+
+async def get_incident_watch_service(
+    db: DatabaseDep, settings: SettingsDep
+) -> IncidentWatchService:
+    """SSE 폴링이 요청 내내 세션을 붙잡지 않도록 확인할 때마다 짧은 트랜잭션을 연다."""
+    return IncidentWatchService(db, settings)
+
+
+IncidentWatchServiceDep = Annotated[IncidentWatchService, Depends(get_incident_watch_service)]
 
 
 async def get_incident_report_service(
