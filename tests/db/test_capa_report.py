@@ -164,6 +164,70 @@ async def test_approve_capa_report(client: AsyncClient, database: Database) -> N
     assert await seed.notices(database) == [("CAPA 승인", seed.ENGINEER)]
 
 
+REPORT_APPROVE = f"{URL}/report/approve"
+
+
+async def test_approve_final_capa_report(client: AsyncClient, database: Database) -> None:
+    await _prepare(database, status=wf.COMPLETION_WRITING)
+    await login(client, seed.ENGINEER)
+    assert (await _report(client))["can_approve_report"] is False
+
+    await login(client, seed.QA)
+    before = await _report(client)
+    assert (before["can_approve_report"], before["report_approved_at"]) == (True, None)
+    assert before["can_approve"] is False  # 조치를 시작하는 승인은 지난 단계
+
+    response = await client.post(REPORT_APPROVE)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == wf.COMPLETION_WRITING  # 상태는 그대로
+    assert body["can_approve_report"] is False
+    assert body["report_approved_at"].endswith("+09:00")
+    assert body["updated_at"] > before["updated_at"]  # 보고서 목록의 최근 갱신
+    assert (await _report(client))["report_approved_at"] == body["report_approved_at"]
+    async with database.transaction() as session:
+        plan = await session.scalar(select(CapaPlan))
+        incident = await session.get(IncidentReport, seed.INCIDENT)
+    assert plan is not None and plan.report_approver_id == seed.QA
+    assert (plan.approver_id, plan.approved_date) == (None, None)  # 계획 승인과 별개
+    assert incident is not None and incident.status == wf.COMPLETION_WRITING
+    assert await seed.notices(database) == [("CAPA 보고서 승인", seed.ENGINEER)]
+
+    again = await client.post(REPORT_APPROVE)
+    assert again.status_code == 409
+    assert "이미 승인" in again.json()["detail"]
+    assert (await _report(client))["report_approved_at"] == body["report_approved_at"]
+    assert await seed.notices(database) == [("CAPA 보고서 승인", seed.ENGINEER)]
+
+
+async def test_final_capa_report_rejections(client: AsyncClient, database: Database) -> None:
+    """없는 사건 404 → 담당 품질 담당자가 아님 403 → 상태 409. 실패하면 알림이 없다."""
+    await _prepare(database, status=wf.CAPA_RUNNING)
+    for person in (seed.ENGINEER, seed.OTHER_QA):
+        await login(client, person)
+        assert (await client.post("/api/v1/capa/999/report/approve")).status_code == 404
+        assert (await client.post(REPORT_APPROVE)).status_code == 403
+
+    await login(client, seed.QA)
+    for status in (s for s in wf.LIFECYCLE if s != wf.COMPLETION_WRITING):
+        async with database.transaction() as session:
+            await session.execute(update(IncidentReport).values(status=status))
+        assert (await client.post(REPORT_APPROVE)).status_code == 409, status
+        assert (await _report(client))["can_approve_report"] is False, status
+    async with database.transaction() as session:
+        plan = await session.scalar(select(CapaPlan))
+    assert plan is not None and plan.report_approved_at is None
+    assert await seed.notices(database) == []
+
+
+async def test_final_capa_report_not_found_without_plan(
+    client: AsyncClient, database: Database
+) -> None:
+    await seed.prepare_incident(database, status=wf.COMPLETION_WRITING)
+    await login(client, seed.QA)
+    assert (await client.post(REPORT_APPROVE)).status_code == 404
+
+
 async def test_action_records(client: AsyncClient, database: Database) -> None:
     await _prepare(database, status=wf.CAPA_RUNNING)
     await seed.add_followup_batch(database)

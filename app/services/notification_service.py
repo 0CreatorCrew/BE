@@ -8,8 +8,8 @@
   유형별 1건). Agent 작업이 끝나면 공정 엔지니어·품질 담당자에게, 품질 담당자가 승인하면 공정
   엔지니어에게만 보낸다: `RCA 완료`(`RcaService`) → `RCA 승인`(`RcaReportService.approve`)
   → `CAPA 완료`(`CapaAgentService`) → `CAPA 승인`(`CapaService.approve`) → `유효성 평가`
-  (`CapaAgentService`) → `완료보고서 승인`(`CompletionService.approve`). 버튼이 열 보고서는
-  `target.report`.
+  (`CapaAgentService`) → `CAPA 보고서 승인`(`CapaService.approve_report`) → `완료보고서 승인`
+  (`CompletionService.approve`). 버튼이 열 보고서는 `target.report`.
 - 읽음: 지금 확인하기·수율 대시보드에서 보기로 배치를 열 때 `read_at`을 처음 한 번 기록한다.
   나중에 보기·알림 센터 닫기는 API를 부르지 않는다. 종 배지 = 미읽음 건수.
 - 실시간: 알림을 DB에 커밋한 뒤, 구독은 DB를 폴링해 그 수신자의 새 알림을 보낸다 (RCA 진행 SSE와

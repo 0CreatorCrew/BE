@@ -15,8 +15,10 @@ from app.api.v1.incidents import stream_incidents
 from app.core.config import get_settings
 from app.db import Database
 from app.models import IncidentReport, RcaAgentRun
+from app.schemas.auth import UserProfile
 from app.schemas.incident import IncidentListEvent
 from app.services import report_workflow as wf
+from app.services.capa_service import CapaService
 from app.services.incident_watch_service import IncidentWatchService
 from tests.db import report_seed as seed
 
@@ -80,6 +82,18 @@ async def test_every_list_change_sends_an_event(database: Database) -> None:
         await _next(stream)
         async with database.transaction() as session:
             await session.execute(delete(IncidentReport).where(IncidentReport.incident_id == 2))
+        await _next(stream)
+
+
+async def test_capa_report_approval_sends_an_event(database: Database) -> None:
+    """CAPA 보고서 승인은 사건 상태를 바꾸지 않지만 최근 갱신 일시가 바뀌어 목록이 갱신된다."""
+    await seed.prepare_incident(database, status=wf.COMPLETION_WRITING)
+    await seed.add_rca(database)
+    await seed.add_capa(database)
+    qa = UserProfile(person_id=seed.QA, login_id="qa", person_name=None, role=wf.ROLE_QA)
+    async with aclosing(await _service(database).watch(seed.ENGINEER)) as stream:
+        await _next(stream)
+        await CapaService(database).approve_report(seed.INCIDENT, qa)
         await _next(stream)
 
 

@@ -1,4 +1,4 @@
-"""CAPA 보고서 상세·편집·작성 완료(승인)와 조치 이행 기록 (화면: CAPA 보고서, 조치 이행 기록).
+"""CAPA 보고서 상세·편집·작성 완료·보고서 승인과 조치 이행 기록 (화면: CAPA 보고서, 조치 이행 기록).
 
 - CAPA 초안(capa_plan·capa_action)은 CAPA Agent(`capa_agent_service`)가 만든다. 초안이 없으면 404.
 - 편집·작성 완료: 이 배치의 품질 담당자, 'CAPA 보고서 작성 중'에서만.
@@ -6,6 +6,8 @@
   `CAPA 승인` 알림.
 - 조치 수행 기록(capa_action.actual_done_date 등)은 현장에서 DB에 넣는다. 모두 들어오면
   `capa_agent_service.watch_capa_actions`가 수행 완료로 바꾸고 유효성 평가를 시작한다.
+- 보고서 승인: 유효성 평가가 끝난 뒤('완료보고서 작성 중') 품질 담당자가 한 번. 사건 상태는 그대로
+  두고 승인자·승인 일시 + 공정 엔지니어에게 `CAPA 보고서 승인` 알림. 완료보고서 승인 전에 필요하다.
 
 응답의 updated_at은 사건(`incident_report.updated_at`)의 것이다 (보고서 관리 공통 규칙).
 """
@@ -17,7 +19,12 @@ from typing import Any
 from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.exceptions import ReportIncompleteError, ReportInputError, ReportNotFoundError
+from app.core.exceptions import (
+    ReportConflictError,
+    ReportIncompleteError,
+    ReportInputError,
+    ReportNotFoundError,
+)
 from app.db import Database
 from app.models import CapaAction, CapaPlan, IncidentReport
 from app.models.incident import CAPA_ACTION_DONE
@@ -40,7 +47,7 @@ from app.schemas.capa import (
     LinkedCause,
 )
 from app.schemas.incident import PersonRef
-from app.schemas.notification import CAPA_APPROVED
+from app.schemas.notification import CAPA_APPROVED, CAPA_REPORT_APPROVED
 from app.services import report_workflow as wf
 from app.services.notification_service import notify_report
 from app.services.report_access import lock_for
@@ -61,6 +68,7 @@ ACTION_TEXT_FIELDS = (
 
 _EDIT = wf.EDIT_STEPS["capa"]
 _APPROVE = wf.APPROVE_STEPS["capa.approve"]
+_APPROVE_REPORT = wf.APPROVE_STEPS["capa.report_approve"]
 
 type Factory[T] = Callable[[AsyncSession], T]
 
@@ -186,6 +194,32 @@ class CapaService:
             )
             return await self._response(session, incident, plan, profile)
 
+    async def approve_report(self, incident_id: int, profile: UserProfile) -> CapaReportResponse:
+        """유효성 평가까지 끝난 CAPA 보고서 승인 (한 번). 사건 상태는 바꾸지 않는다."""
+        async with self._database.transaction() as session:
+            incidents = self._incidents(session)
+            incident = await lock_for(
+                incidents, incident_id, profile, _APPROVE_REPORT, "CAPA 보고서 승인"
+            )
+            plan = await self._plan(session, incident_id)
+            if plan.report_approved_at is not None:
+                raise ReportConflictError("이미 승인한 CAPA 보고서입니다.")
+            await self._capa(session).update_plan(
+                plan.capa_id,
+                {
+                    "report_approver_id": profile.person_id,
+                    "report_approved_at": func.localtimestamp(),
+                },
+            )
+            await incidents.update_incident(incident_id, {})
+            await session.refresh(incident)
+            await session.refresh(plan)
+            await notify_report(
+                session, incident, CAPA_REPORT_APPROVED, plan.capa_no, [incident.engineer_id]
+            )
+            logger.info("capa final report approved", extra={"incident_id": incident_id})
+            return await self._response(session, incident, plan, profile)
+
     # ── 조치 이행 기록 ───────────────────────────────────────────────────────
 
     async def list_actions(self, incident_id: int) -> CapaActionListResponse:
@@ -285,6 +319,9 @@ class CapaService:
             updated_at=incident.updated_at,
             can_edit=wf.can_do(profile, _EDIT, incident.status, **assignees),
             can_approve=wf.can_do(profile, _APPROVE, incident.status, **assignees),
+            can_approve_report=plan.report_approved_at is None
+            and wf.can_do(profile, _APPROVE_REPORT, incident.status, **assignees),
+            report_approved_at=plan.report_approved_at,
             missing_fields=missing,
             documents=documents,
             sections=CapaReportSections(

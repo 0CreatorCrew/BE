@@ -119,6 +119,7 @@ async def test_protected_routes_require_login(client: AsyncClient) -> None:
         ("GET", "/api/v1/capa/1", None),
         ("PATCH", "/api/v1/capa/1", {}),
         ("POST", "/api/v1/capa/1/approve", None),
+        ("POST", "/api/v1/capa/1/report/approve", None),
         ("GET", "/api/v1/capa/1/actions", None),
         ("GET", "/api/v1/capa/1/actions/CA-R1-01", None),
         ("GET", "/api/v1/capa/1/effectiveness", None),

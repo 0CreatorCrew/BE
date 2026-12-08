@@ -11,7 +11,7 @@ from httpx import AsyncClient
 from sqlalchemy import select, update
 
 from app.db import Database
-from app.models import CapaAction, CompletionReport, IncidentReport, RcaReport
+from app.models import CapaAction, CapaPlan, CompletionReport, IncidentReport, RcaReport
 from app.services import report_workflow as wf
 from app.services.rca_service import rca_runs
 from tests.db import report_seed as seed
@@ -25,11 +25,16 @@ COMPLETION_NO = "CR-2021-0122-851"
 
 
 async def _prepare(db: Database) -> None:
-    """완료보고서 작성 중: RCA·CAPA(조치 완료)·유효성 평가·완료보고서 초안까지."""
+    """완료보고서 작성 중: RCA·CAPA(조치 완료)·유효성 평가·CAPA 보고서 승인·완료보고서 초안까지."""
     await seed.prepare_incident(db, status=wf.COMPLETION_WRITING)
     await seed.add_rca(db)
     await seed.add_capa(db, action_statuses=("완료", "완료"))
     async with db.transaction() as session:
+        await session.execute(
+            update(CapaPlan).values(
+                report_approver_id=seed.QA, report_approved_at=datetime(2021, 3, 2, 8)
+            )
+        )
         session.add(
             CompletionReport(
                 incident_id=seed.INCIDENT,
@@ -108,6 +113,35 @@ async def test_completion_report_closes_incident(client: AsyncClient, database: 
     assert await seed.notices(database) == [("완료보고서 승인", seed.ENGINEER)]
 
 
+async def test_completion_waits_for_capa_report_approval(
+    client: AsyncClient, database: Database
+) -> None:
+    await _prepare(database)
+    async with database.transaction() as session:
+        await session.execute(
+            update(CapaPlan).values(report_approver_id=None, report_approved_at=None)
+        )
+    await login(client, seed.QA)
+
+    body = await _get(client, URL)
+    assert (body["can_edit"], body["can_approve"]) == (True, False)
+    # 필수 칸이 비었어도(422) CAPA 보고서 승인을 먼저 알려 준다
+    for fields in ({}, {"final_disposition": "출하 승인", "qa_review_comment": "조치 유효"}):
+        await _ok(client, "PATCH", URL, fields)
+        blocked = await client.post(f"{URL}/approve")
+        assert (blocked.status_code, blocked.json()["code"]) == (409, "capa_report_pending")
+    assert (await _get(client, URL))["status"] == wf.COMPLETION_WRITING
+    assert await seed.notices(database) == []
+
+    await _ok(client, "POST", f"/api/v1/capa/{seed.INCIDENT}/report/approve")
+    assert (await _get(client, URL))["can_approve"] is True
+    assert (await _ok(client, "POST", f"{URL}/approve"))["status"] == wf.CLOSED
+    assert await seed.notices(database) == [
+        ("CAPA 보고서 승인", seed.ENGINEER),
+        ("완료보고서 승인", seed.ENGINEER),
+    ]
+
+
 async def test_completion_not_found_before_effectiveness(
     client: AsyncClient, database: Database
 ) -> None:
@@ -173,7 +207,8 @@ async def test_full_lifecycle(client: AsyncClient, database: Database) -> None:
     review = await _ok(client, "POST", f"{capa}/effectiveness/approve")
     assert review["status"] == wf.COMPLETION_WRITING
 
-    # 6. 완료보고서 작성 완료 → 사건 종결
+    # 6. 품질 담당자: CAPA 보고서 승인 → 완료보고서 작성 완료 → 사건 종결
+    await _ok(client, "POST", f"{capa}/report/approve")
     closing = await _ok(
         client,
         "PATCH",

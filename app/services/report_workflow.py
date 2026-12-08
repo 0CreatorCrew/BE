@@ -14,6 +14,7 @@
       → [품질 담당자 승인 → 공정 엔지니어 알림] CAPA 진행 중 (조치 수행 대기)
          조치 수행 기록이 모두 들어오면 CAPA Agent 유효성 평가 → 공정 엔지니어·품질 담당자 알림
       → [품질 담당자 유효성 평가 승인] 완료보고서 작성 중
+         [품질 담당자 CAPA 보고서 승인 → 공정 엔지니어 알림] (상태 그대로, 완료보고서 승인 전 필수)
       → [품질 담당자 승인 → 공정 엔지니어 알림] 완료 (사건 종결)
 """
 
@@ -72,7 +73,7 @@ class Step:
     statuses: tuple[str, ...]
     """이 단계를 할 수 있는 상태."""
     next_status: str | None = None
-    """승인 후 상태. 편집 단계는 None."""
+    """승인 후 상태. 편집 단계와 상태를 바꾸지 않는 승인(CAPA 보고서)은 None."""
 
 
 EDIT_STEPS: dict[ReportKind, Step] = {
@@ -90,6 +91,7 @@ type ApproveAction = Literal[
     "rca.approve",
     "capa.approve",
     "effectiveness.approve",
+    "capa.report_approve",
     "completion.approve",
 ]
 
@@ -99,9 +101,10 @@ APPROVE_STEPS: dict[ApproveAction, Step] = {
     "rca.approve": Step(ROLE_QA, (RCA_REVIEW,), CAPA_WRITING),
     "capa.approve": Step(ROLE_QA, (CAPA_WRITING,), CAPA_RUNNING),
     "effectiveness.approve": Step(ROLE_QA, (CAPA_RUNNING,), COMPLETION_WRITING),
+    "capa.report_approve": Step(ROLE_QA, (COMPLETION_WRITING,)),
     "completion.approve": Step(ROLE_QA, (COMPLETION_WRITING,), CLOSED),
 }
-"""승인(발송) 단계. 상태를 next_status로 바꾼다."""
+"""승인(발송) 단계. 상태를 next_status로 바꾼다 (CAPA 보고서 승인은 상태 그대로)."""
 
 
 @dataclass(frozen=True, slots=True)

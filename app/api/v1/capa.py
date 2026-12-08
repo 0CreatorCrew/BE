@@ -69,6 +69,23 @@ async def approve_capa_report(
     return await service.approve(incident_id, profile)
 
 
+@router.post(
+    "/{incident_id}/report/approve",
+    summary="CAPA 보고서 승인 (유효성 평가가 끝난 뒤)",
+    description=(
+        "이 배치의 품질 담당자가 '완료보고서 작성 중'에서 한 번 승인한다. 조치를 시작하는 "
+        "`POST /capa/{incident_id}/approve`와 다른 승인이다. 사건 상태는 그대로이고 승인 일시"
+        "(`report_approved_at`)를 기록하며 공정 엔지니어에게 `CAPA 보고서 승인` 알림이 간다. "
+        "승인해야 완료보고서를 승인할 수 있다. 이미 승인했으면 409."
+    ),
+    responses=report_docs.responses(report_docs.WRITE),
+)
+async def approve_capa_final_report(
+    incident_id: int, profile: CurrentProfileDep, service: CapaServiceDep
+) -> CapaReportResponse:
+    return await service.approve_report(incident_id, profile)
+
+
 @router.get(
     "/{incident_id}/actions",
     summary="CAPA 조치 이행 기록 목록",

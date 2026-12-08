@@ -297,6 +297,8 @@ async def _close_851(client: AsyncClient, db: SeedDb) -> None:
     await _ok(client, "PATCH", f"{capa}/effectiveness", {"review_opinion": "재발 없음"})
     review = await _ok(client, "POST", f"{capa}/effectiveness/approve")
     assert review["status"] == wf.COMPLETION_WRITING
+    report = await _ok(client, "POST", f"{capa}/report/approve")
+    assert (report["status"], report["can_approve_report"]) == (wf.COMPLETION_WRITING, False)
     completion = f"/completion/{incident_id}"
     await _ok(client, "PATCH", completion, {
         "final_disposition": "출하 승인", "qa_review_comment": "CAPA 유효"

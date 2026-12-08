@@ -50,11 +50,15 @@ def test_approve_steps_follow_lifecycle_in_order() -> None:
         "rca.approve",
         "capa.approve",
         "effectiveness.approve",
+        "capa.report_approve",
         "completion.approve",
     ]
     assert list(wf.APPROVE_STEPS) == order
     for action in order:
         step = wf.APPROVE_STEPS[action]
+        if action == "capa.report_approve":  # 상태를 바꾸지 않는 승인
+            assert (step.statuses, step.next_status) == ((wf.COMPLETION_WRITING,), None)
+            continue
         assert step.next_status is not None
         assert all(wf.stage_of(step.next_status) > wf.stage_of(s) for s in step.statuses)
     assert wf.APPROVE_STEPS["completion.approve"].next_status == wf.CLOSED

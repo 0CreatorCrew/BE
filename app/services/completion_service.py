@@ -2,8 +2,8 @@
 
 - 초안은 유효성 평가 완료 때 만들어진다 (`EffectivenessService.approve`). 없으면 404.
 - 편집: 5절 QA 검토(최종 처분·QA 검토 의견)만. 이 배치의 품질 담당자, '완료보고서 작성 중'에서만.
-- 작성 완료: 필수 칸 확인 → QA 승인자·승인 일시 → 사건 '완료'(종결) + 공정 엔지니어에게
-  `완료보고서 승인` 알림. 이후 모든 보고서는 읽기 전용.
+- 작성 완료: CAPA 보고서 승인(아니면 409)·필수 칸 확인 → QA 승인자·승인 일시 → 사건 '완료'(종결)
+  + 공정 엔지니어에게 `완료보고서 승인` 알림. 이후 모든 보고서는 읽기 전용.
 """
 
 import logging
@@ -12,9 +12,14 @@ from collections.abc import Callable
 from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.exceptions import ReportIncompleteError, ReportInputError, ReportNotFoundError
+from app.core.exceptions import (
+    CapaConflictError,
+    ReportIncompleteError,
+    ReportInputError,
+    ReportNotFoundError,
+)
 from app.db import Database
-from app.models import CompletionReport, IncidentReport
+from app.models import CapaPlan, CompletionReport, IncidentReport
 from app.repositories.capa_repository import CapaRepository
 from app.repositories.completion_repository import CompletionRepository
 from app.repositories.incident_repository import IncidentRepository
@@ -109,6 +114,11 @@ class CompletionService:
                 incidents, incident_id, profile, _APPROVE, "완료보고서 작성 완료"
             )
             report = await self._report(session, incident_id)
+            if not _capa_report_approved(await self._capa(session).get_plan(incident_id)):
+                raise CapaConflictError(
+                    "CAPA 보고서를 승인한 뒤 완료보고서를 승인할 수 있습니다.",
+                    code="capa_report_pending",
+                )
             missing = wf.missing({f: getattr(report, f) for f in QA_FIELDS})
             if missing:
                 raise ReportIncompleteError(missing)
@@ -172,7 +182,8 @@ class CompletionService:
             status_label=documents[4].status_label,
             updated_at=incident.updated_at,
             can_edit=wf.can_do(profile, _EDIT, incident.status, **assignees),
-            can_approve=wf.can_do(profile, _APPROVE, incident.status, **assignees),
+            can_approve=_capa_report_approved(plan)
+            and wf.can_do(profile, _APPROVE, incident.status, **assignees),
             missing_fields=missing,
             documents=documents,
             sections=CompletionSections(
@@ -261,3 +272,8 @@ class CompletionService:
                 ),
             ),
         )
+
+
+def _capa_report_approved(plan: CapaPlan | None) -> bool:
+    """유효성 평가 뒤의 CAPA 보고서 승인을 마쳤는지 (`CapaService.approve_report`)."""
+    return plan is not None and plan.report_approved_at is not None
