@@ -154,7 +154,7 @@ class DemoBatchNotFoundError(NotFoundError):
 
 
 class DemoConflictError(AppError):
-    """지금 적재할 수 없는 시연 배치 (이미 있음, 앞 배치가 없음)."""
+    """지금 할 수 없는 시연 요청 (이미 적재·수행됨, 앞 배치·앞 단계가 없음)."""
 
 
 class RcaInputError(AppError):
