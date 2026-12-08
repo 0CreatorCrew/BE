@@ -100,7 +100,6 @@ EFFECTIVENESS_REPORT: NotificationType = "유효성 평가"
 CAPA_REPORT_APPROVED: NotificationType = "CAPA 보고서 승인"
 COMPLETION_APPROVED: NotificationType = "완료보고서 승인"
 RCA_REPORT: NotificationType = "RCA 보고서"
-CAPA_REPORT: NotificationType = "CAPA 보고서"
 CAPA_EXECUTED: NotificationType = "CAPA 수행 완료"
 COMPLETION_REPORT: NotificationType = "완료 보고서"
 

@@ -130,6 +130,11 @@ async def test_approve_capa_report(client: AsyncClient, database: Database) -> N
     incomplete = await client.post(f"{URL}/approve")
     assert incomplete.status_code == 422
     assert incomplete.json()["missing_fields"] == ["CA-R1-01.acceptance_criteria"]
+    for person in (seed.OTHER_QA, seed.ENGINEER):
+        await login(client, person)
+        assert (await client.post(f"{URL}/approve")).status_code == 403
+    assert await seed.notices(database) == []
+    await login(client, seed.QA)
 
     actions = [{"action_id": "CA-R1-01", "acceptance_criteria": "폐기 1만 정 이하"}]
     assert (await client.patch(URL, json={"actions": actions})).status_code == 200
@@ -156,6 +161,7 @@ async def test_approve_capa_report(client: AsyncClient, database: Database) -> N
     assert again.status_code == 409
     edit = await client.patch(URL, json={"plan_version": "v2"})
     assert edit.status_code == 409
+    assert await seed.notices(database) == [("CAPA 승인", seed.ENGINEER)]
 
 
 async def test_action_records(client: AsyncClient, database: Database) -> None:

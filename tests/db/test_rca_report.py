@@ -205,6 +205,7 @@ async def test_qa_approves_rca_report(client: AsyncClient, database: Database) -
     assert (await client.post(f"{URL}/approve")).status_code == 403
     await login(client, seed.OTHER_QA)
     assert (await client.post(f"{URL}/approve")).status_code == 403
+    assert await seed.notices(database) == []
 
     await login(client, seed.QA)
     assert (await _report(client))["can_approve"] is True
@@ -218,5 +219,7 @@ async def test_qa_approves_rca_report(client: AsyncClient, database: Database) -
     async with database.transaction() as session:
         incident = await session.get(IncidentReport, seed.INCIDENT)
         assert incident is not None and incident.status == wf.CAPA_WRITING
+    assert await seed.notices(database) == [("RCA 승인", seed.ENGINEER)]
     again = await client.post(f"{URL}/approve")
     assert again.status_code == 409
+    assert await seed.notices(database) == [("RCA 승인", seed.ENGINEER)]

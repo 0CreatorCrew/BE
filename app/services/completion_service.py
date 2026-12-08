@@ -2,7 +2,8 @@
 
 - 초안은 유효성 평가 완료 때 만들어진다 (`EffectivenessService.approve`). 없으면 404.
 - 편집: 5절 QA 검토(최종 처분·QA 검토 의견)만. 이 배치의 품질 담당자, '완료보고서 작성 중'에서만.
-- 작성 완료: 필수 칸 확인 → QA 승인자·승인 일시 → 사건 '완료'(종결). 이후 모든 보고서는 읽기 전용.
+- 작성 완료: 필수 칸 확인 → QA 승인자·승인 일시 → 사건 '완료'(종결) + 공정 엔지니어에게
+  `완료보고서 승인` 알림. 이후 모든 보고서는 읽기 전용.
 """
 
 import logging
@@ -33,9 +34,10 @@ from app.schemas.completion import (
     LinkedDocument,
 )
 from app.schemas.incident import IncidentLossItem, PersonRef
-from app.schemas.notification import TYPE_LABELS
+from app.schemas.notification import COMPLETION_APPROVED, TYPE_LABELS
 from app.services import report_workflow as wf
 from app.services.incident_report_service import actual_yield, judge
+from app.services.notification_service import notify_report
 from app.services.report_access import lock_for
 
 logger = logging.getLogger(__name__)
@@ -118,6 +120,9 @@ class CompletionService:
             await incidents.update_incident(incident_id, {"status": _APPROVE.next_status})
             await session.refresh(incident)
             await session.refresh(report)
+            await notify_report(
+                session, incident, COMPLETION_APPROVED, report.completion_no, [incident.engineer_id]
+            )
             logger.info(
                 "incident closed",
                 extra={"incident_id": incident_id, "status": _APPROVE.next_status},

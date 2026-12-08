@@ -2,7 +2,8 @@
 
 - CAPA 초안(capa_plan·capa_action)은 CAPA Agent(`capa_agent_service`)가 만든다. 초안이 없으면 404.
 - 편집·작성 완료: 이 배치의 품질 담당자, 'CAPA 보고서 작성 중'에서만.
-  작성 완료 → 계획 승인(승인자·승인일) + 'CAPA 진행 중'(조치 수행 대기).
+  작성 완료 → 계획 승인(승인자·승인일) + 'CAPA 진행 중'(조치 수행 대기) + 공정 엔지니어에게
+  `CAPA 승인` 알림.
 - 조치 수행 기록(capa_action.actual_done_date 등)은 현장에서 DB에 넣는다. 모두 들어오면
   `capa_agent_service.watch_capa_actions`가 수행 완료로 바꾸고 유효성 평가를 시작한다.
 
@@ -39,7 +40,9 @@ from app.schemas.capa import (
     LinkedCause,
 )
 from app.schemas.incident import PersonRef
+from app.schemas.notification import CAPA_APPROVED
 from app.services import report_workflow as wf
+from app.services.notification_service import notify_report
 from app.services.report_access import lock_for
 
 logger = logging.getLogger(__name__)
@@ -174,6 +177,9 @@ class CapaService:
             await incidents.update_incident(incident_id, {"status": _APPROVE.next_status})
             await session.refresh(incident)
             await session.refresh(plan)
+            await notify_report(
+                session, incident, CAPA_APPROVED, plan.capa_no, [incident.engineer_id]
+            )
             logger.info(
                 "capa report approved",
                 extra={"incident_id": incident_id, "status": _APPROVE.next_status},

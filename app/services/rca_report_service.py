@@ -3,7 +3,7 @@
 - 편집: 이 배치의 공정 엔지니어, 'RCA 보고서 작성 중'에서만. 바뀐 칸만 저장하고
   `rca_report_field_edit`에 고친 사람·일시를 남긴다 (다시 분석해도 그 칸은 덮어쓰지 않는다).
 - 보내기: 필수 칸 확인 → 'RCA 보고서 검토 중' + 이 배치의 품질 담당자에게 알림 1건 (같은 트랜잭션).
-- 승인: 이 배치의 품질 담당자 → 'CAPA 보고서 작성 중'.
+- 승인: 이 배치의 품질 담당자 → 'CAPA 보고서 작성 중' + 공정 엔지니어에게 `RCA 승인` 알림.
 
 응답의 updated_at은 사건(`incident_report.updated_at`)의 것이다 (보고서 관리 공통 규칙).
 """
@@ -23,7 +23,7 @@ from app.repositories.incident_repository import IncidentRepository
 from app.repositories.rca_repository import RcaRepository
 from app.schemas.auth import UserProfile
 from app.schemas.incident import PersonRef
-from app.schemas.notification import RCA_REPORT
+from app.schemas.notification import RCA_APPROVED, RCA_REPORT
 from app.schemas.rca_agent import CATEGORY_ORDER
 from app.schemas.rca_report import (
     FishboneCategory,
@@ -188,6 +188,9 @@ class RcaReportService:
             assert _APPROVE.next_status is not None
             await incidents.update_incident(incident_id, {"status": _APPROVE.next_status})
             await session.refresh(incident)
+            await notify_report(
+                session, incident, RCA_APPROVED, report.rca_no, [incident.engineer_id]
+            )
             logger.info(
                 "rca report approved",
                 extra={"incident_id": incident_id, "status": _APPROVE.next_status},

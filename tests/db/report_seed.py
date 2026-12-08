@@ -5,7 +5,7 @@
 
 from datetime import date, datetime, timedelta
 
-from sqlalchemy import insert, update
+from sqlalchemy import insert, select, update
 
 from app.db import Database
 from app.models import (
@@ -17,6 +17,7 @@ from app.models import (
     IncidentReport,
     ManufacturingOrder,
     MoStep,
+    Notification,
     RcaDataSource,
     RcaFiveWhy,
     RcaHypothesis,
@@ -55,6 +56,14 @@ async def prepare_incident(
             .where(IncidentReport.incident_id == INCIDENT)
             .values(status=status, engineer_id=ENGINEER, qa_id=QA, **values)
         )
+
+
+async def notices(db: Database) -> list[tuple[str, int]]:
+    """저장된 알림 (유형, 수신자), 만든 순서대로."""
+    n = Notification
+    stmt = select(n.notification_type, n.recipient_id).order_by(n.notification_id)
+    async with db.transaction() as session:
+        return [(kind, person_id) for kind, person_id in await session.execute(stmt)]
 
 
 RCA = 1

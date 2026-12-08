@@ -369,12 +369,15 @@ async def test_auto_flow_builds_the_capa_report_without_review(database: Databas
         incident = await session.get(IncidentReport, INCIDENT)
         assert incident.status == "CAPA 보고서 작성 중"  # 상태는 보고서 서비스가 바꾼다
         assert incident.updated_at > before  # 보고서 목록의 최근 갱신
-        notices = list(await session.scalars(select(Notification)))
+        notices = list(
+            await session.scalars(select(Notification).order_by(Notification.notification_id))
+        )
         assert [(n.notification_type, n.recipient_id) for n in notices] == [
-            ("CAPA 보고서", REVIEWER)
+            ("CAPA 완료", ASSIGNEE),
+            ("CAPA 완료", REVIEWER),
         ]
-        assert notices[0].title == "CAPA 보고서 작성 완료, Batch B8"
-        assert notices[0].summary.startswith("타정 CAPA-2021-0102-850 작성이 끝났습니다")
+        assert notices[0].title == "CAPA 분석 완료, Batch B8"
+        assert notices[0].summary.startswith("타정 CAPA-2021-0102-850 분석이 끝났습니다")
         assert await RcaRepository(session).has_capa_work(rca_id)  # RCA 다시 분석을 막는다
 
     # 다시 시작해도 할 일이 없다 (이미 만들어짐)
@@ -520,11 +523,15 @@ async def test_execution_records_start_the_evaluation_and_draft_the_review(
         notices = list(
             await session.execute(
                 select(Notification.notification_type, Notification.recipient_id)
-                .where(Notification.notification_type != "CAPA 보고서")
+                .where(Notification.notification_type.not_in(["CAPA 완료", "CAPA 승인"]))
                 .order_by(Notification.notification_id)
             )
         )
-    assert [tuple(n) for n in notices] == [("CAPA 수행 완료", REVIEWER), ("유효성 평가", REVIEWER)]
+    assert [tuple(n) for n in notices] == [
+        ("CAPA 수행 완료", REVIEWER),
+        ("유효성 평가", ASSIGNEE),
+        ("유효성 평가", REVIEWER),
+    ]
     assert await service.evaluate_done_actions() == []  # 한 번만
     with conflict("capa_nothing_to_write"):
         await service.start_auto(INCIDENT, QA)

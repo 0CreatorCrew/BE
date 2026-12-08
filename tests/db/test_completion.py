@@ -80,6 +80,8 @@ async def test_completion_report_closes_incident(client: AsyncClient, database: 
     await login(client, seed.ENGINEER)
     forbidden = await client.patch(URL, json={"qa_review_comment": "x"})
     assert forbidden.status_code == 403
+    assert (await client.post(f"{URL}/approve")).status_code == 403
+    assert await seed.notices(database) == []
 
     await login(client, seed.QA)
     before = body["updated_at"]
@@ -103,6 +105,7 @@ async def test_completion_report_closes_incident(client: AsyncClient, database: 
     assert again.status_code == 409
     edit = await client.patch(URL, json={"qa_review_comment": "y"})
     assert edit.status_code == 409
+    assert await seed.notices(database) == [("완료보고서 승인", seed.ENGINEER)]
 
 
 async def test_completion_not_found_before_effectiveness(
