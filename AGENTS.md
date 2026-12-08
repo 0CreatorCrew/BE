@@ -99,7 +99,7 @@ app/
 │       ├── rca.py       # RCA 시작(202)·진행·결과·근거 자료, RCA 보고서 편집·발송·승인 (/rca/{id}/report)
 │       ├── incidents.py # 보고서 목록·처리 대기 카드·라이프사이클, 발생보고서 상세·편집·승인(→ RCA 자동 시작)
 │       ├── batches.py   # 수율 대시보드 배치 카드: 공정 진행 상태·수율·양품 수·같은 주성분 로트 평균
-│       ├── campaigns.py # 수율 대시보드 상단 그래프: 제품 코드별 운영 중인 캠페인·배치 수율
+│       ├── campaigns.py # 수율 대시보드 상단 그래프(운영 중인 캠페인), 과거 이력 조회(타정 완료 배치, 3m·6m·1y·all·날짜 범위)
 │       ├── capa.py      # CAPA 보고서 편집·승인, 조치 이행 기록, 유효성 평가 (/capa/{id}…)
 │       ├── completion.py # 완료보고서 편집·작성 완료(사건 종결)
 │       ├── chat.py      # 물어보기 대화 만들기·다시 열기, 질문 POST /chat/threads/{id}/messages (SSE)
@@ -236,7 +236,7 @@ tests/
     ├── test_capa.py / test_capa_api.py # CAPA Agent — 자동 흐름·확정·유효성 평가·놓친 사건·POST /capa/{id}
     ├── test_agent_memory.py # Postgres checkpointer — 새 풀에서도 이어지는 thread, agent_memory 스키마
     ├── test_batches.py  # 배치 카드 API — 공정 상태·보류·양품 수, 로트 평균 대상·결측, 401·404
-    ├── test_campaigns.py # 운영 중인 캠페인 API — 종료·다른 제품 제외, 배치 전부·순서·상태
+    ├── test_campaigns.py # 운영 중인 캠페인 API — 종료·다른 제품 제외, 배치 전부·순서·상태 / 과거 이력 — 완료 배치만(운영 중·종료), 걸친 캠페인은 전부, 최근 완료일 기준 기간, 날짜 범위, 422
     ├── test_notifications.py # 알림 API — 부족분·ID 일치, 이상 추세+일탈 2건·재감지 무시, 읽음 1번, 수신자 분리·재연결
     ├── test_chat.py     # 물어보기 API — 대화 소유·409·제목, SSE 순서·종료, seed 값 비교, 후속 질문, 재시작 뒤 맥락
     ├── report_seed.py   # 보고서 테스트 공용 시드 (담당 엔지니어·QA, RCA·CAPA·평가 배치)
@@ -1471,6 +1471,7 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | 알림 목록·배지·읽음·실시간                   | `GET /api/v1/notifications` · `…/unread-count` · `POST …/{id}/read` · `GET …/events`(SSE) |
 | SSE 응답 만들기                            | `app.api.sse` (`sse_response`, `event`, `data`) |
 | 수율 대시보드 상단 그래프                   | `GET /api/v1/campaigns/active?product_code=` (수율 상하한은 `mo_step`, 운영 여부는 `campaign.status`) |
+| 과거 이력 조회 | `GET /api/v1/campaigns/history?product_code=&period=3m\|6m\|1y\|all` (또는 `date_from`·`date_to`). 기간 안에 완료 배치가 하나라도 있는 캠페인(운영 중·종료)의 완료 배치 전부, 기간은 가장 최근 완료일 기준 |
 | 수율 대시보드 배치 카드 | `GET /api/v1/batches/{batch_no}/card` (공정 상태는 `mo_step` + `br_step` + 열린 사건, 비교는 같은 주성분 로트 배치 평균) |
 | 라이브 시연 배치 적재·초기화 | `POST` · `DELETE /api/v1/demo/batches/851` |
 | 보고서 목록·처리 대기 카드                   | `GET /api/v1/incidents` · `…/summary` · `…/{id}/lifecycle` |

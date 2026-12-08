@@ -1,22 +1,30 @@
-"""수율 대시보드 상단 그래프: 제품 코드별 운영 중인 캠페인과 배치별 타정 수율."""
+"""수율 대시보드 그래프: 제품 코드별 캠페인(운영 중 / 과거 이력)과 배치별 타정 수율."""
 
 from collections.abc import Mapping, Sequence
+from datetime import date, timedelta
 from itertools import groupby
 from typing import Any
 
-from app.core.exceptions import ProductCodeNotFoundError
-from app.models.master import CAMPAIGN_ACTIVE
+from app.core.exceptions import CampaignInputError, ProductCodeNotFoundError
+from app.models.master import CAMPAIGN_ACTIVE, CAMPAIGN_CLOSED, Product
 from app.repositories.campaign_repository import CampaignRepository
 from app.schemas.campaign import (
     ActiveCampaign,
     ActiveCampaignResponse,
     BatchState,
     CampaignBatch,
+    CampaignHistoryResponse,
+    HistoryBatch,
+    HistoryCampaign,
+    HistoryPeriod,
 )
 from app.services.report_workflow import CLOSED
 
 YIELD_PROCESS = "타정"
 """그래프가 보여 주는 수율의 공정."""
+
+PERIOD_DAYS: dict[HistoryPeriod, int] = {"3m": 91, "6m": 182, "1y": 365}
+"""과거 이력 기간 (일 단위, 달력 달이 아님). `all`은 없음 (범위 제한 없음)."""
 
 
 def _below(row: Mapping[str, Any]) -> bool:
@@ -42,23 +50,85 @@ class CampaignService:
     def __init__(self, repository: CampaignRepository) -> None:
         self._repository = repository
 
-    async def list_active(self, product_code: str) -> ActiveCampaignResponse:
+    async def _product_batches(
+        self, product_code: str, campaign_statuses: Sequence[str]
+    ) -> tuple[Product, list[dict[str, Any]]]:
         product = await self._repository.get_product(product_code)
         if product is None:
             raise ProductCodeNotFoundError(product_code)
         rows = await self._repository.list_batches(
             product_id=product.product_id,
-            campaign_status=CAMPAIGN_ACTIVE,
+            campaign_statuses=campaign_statuses,
             process_name=YIELD_PROCESS,
             closed_status=CLOSED,
         )
+        return product, rows
+
+    async def list_active(self, product_code: str) -> ActiveCampaignResponse:
+        product, rows = await self._product_batches(product_code, (CAMPAIGN_ACTIVE,))
         return ActiveCampaignResponse(
             product_code=product.product_code,
             product_name=product.product_name,
-            campaigns=[
-                _campaign(list(group)) for _, group in groupby(rows, lambda r: r["campaign_id"])
-            ],
+            campaigns=[_campaign(g) for g in _by_campaign(rows)],
         )
+
+    async def list_history(
+        self,
+        product_code: str,
+        period: HistoryPeriod,
+        date_from: date | None = None,
+        date_to: date | None = None,
+    ) -> CampaignHistoryResponse:
+        """타정이 끝난 배치를 캠페인별로 (운영 중·종료 캠페인 모두).
+
+        범위 안에 완료된 배치가 하나라도 있는 캠페인을 골라 그 캠페인의 완료 배치를 전부 준다.
+        `date_from`·`date_to` 중 하나라도 있으면 `period` 대신 그 범위를 쓴다.
+
+        기간은 오늘이 아니라 이 제품의 가장 최근 타정 완료일에서 거슬러 올라간다
+        (과거 데이터도 보이게).
+        """
+        if date_from and date_to and date_from > date_to:
+            raise CampaignInputError("시작일이 종료일보다 늦습니다")
+        # ponytail: 제품의 배치를 전부 읽어 Python에서 거른다. 수천 건이 되면 SQL where로
+        product, rows = await self._product_batches(
+            product_code, (CAMPAIGN_ACTIVE, CAMPAIGN_CLOSED)
+        )
+        rows = [r for r in rows if r["work_end"] is not None]
+        if date_from is None and date_to is None and period != "all" and rows:
+            date_to = max(r["work_end"] for r in rows).date()
+            date_from = date_to - timedelta(days=PERIOD_DAYS[period])
+        # 범위에 완료된 배치가 하나라도 있는 캠페인은 완료 배치를 전부 보여 준다
+        lo, hi = date_from or date.min, date_to or date.max
+        hit = {r["campaign_id"] for r in rows if lo <= r["work_end"].date() <= hi}
+        rows = [r for r in rows if r["campaign_id"] in hit]
+        groups = _by_campaign(rows)
+        groups.sort(key=lambda g: max(r["work_end"] for r in g), reverse=True)
+        return CampaignHistoryResponse(
+            product_code=product.product_code,
+            product_name=product.product_name,
+            date_from=date_from,
+            date_to=date_to,
+            batch_count=len(rows),
+            campaigns=[_history_campaign(g) for g in groups],
+        )
+
+
+def _by_campaign(rows: Sequence[Mapping[str, Any]]) -> list[list[Mapping[str, Any]]]:
+    """캠페인 순으로 정렬된 행을 캠페인별로 묶는다."""
+    return [list(g) for _, g in groupby(rows, lambda r: r["campaign_id"])]
+
+
+def _history_campaign(rows: Sequence[Mapping[str, Any]]) -> HistoryCampaign:
+    """과거 이력 카드 하나. `rows`는 작업 시작순이고 비어 있지 않다."""
+    limits = [r["yield_lower_limit"] for r in rows if r["yield_lower_limit"] is not None]
+    return HistoryCampaign(
+        campaign_id=rows[0]["campaign_id"],
+        campaign_no=rows[0]["campaign_no"],
+        status=rows[0]["campaign_status"],
+        yield_lower_limit=limits[-1] if limits else None,
+        batch_count=len(rows),
+        batches=[HistoryBatch.model_validate(r) for r in rows],
+    )
 
 
 def _campaign(rows: Sequence[Mapping[str, Any]]) -> ActiveCampaign:
