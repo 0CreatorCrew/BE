@@ -97,7 +97,7 @@ app/
 │   └── v1/
 │       ├── router.py    # api_router — 도메인 라우터를 여기서 include (prefix /api/v1)
 │       ├── rca.py       # RCA 시작(202)·진행·결과·근거 자료, RCA 보고서 편집·발송·승인 (/rca/{id}/report)
-│       ├── incidents.py # 보고서 목록·처리 대기 카드·라이프사이클, 발생보고서 상세·편집·승인(→ RCA 자동 시작)
+│       ├── incidents.py # 보고서 목록·목록 변경 SSE·처리 대기 카드·라이프사이클, 발생보고서 상세·편집·승인(→ RCA 자동 시작)
 │       ├── batches.py   # 수율 대시보드 배치 카드: 공정 진행 상태·수율·양품 수·같은 주성분 로트 평균
 │       ├── campaigns.py # 수율 대시보드 상단 그래프(운영 중인 캠페인), 과거 이력 조회(타정 완료 배치, 3m·6m·1y·all·날짜 범위)
 │       ├── capa.py      # CAPA 보고서 편집·승인, 조치 이행 기록, 유효성 평가 (/capa/{id}…)
@@ -117,6 +117,7 @@ app/
 │   ├── report_workflow.py # 보고서 상태 전이·역할·담당자 규칙, 문서 상태 문구 (순수 모듈, I/O 없음)
 │   ├── report_access.py # lock_for — 잠금 → 404 → 403 → 409(상태) 공용 진입점
 │   ├── incident_service.py # 보고서 목록·카드·라이프사이클 (요청 단위 세션)
+│   ├── incident_watch_service.py # 보고서 목록 변경 구독 (DB 폴링, 목록 행 비교)
 │   ├── incident_report_service.py # 발생보고서 상세·편집·승인 → 커밋 뒤 RcaService.start
 │   ├── rca_report_service.py # RCA 보고서 편집(편집 기록)·품질 담당자 발송(알림)·승인
 │   ├── demo_service.py  # 라이브 시연: CSV → 배치 기록, 일탈 판정·초안·알림(한 트랜잭션), CAPA 조치 수행, 파생 데이터 전체 삭제
@@ -190,7 +191,7 @@ app/
 │   ├── chat.py          # 물어보기 DTO (ChatSessionMemory·ChatFocus·InterestBatch, ChatResult, ChatIssue, 대화 ChatThread*, SSE ChatStreamEvent)
 │   ├── chat_agent.py    # Chat 그래프 내부 모델 (LLM 구조화 출력 ChatPlan, 확정 대상 ChatTargets)
 │   ├── notification.py  # 알림 DTO (YieldEventRequest, NotificationItem·YieldDetail·NotificationTarget, SSE NotificationStreamEvent)
-│   ├── incident.py      # 보고서 목록·카드·라이프사이클, 발생보고서, 공용 ReportUpdate(저장 요청)
+│   ├── incident.py      # 보고서 목록(화면 상태 DisplayStatus)·변경 이벤트·카드·라이프사이클, 발생보고서, 공용 ReportUpdate(저장 요청)
 │   ├── rca_report.py    # RCA 보고서 (ReportField: editable | edited | locked)
 │   ├── demo.py          # 시연 배치 적재·삭제·조치 수행 응답
 │   ├── batch.py         # 배치 카드 (BatchStep, CurrentStep, LotComparison)
@@ -240,6 +241,7 @@ tests/
     ├── test_notifications.py # 알림 API — 부족분·ID 일치, 이상 추세+일탈 2건·재감지 무시, 읽음 1번, 수신자 분리·재연결
     ├── test_chat.py     # 물어보기 API — 대화 소유·409·제목, SSE 순서·종료, seed 값 비교, 후속 질문, 재시작 뒤 맥락
     ├── report_seed.py   # 보고서 테스트 공용 시드 (담당 엔지니어·QA, RCA·CAPA·평가 배치)
+    ├── test_incident_events.py # 목록 변경 SSE — 상태·생성·삭제·RCA 실패·CAPA 초안, 남의 사건, 재연결
     ├── test_incidents.py / test_incident_report.py / test_rca_report.py # 목록·발생보고서·RCA 보고서
     ├── test_capa_report.py / test_effectiveness.py # CAPA·조치 이행 기록·유효성 평가
     └── test_completion.py # 완료보고서 + 발생 승인부터 종결까지 전체 흐름(test_full_lifecycle)
@@ -812,6 +814,17 @@ GET  /notifications/events      SSE (DB 폴링, Last-Event-ID → after_id → �
   **역할만으로는 안 된다** — 그 배치의 담당자(`incident_report.engineer_id`/`qa_id`)여야 한다. 담당자가 NULL이면 아무도 못 한다(403).
   배치 담당자는 제조지시(`manufacturing_order.engineer_id`/`qa_id`)에 있고, 발생보고서를 만드는 쪽(수율 감지, 시연 데이터)이 사건으로 복사한다.
 - 목록(`GET /incidents`)은 내가 담당자인 사건만 보인다. 조회(GET)는 로그인만, 저장·승인은 역할 + 담당자.
+- **화면 상태 7개**: 목록 응답·필터의 `display_status`는 저장된 상태 9개를 묶은 값이다 (`wf.DISPLAY_STATUSES`, `wf.display_status`).
+  저장하지 않고 조회할 때 만들며, 권한·전이는 `status`로만 판단한다. `RCA 보고서 검토 중`처럼 이름이 같아도 범위가 다르다
+  (화면 상태는 `RCA 보고서 작성 중`도 포함). 진행 순서는 `CAPA 보고서 검토 중` → `CAPA 진행 중`.
+
+### 목록 변경 구독 (SSE) — `app/services/incident_watch_service.py`
+- `GET /incidents/events`: 연결 직후(재연결 포함) 1번, 이후 내 목록이 바뀔 때마다 내용 없는 `incidents` 이벤트. 화면은 받을 때마다
+  `GET /incidents`·`/incidents/summary`를 다시 조회한다. 목록은 필터·정렬·페이지에 따라 달라 이벤트에 행을 싣지 않는다.
+- `INCIDENT_POLL_SECONDS`마다 짧은 트랜잭션으로 내 사건의 목록 행 전부(`IncidentRepository.list_assigned`)를 읽어 이전과 비교한다.
+  `updated_at`만 보면 RCA 실패(실행 상태만 바뀜)와 사건 삭제를 놓친다. 목록에 보이는 값을 늘리면 `_rows()`에 넣는다.
+- 비교 기준은 첫 이벤트 **전에** 읽는다. 나중에 읽으면 화면이 목록을 조회한 뒤 기준을 읽기 전의 변경이 빠진다.
+- ping·10분 제한은 `background.watch_snapshots`를 RCA 진행 SSE와 같이 쓴다. `[DONE]`은 없다.
 
 ### 저장·승인 규칙
 - **최신본 하나**: 보고서는 사건마다 1행이고 저장은 그 행을 덮어쓴다 (이력 없음). 응답의 `updated_at` = `incident_report.updated_at`
@@ -847,6 +860,7 @@ GET  /notifications/events      SSE (DB 폴링, Last-Event-ID → after_id → �
 - `tests/test_report_workflow.py` — 전이·역할·담당자·문서 상태 문구, 요청에 version 없음 (DB 불필요).
 - `tests/db/report_seed.py` — 담당 엔지니어(11)·다른 엔지니어(12)·QA(21)·다른 QA(22), RCA·CAPA·평가 배치 시드.
 - `tests/db/test_{incidents,incident_report,rca_report,capa_report,effectiveness,completion}.py` — 보고서마다 404·403·409(상태·중복 승인)·422.
+- `tests/db/test_incident_events.py` — 목록 변경 SSE. `service.watch` 직접 소비.
 - `tests/db/test_completion.py::test_full_lifecycle` — 발생 승인 → RCA(대본 그래프) → 발송·알림 → 승인 → CAPA → 유효성 평가 → 종결.
 
 ## Demo (라이브 시연) — `app/services/demo_service.py`, `app/api/v1/demo.py`
@@ -872,7 +886,7 @@ SSE는 HTTP 표현 형식이라 **api 레이어에서만** 만든다. 레이어�
 | 레이어 | 공용 지점 | 하는 일 |
 |---|---|---|
 | agents | `app/agents/progress.py` | `emit_step`(진행)·`emit_answer`(결정적 답 조각) custom 이벤트, `SKIP_STREAM_TAG`(답이 아닌 LLM 호출). SSE를 모른다 |
-| services | 이벤트 스키마 (`ChatStreamEvent`, `RcaProgressEvent`, `NotificationStreamEvent`, `StreamEvent`) | Pydantic 이벤트만 내보낸다. SSE 문자열·헤더·`fastapi`를 import하지 않는다 |
+| services | 이벤트 스키마 (`ChatStreamEvent`, `RcaProgressEvent`, `NotificationStreamEvent`, `IncidentListEvent`, `StreamEvent`) | Pydantic 이벤트만 내보낸다. SSE 문자열·헤더·`fastapi`를 import하지 않는다 |
 | api | `app/api/sse.py` | `sse.data(...)`·`sse.event(name, ..., id=)`·`retry()`·`PING`·`DONE`·`sse_response(lines)`(헤더 포함)·`response_doc(...)` |
 
 - 라우터끼리 SSE 도우미를 import하지 않는다 (`from app.api.v1.rca import _progress_sse` ✗). 공용은 `app.api.sse`에 둔다.
@@ -1487,6 +1501,7 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | 라이브 시연 CAPA 조치 수행 | `POST /api/v1/demo/batches/851/actions/CA` · `…/PA` |
 | 유효성 평가 저장·승인 | `PATCH /api/v1/capa/{id}/effectiveness` · `POST …/effectiveness/approve` |
 | 보고서 목록·처리 대기 카드                   | `GET /api/v1/incidents` · `…/summary` · `…/{id}/lifecycle` |
+| 보고서 목록 자동 갱신                        | `GET /api/v1/incidents/events`(SSE) → 목록·카드 다시 조회 |
 | 보고서 저장·승인 권한·상태 검사               | `report_access.lock_for(...)` (역할 + 배치 담당자 + 진행 상태) |
 | 보고서 상태 전이 규칙                        | `report_workflow.EDIT_STEPS` / `APPROVE_STEPS` |
 | 스트리밍 라우트의 DB 세션                   | `FunctionDbSessionDep` (`scope="function"`) |
