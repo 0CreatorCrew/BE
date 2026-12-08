@@ -24,12 +24,14 @@ type NotificationType = Literal[
     "RCA 보고서",
     "CAPA 보고서",
     "CAPA 수행 완료",
+    "유효성 평가",
     "완료 보고서",
 ]
-"""알림 저장값. 수율 감지 2종(→ 공정 엔지니어·품질 담당자) + 진행 알림 5종:
+"""알림 저장값. 수율 감지 2종(→ 공정 엔지니어·품질 담당자) + 진행 알림 6종:
 `RCA 완료`(RCA Agent 분석 끝 → 공정 엔지니어·품질 담당자), `RCA 보고서`(공정 엔지니어가 작성 완료
 → 품질 담당자), `CAPA 보고서`(CAPA Agent가 만듦 → 품질 담당자), `CAPA 수행 완료`(조치 수행 기록이
-모두 들어옴 → 품질 담당자), `완료 보고서`(CAPA Agent 유효성 평가 끝 → 품질 담당자)."""
+모두 들어옴 → 품질 담당자), `유효성 평가`(CAPA Agent가 평가 초안을 씀 → 품질 담당자),
+`완료 보고서`(품질 담당자가 유효성 평가를 승인 → 품질 담당자)."""
 
 TYPE_LABELS: dict[str, str] = {
     "수율 일탈": "수율 일탈",
@@ -38,6 +40,7 @@ TYPE_LABELS: dict[str, str] = {
     "RCA 보고서": "RCA 보고서 작성 완료",
     "CAPA 보고서": "CAPA 보고서 작성 완료",
     "CAPA 수행 완료": "CAPA 수행 완료",
+    "유효성 평가": "유효성 평가 초안 작성 완료",
     "완료 보고서": "유효성 평가 완료",
 }
 """화면 이름. 저장값 `수율 이상`은 화면에서 `이상 추세`로 보인다."""
@@ -47,6 +50,7 @@ REPORT_SUMMARIES: dict[str, str] = {
     "RCA 보고서": "{process} {doc} 작성이 끝났습니다. 검토·승인해 주세요",
     "CAPA 보고서": "{process} {doc} 작성이 끝났습니다. 검토·승인해 주세요",
     "CAPA 수행 완료": "{process} {doc} 조치 수행이 모두 끝났습니다. 유효성 평가를 시작합니다",
+    "유효성 평가": "{process} {doc} 유효성 평가 초안이 작성됐습니다. 검토·승인해 주세요",
     "완료 보고서": "{process} {doc} 유효성 평가가 끝났습니다. 완료 보고서를 승인해 주세요",
 }
 """진행 알림 한 줄 요약 ({process} 공정 이름, {doc} 문서 번호)."""
@@ -58,6 +62,7 @@ TARGET_REPORTS: dict[str, ReportKind] = {
     "RCA 보고서": "rca",
     "CAPA 보고서": "capa",
     "CAPA 수행 완료": "capa",
+    "유효성 평가": "effectiveness",
     "완료 보고서": "completion",
 }
 """알림 버튼이 여는 보고서."""
@@ -67,6 +72,7 @@ RCA_DONE: NotificationType = "RCA 완료"
 RCA_REPORT: NotificationType = "RCA 보고서"
 CAPA_REPORT: NotificationType = "CAPA 보고서"
 CAPA_EXECUTED: NotificationType = "CAPA 수행 완료"
+EFFECTIVENESS_REPORT: NotificationType = "유효성 평가"
 COMPLETION_REPORT: NotificationType = "완료 보고서"
 
 
@@ -121,8 +127,8 @@ class NotificationTarget(BaseModel):
         )
     )
     report: ReportKind | None = Field(
-        description="알림 버튼이 여는 보고서 (incident | rca | capa | completion). "
-        "경로는 incident_id로 만든다"
+        description="알림 버튼이 여는 보고서 "
+        "(incident | rca | capa | effectiveness | completion). 경로는 incident_id로 만든다"
     )
 
 

@@ -286,6 +286,11 @@ async def _close_851(
     review = await _ok(client, "GET", f"{capa}/effectiveness")
     after = [p["batch_no"] for p in review["yield_chart"] if p["phase"] == "조치 후"]
     assert after == ["852"]
+    assert (review["status"], review["can_approve"]) == (wf.CAPA_RUNNING, True)
+    assert review["missing_fields"] == ["review_opinion"]  # 나머지는 Agent 초안
+    await _ok(client, "PATCH", f"{capa}/effectiveness", {"review_opinion": "재발 없음"})
+    review = await _ok(client, "POST", f"{capa}/effectiveness/approve")
+    assert review["status"] == wf.COMPLETION_WRITING
     completion = f"/completion/{incident_id}"
     await _ok(client, "PATCH", completion, {
         "final_disposition": "출하 승인", "qa_review_comment": "CAPA 유효"
