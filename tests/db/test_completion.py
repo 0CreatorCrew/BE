@@ -146,7 +146,7 @@ async def test_full_lifecycle(client: AsyncClient, database: Database) -> None:
     # 3. 품질 담당자: 알림 확인 → RCA 승인
     await login(client, seed.QA)
     notices = (await client.get("/api/v1/notifications")).json()["items"]
-    assert [n["notification_type"] for n in notices] == ["RCA 보고서", "RCA 완료"]
+    assert [n["notification_type"] for n in notices] == ["RCA 완료"]
     report = await _ok(client, "POST", f"{rca}/approve")
     assert report["status"] == wf.CAPA_WRITING
 
@@ -172,11 +172,6 @@ async def test_full_lifecycle(client: AsyncClient, database: Database) -> None:
     )
     review = await _ok(client, "POST", f"{capa}/effectiveness/approve")
     assert review["status"] == wf.COMPLETION_WRITING
-    [notice] = (await client.get("/api/v1/notifications", params={"limit": 1})).json()["items"]
-    assert (notice["notification_type"], notice["target"]["report"]) == (
-        "완료 보고서",
-        "completion",
-    )
 
     # 6. 완료보고서 작성 완료 → 사건 종결
     closing = await _ok(

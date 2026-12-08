@@ -372,3 +372,30 @@ async def test_recipient_defaults_to_batch_engineer(
 
     explicit = await _notify(client, _event(recipient_ids=[B]))
     assert [n["recipient_id"] for n in explicit["notifications"]] == [B]
+
+
+async def test_stored_notifications_of_stopped_types_are_still_listed(
+    client: AsyncClient, database: Database
+) -> None:
+    """더 만들지 않는 유형도 이미 저장된 알림은 목록과 SSE로 읽힌다."""
+    await _prepare(database)
+    stopped = ["RCA 보고서", "CAPA 보고서", "CAPA 수행 완료", "완료 보고서"]
+    async with database.transaction() as session:
+        for kind in stopped:
+            session.add(
+                Notification(
+                    notification_type=kind,
+                    title=f"{kind}, Batch B8",
+                    summary="예전 알림",
+                    recipient_id=A,
+                    order_id=FOCUS_ORDER,
+                    step_no=TABLETING,
+                )
+            )
+            await session.flush()
+
+    body = await _list(client, A)
+    assert [n["notification_type"] for n in reversed(body["items"])] == stopped
+    async with aclosing(await _service(database).watch(A, after_id=0)) as stream:
+        for kind in stopped:
+            assert (await _next_event(stream)).content.notification_type == kind

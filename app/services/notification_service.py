@@ -4,12 +4,12 @@
   만들거나 지우지 않는다. 같은 수신자·배치·공정·유형 알림은 1건(`notification_dedup_key`)이라, 같은
   감지 결과를 다시 받거나 RCA를 다시 실행해도 건수와 읽음 상태가 그대로다. 이상 추세 → 수율 일탈은
   유형이 달라 2건.
-- 진행 알림은 각 단계가 `notify_report`로 만든다 (수신자마다 사건당 유형별 1건):
-  RCA 분석 끝(`RCA 완료`, 공정 엔지니어·품질 담당자, `RcaService`) → RCA 보고서 작성 완료
-  (`RCA 보고서`, 품질 담당자, `RcaReportService.submit`) → CAPA 보고서 작성 완료(`CAPA 보고서`)
-  → 조치 수행 완료(`CAPA 수행 완료`) → 유효성 평가 초안(`유효성 평가`) (품질 담당자,
-  `CapaAgentService`) → 유효성 평가 승인(`완료 보고서`, 품질 담당자, `EffectivenessService`).
-  버튼이 열 보고서는 `target.report`.
+- 진행 알림은 각 단계가 상태 변경과 같은 트랜잭션에서 `notify_report`로 만든다 (수신자마다 사건당
+  유형별 1건). Agent 작업이 끝나면 공정 엔지니어·품질 담당자에게, 품질 담당자가 승인하면 공정
+  엔지니어에게만 보낸다: `RCA 완료`(`RcaService`) → `RCA 승인`(`RcaReportService.approve`)
+  → `CAPA 완료`(`CapaAgentService`) → `CAPA 승인`(`CapaService.approve`) → `유효성 평가`
+  (`CapaAgentService`) → `완료보고서 승인`(`CompletionService.approve`). 버튼이 열 보고서는
+  `target.report`.
 - 읽음: 지금 확인하기·수율 대시보드에서 보기로 배치를 열 때 `read_at`을 처음 한 번 기록한다.
   나중에 보기·알림 센터 닫기는 API를 부르지 않는다. 종 배지 = 미읽음 건수.
 - 실시간: 알림을 DB에 커밋한 뒤, 구독은 DB를 폴링해 그 수신자의 새 알림을 보낸다 (RCA 진행 SSE와

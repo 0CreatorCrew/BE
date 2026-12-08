@@ -7,7 +7,6 @@ from sqlalchemy import delete, select
 from app.db import Database
 from app.models import (
     IncidentReport,
-    Notification,
     RcaReport,
     RcaReportFieldEdit,
     RcaRootCause,
@@ -156,28 +155,12 @@ async def test_submit_notifies_only_assigned_qa(client: AsyncClient, database: D
     async with database.transaction() as session:
         report = await session.scalar(select(RcaReport))
         assert report is not None and report.ended_at is not None
-        rows = list(await session.scalars(select(Notification)))
-    assert [(n.recipient_id, n.notification_type) for n in rows] == [(seed.QA, "RCA 보고서")]
-    await login(client, seed.QA)
-    [item] = (await client.get("/api/v1/notifications")).json()["items"]
-    assert item["target"]["incident_id"] == seed.INCIDENT
-    assert item["popup_title"] == f"Batch {item['target']['batch_no']} RCA 보고서 작성 완료"
-    await login(client, seed.ENGINEER)
+    assert await seed.notices(database) == []  # 보내기는 알림을 만들지 않는다
 
     again = await client.post(f"{URL}/submit")
     assert again.status_code == 409
     edit = await client.patch(URL, json={"fields": {"limitations": "x"}})
     assert edit.status_code == 409
-
-    # 품질 담당자는 알림 센터에서 받는다. 배치를 맡지 않은 품질 담당자에게는 없음
-    await login(client, seed.QA)
-    items = (await client.get("/api/v1/notifications")).json()["items"]
-    assert [(i["type_label"], i["target"]["batch_no"]) for i in items] == [
-        ("RCA 보고서 작성 완료", "B8")
-    ]
-    assert items[0]["yield_detail"] is None
-    await login(client, seed.OTHER_QA)
-    assert (await client.get("/api/v1/notifications")).json()["items"] == []
 
 
 async def test_submit_without_root_causes(client: AsyncClient, database: Database) -> None:
@@ -195,7 +178,7 @@ async def test_submit_without_root_causes(client: AsyncClient, database: Databas
     async with database.transaction() as session:
         incident = await session.get(IncidentReport, seed.INCIDENT)
         assert incident is not None and incident.status == wf.RCA_WRITING
-        assert list(await session.scalars(select(Notification))) == []
+    assert await seed.notices(database) == []
 
 
 @pytest.mark.usefixtures("fake_registry")  # 승인 뒤 자동 시작: CAPA 에이전트 없음 → 로그만
@@ -220,6 +203,15 @@ async def test_qa_approves_rca_report(client: AsyncClient, database: Database) -
         incident = await session.get(IncidentReport, seed.INCIDENT)
         assert incident is not None and incident.status == wf.CAPA_WRITING
     assert await seed.notices(database) == [("RCA 승인", seed.ENGINEER)]
+    # 공정 엔지니어는 알림 센터에서 받는다. 배치를 맡지 않은 공정 엔지니어에게는 없음
+    await login(client, seed.ENGINEER)
+    [item] = (await client.get("/api/v1/notifications")).json()["items"]
+    assert item["popup_title"] == "Batch B8 RCA 보고서 승인 완료"
+    assert (item["target"]["incident_id"], item["target"]["report"]) == (seed.INCIDENT, "rca")
+    assert item["yield_detail"] is None
+    await login(client, seed.OTHER_ENGINEER)
+    assert (await client.get("/api/v1/notifications")).json()["items"] == []
+    await login(client, seed.QA)
     again = await client.post(f"{URL}/approve")
     assert again.status_code == 409
     assert await seed.notices(database) == [("RCA 승인", seed.ENGINEER)]

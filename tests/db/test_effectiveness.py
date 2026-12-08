@@ -7,7 +7,7 @@ from httpx import AsyncClient
 from sqlalchemy import select, update
 
 from app.db import Database
-from app.models import CapaAgentRun, CapaEffectivenessReview, CompletionReport, Notification
+from app.models import CapaAgentRun, CapaEffectivenessReview, CompletionReport
 from app.services import report_workflow as wf
 from tests.db import report_seed as seed
 from tests.db.accounts import login
@@ -121,7 +121,6 @@ async def test_save_and_approve_review(client: AsyncClient, database: Database) 
     async with database.transaction() as session:
         report = await session.scalar(select(CompletionReport))
         review = await session.get(CapaEffectivenessReview, seed.CAPA)
-        notices = list(await session.scalars(select(Notification)))
     assert report is not None
     assert (report.writer_id, report.final_disposition, report.qa_approved_at) == (
         seed.QA,
@@ -129,7 +128,7 @@ async def test_save_and_approve_review(client: AsyncClient, database: Database) 
         None,
     )
     assert review is not None and review.review_opinion == "합격기준 충족, 재발 없음"
-    assert [(n.notification_type, n.recipient_id) for n in notices] == [("완료 보고서", seed.QA)]
+    assert await seed.notices(database) == []  # 유효성 평가 승인은 알림을 만들지 않는다
 
     again = await client.post(f"{URL}/approve")
     assert again.status_code == 409

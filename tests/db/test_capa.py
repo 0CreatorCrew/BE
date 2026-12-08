@@ -499,10 +499,8 @@ async def test_execution_records_start_the_evaluation_and_draft_the_review(
     with conflict("capa_actions_pending"):  # 다시 시작 API로도 시작하지 않는다
         await service.start_auto(INCIDENT, QA)
     assert await service.start_evaluation(INCIDENT) is False
-    async with database.transaction() as session:  # 일부만 수행됐으면 완료·알림도 없다
+    async with database.transaction() as session:  # 일부만 수행됐으면 완료로 바꾸지 않는다
         assert set(await session.scalars(select(CapaAction.status))) == {"미착수"}
-        types = await session.scalars(select(Notification.notification_type))
-        assert "CAPA 수행 완료" not in set(types)
     await record_execution(database)
 
     assert await service.evaluate_done_actions() == [INCIDENT]
@@ -528,7 +526,6 @@ async def test_execution_records_start_the_evaluation_and_draft_the_review(
             )
         )
     assert [tuple(n) for n in notices] == [
-        ("CAPA 수행 완료", REVIEWER),
         ("유효성 평가", ASSIGNEE),
         ("유효성 평가", REVIEWER),
     ]

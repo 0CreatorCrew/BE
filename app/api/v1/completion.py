@@ -48,8 +48,8 @@ async def update_completion_report(
     summary="완료보고서 작성 완료 → 사건 종결",
     description=(
         "최종 처분 상태·QA 검토 의견이 비어 있으면 422와 `missing_fields`. QA 승인자·승인 "
-        "일시를 기록하고 사건을 '완료'로 종결한다. 이후 모든 보고서는 읽기 전용. "
-        "이미 종결했으면 409."
+        "일시를 기록하고 사건을 '완료'로 종결하며, 공정 엔지니어에게 `완료보고서 승인` 알림이 "
+        "간다. 이후 모든 보고서는 읽기 전용. 이미 종결했으면 409."
     ),
     responses=report_docs.responses(report_docs.WRITE),
 )

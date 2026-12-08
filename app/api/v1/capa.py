@@ -57,9 +57,9 @@ async def update_capa_report(
     summary="CAPA 보고서 작성 완료 (품질 담당자 승인)",
     description=(
         "조치가 1건 이상이고 조치 칸이 모두 채워져 있어야 한다(아니면 422와 `missing_fields`). "
-        "계획 승인자·승인일을 기록하고 'CAPA 진행 중'(조치 수행 대기)으로 바꾼다. 조치 수행 "
-        "기록이 모두 들어오면 수행 완료 알림과 함께 CAPA Agent가 유효성 평가를 시작한다. "
-        "이미 승인했으면 409."
+        "계획 승인자·승인일을 기록하고 'CAPA 진행 중'(조치 수행 대기)으로 바꾸며, 공정 "
+        "엔지니어에게 `CAPA 승인` 알림이 간다. 조치 수행 기록이 모두 들어오면 CAPA Agent가 "
+        "유효성 평가를 시작한다. 이미 승인했으면 409."
     ),
     responses=report_docs.responses(report_docs.WRITE),
 )
@@ -137,7 +137,7 @@ async def update_effectiveness(
     description=(
         "끝나지 않은 조치가 있으면 409(`capa_actions_pending`), CAPA Agent가 평가를 작성 중이면 "
         "409(`capa_running`). 평가 의견·종합 판정이 비어 있으면 422와 `missing_fields`. 승인하면 "
-        "'완료보고서 작성 중'이 되고 완료보고서 초안(CR-…)과 `완료 보고서` 알림이 만들어진다. "
+        "'완료보고서 작성 중'이 되고 완료보고서 초안(CR-…)이 만들어진다. "
         "이미 승인했으면 409."
     ),
     responses=report_docs.responses(report_docs.WRITE),

@@ -65,10 +65,6 @@ REPORT_SUMMARIES: dict[str, str] = {
     "유효성 평가": "{process} {doc} 조치 후 유효성 평가가 끝났습니다. 평가 결과를 확인해 주세요",
     "CAPA 보고서 승인": "{process} {doc} CAPA 보고서가 승인됐습니다",
     "완료보고서 승인": "{process} {doc} 완료보고서가 승인되어 사건이 종결됐습니다",
-    "RCA 보고서": "{process} {doc} 작성이 끝났습니다. 검토·승인해 주세요",
-    "CAPA 보고서": "{process} {doc} 작성이 끝났습니다. 검토·승인해 주세요",
-    "CAPA 수행 완료": "{process} {doc} 조치 수행이 모두 끝났습니다. 유효성 평가를 시작합니다",
-    "완료 보고서": "{process} {doc} 유효성 평가가 끝났습니다. 완료 보고서를 승인해 주세요",
 }
 """진행 알림 한 줄 요약 ({process} 공정 이름, {doc} 문서 번호).
 
@@ -99,9 +95,6 @@ CAPA_APPROVED: NotificationType = "CAPA 승인"
 EFFECTIVENESS_REPORT: NotificationType = "유효성 평가"
 CAPA_REPORT_APPROVED: NotificationType = "CAPA 보고서 승인"
 COMPLETION_APPROVED: NotificationType = "완료보고서 승인"
-RCA_REPORT: NotificationType = "RCA 보고서"
-CAPA_EXECUTED: NotificationType = "CAPA 수행 완료"
-COMPLETION_REPORT: NotificationType = "완료 보고서"
 
 
 class YieldEventRequest(BaseModel):

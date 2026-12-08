@@ -218,10 +218,9 @@ async def test_851_from_alert_to_rca_approval(
 
     await _login(client, "qa")
     notices = await _ok(client, "GET", "/notifications")
-    assert notices["unread_count"] == 3
+    assert notices["unread_count"] == 2
     titles = [n["title"] for n in notices["items"] if not n["read"]]  # 최신순
     assert titles == [
-        "RCA 보고서 작성 완료, Batch 851",
         "RCA 보고서 작성 완료, Batch 851",
         "수율 일탈, Batch 851",
     ]

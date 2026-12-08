@@ -366,7 +366,7 @@ async def test_perform_actions_starts_the_evaluation_after_both_types(
     notices = (await client.get("/api/v1/notifications")).json()["items"]
     assert [(n["notification_type"], n["target"]["report"]) for n in notices[:2]] == [
         ("유효성 평가", "effectiveness"),
-        ("CAPA 수행 완료", "capa"),
+        ("CAPA 완료", "capa"),
     ]
 
 
