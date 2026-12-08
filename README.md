@@ -367,7 +367,7 @@ data: {"type":"notification","content":{"notification_id":3,"recipient_id":7,"ty
 - 보고서는 사건마다 최신본 하나만 저장합니다. 응답의 `updated_at`은 사건의 최근 갱신 일시(표시용)이며 요청에 보내지 않습니다.
 - 오류: 401 미로그인, 403 역할·담당자 아님, 404 없는 사건·보고서, 409 상태가 맞지 않음·중복 승인,
   422 입력 오류·필수 칸 누락(body `missing_fields`).
-- RCA 실패: 승인은 RCA를 시작하고 바로 202를 주므로, 분석 실패는 `GET /api/v1/rca/{id}/events`(또는 `/progress`)의
+- RCA 실패: 승인은 RCA를 시작하고 바로 202를 주므로, 분석 실패는 `GET /api/v1/rca/{id}/events`(SSE)의
   `run.status`가 `failed`·`cancelled`인지로 압니다. 이때 승인 API에 같은 요청을 다시 보내면 RCA만 다시 시작합니다.
   실행 중이면 409 `rca_running`이므로 진행 화면으로 연결합니다. 원인이 남아 있으면 또 실패하므로 자동으로 반복 호출하지 않습니다.
 - 사건마다 `engineer_id`·`qa_id`가 있어야 합니다 (비어 있으면 아무도 저장·승인할 수 없음).

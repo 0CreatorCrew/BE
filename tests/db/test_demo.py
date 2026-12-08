@@ -414,13 +414,12 @@ async def test_delete_stops_running_rca(
         await _login(client, "pro")
         incident_id = (await _load(client))["incident_id"]
         await _ok(client, "POST", f"/incidents/{incident_id}/approve")
-        progress = await _ok(client, "GET", f"/rca/{incident_id}/progress")
-        assert progress["run"]["status"] == "running"
+        assert [t for t in asyncio.all_tasks() if t.get_name() == f"rca:{incident_id}"]
 
         assert (await client.delete(f"{URL}/851")).status_code == 200
         assert not [t for t in asyncio.all_tasks() if t.get_name() == f"rca:{incident_id}"]
         assert _all_rows(seed_db) == before
-        assert (await client.get(f"/api/v1/rca/{incident_id}/progress")).status_code == 404
+        assert (await client.get(f"/api/v1/rca/{incident_id}/events")).status_code == 404
     finally:
         app.dependency_overrides.pop(get_agent_registry, None)
 

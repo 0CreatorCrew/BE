@@ -529,9 +529,8 @@ POST /api/v1/rca/{incident_id}  → RcaService.start  [tx] incident FOR UPDATE, 
   rca_runs.spawn(_execute)       [tx] build_context → AgentService.run_state("rca", {rca_context: ctx})
                                    └ emit_step 이벤트마다 [tx] rca_agent_run.steps에 append
                                  [tx] 결과 저장 + run done + incident 'RCA 보고서 작성 중'
-GET  /rca/{id}/progress → steps를 접어 stage·6M 칸·5 Why done/total
-GET  /rca/{id}/events   → 같은 스냅샷을 SSE로 (연결 직후 1번 + 바뀔 때마다, 끝나면 [DONE])
-GET  /rca/{id}          → 저장된 결과 + 컨텍스트로 인자 차트 재구성
+GET  /rca/{id}/events   → steps를 접은 스냅샷(stage·6M 칸·5 Why done/total)을 SSE로 (연결 직후 1번 + 바뀔 때마다, 끝나면 [DONE])
+GET  /rca/{id}          → 저장된 결과 + 컨텍스트로 인자 차트 재구성 + 한 일 목록(steps)
 GET  /rca/{id}/evidence?category_6m=방법
 ```
 - `rca`는 `Agent(chat=False)`로 등록한다. `/agents` 목록에 안 나오고 `/agents/rca/invoke|stream`은 404
@@ -1472,7 +1471,7 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | RCA·CAPA 에이전트 입력 데이터            | `InvestigationContextService.build_context(incident_id)` |
 | 에이전트에 조회·통계·규정 검색 툴 붙이기   | `build_investigation_tools(context_key)` + `search_regulation` |
 | 에이전트 진행 단계 화면 갱신              | `emit_step(stage, text, **data)` (`app/agents/progress.py`) |
-| RCA 분석 시작·진행·결과                   | `POST /api/v1/rca/{id}` → `GET …/events`(SSE) 또는 `…/progress` → `GET /api/v1/rca/{id}` |
+| RCA 분석 시작·진행·결과                   | `POST /api/v1/rca/{id}` → `GET …/events`(SSE) → `GET /api/v1/rca/{id}` |
 | 입력 state로 에이전트 끝까지 실행          | `AgentService.run_state(agent_id, state, on_custom=...)` |
 | 입력 state로 에이전트 실행하며 토큰·진행 받기 | `AgentService.prepare_state(...)` → `stream_state(run)` |
 | 배치 번호로 분석 컨텍스트                  | `InvestigationContextService.build_batch_context(batch_nos)` (제품·공정별: `build_batch_contexts`) |

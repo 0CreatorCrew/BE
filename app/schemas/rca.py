@@ -191,6 +191,11 @@ class RcaResultResponse(BaseModel):
     rca_id: int
     rca_no: str
     run: RcaRun | None
+    steps: list[AgentStep] = Field(
+        default=[],
+        description="RCA Agent가 한 일 (시간순). run의 기록이고 진행 SSE의 steps와 같은 모양. "
+        "실행 기록이 없으면 []",
+    )
     focus: FocusSummary
     cause_candidates: list[CauseCandidate] = Field(description="최대 3개")
     factors: list[Factor] = Field(description="영향을 준 인자, 최대 6개")

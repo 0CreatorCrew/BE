@@ -15,7 +15,6 @@ from app.schemas.investigation import Category6M
 from app.schemas.rca import (
     RcaEvidenceResponse,
     RcaProgressEvent,
-    RcaProgressResponse,
     RcaResultResponse,
     RcaRunAccepted,
     RcaStartRequest,
@@ -38,7 +37,7 @@ _SSE_RESPONSE = sse.response_doc(
     summary="RCA 분석 시작 (다시 분석 포함)",
     description=(
         "발생보고서가 'RCA 진행 중' 또는 'RCA 보고서 작성 중'일 때 RCA Agent를 백그라운드로 "
-        "시작한다. 진행은 `GET /rca/{incident_id}/progress`로 폴링한다. "
+        "시작한다. 진행은 `GET /rca/{incident_id}/events`(SSE)로 구독한다. "
         "시작할 수 없으면 409이고 원인은 `code`로 구별한다: "
         "`rca_running`(이미 실행 중 → 진행 화면 연결), "
         "`rca_locked`(CAPA 계획이 있어 잠김), `rca_invalid_status`(시작할 수 없는 상태)."
@@ -61,11 +60,6 @@ async def start_rca(
         request or RcaStartRequest(),
         service.resolve_end_user(authenticated_user_id),
     )
-
-
-@router.get("/{incident_id}/progress", summary="RCA 진행 상태 (지금 단계, 6M 칸, 한 일)")
-async def get_rca_progress(incident_id: int, service: RcaServiceDep) -> RcaProgressResponse:
-    return await service.get_progress(incident_id)
 
 
 @router.get(
