@@ -121,6 +121,47 @@ async def test_list_filters_search_sort_and_paging(client: AsyncClient, database
         assert (await client.get(URL, params=params)).status_code == 422
 
 
+async def test_display_status_and_filter(client: AsyncClient, database: Database) -> None:
+    """화면 상태 7개: 응답 값과 필터. 이름이 같은 저장 상태(`status`)와는 범위가 다르다."""
+    await _prepare(database)
+    async with database.transaction() as session:
+        await session.execute(
+            update(IncidentReport)
+            .where(IncidentReport.incident_id == 1)
+            .values(status=wf.RCA_WRITING, updated_at="2021-02-02")
+        )
+    await login(client, seed.QA)
+
+    items = (await client.get(URL)).json()["items"]
+    assert [(i["incident_id"], i["status"], i["display_status"]) for i in items] == [
+        (3, wf.CLOSED, "완료"),
+        (1, wf.RCA_WRITING, "RCA 보고서 검토 중"),
+        (2, wf.RCA_REVIEW, "RCA 보고서 검토 중"),
+    ]
+
+    async def ids(**params: object) -> list[int]:
+        response = await client.get(URL, params=params)
+        assert response.status_code == 200, response.text
+        assert response.json()["total"] == len(response.json()["items"])
+        return _ids(response.json())
+
+    reviewing = "RCA 보고서 검토 중"
+    assert await ids(display_status=reviewing) == [1, 2]
+    assert await ids(status=reviewing) == [2]  # 저장된 상태로는 품질 담당자 검토만
+    assert await ids(display_status=[reviewing, "완료"]) == [3, 1, 2]
+    assert await ids(display_status="CAPA 진행 중") == []
+    # 상태 조건을 같이 주면 모두 만족하는 사건만
+    assert await ids(display_status=reviewing, status=wf.RCA_WRITING) == [1]
+    assert await ids(display_status=reviewing, pending_only=True) == [2]
+    assert await ids(display_status="완료", status=wf.RCA_WRITING) == []
+
+    # 저장된 상태에만 있는 이름은 화면 상태가 아니다
+    for unknown in (wf.RCA_WRITING, "없는 상태"):
+        response = await client.get(URL, params={"display_status": unknown})
+        assert response.status_code == 422
+        assert "display_status" in response.json()["detail"]
+
+
 async def test_summary_cards_by_role(client: AsyncClient, database: Database) -> None:
     await _prepare(database)
 

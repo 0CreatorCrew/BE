@@ -10,6 +10,7 @@ from app.schemas.auth import UserProfile
 from app.schemas.incident import (
     Assignee,
     CapaActionSummary,
+    DisplayStatus,
     IncidentLifecycleResponse,
     IncidentListItem,
     IncidentListResponse,
@@ -33,6 +34,7 @@ class IncidentService:
         profile: UserProfile,
         *,
         statuses: Sequence[str] = (),
+        display_statuses: Sequence[DisplayStatus] = (),
         incident_types: Sequence[str] = (),
         product_codes: Sequence[str] = (),
         pending_only: bool = False,
@@ -42,15 +44,22 @@ class IncidentService:
         limit: int,
         offset: int,
     ) -> IncidentListResponse:
-        """내가 담당(공정 엔지니어·품질 담당자)인 사건 목록. 처리 대기는 내 역할의 대기 상태만."""
+        """내가 담당(공정 엔지니어·품질 담당자)인 사건 목록. 처리 대기는 내 역할의 대기 상태만.
+
+        상태 필터(저장된 상태, 화면 상태, 처리 대기)를 같이 주면 모두 만족하는 사건만.
+        """
         _check_values("status", statuses, wf.LIFECYCLE)
         _check_values("incident_type", incident_types, INCIDENT_TYPES)
-        selected = tuple(dict.fromkeys(statuses))
+        filters: list[Sequence[str]] = []
+        if statuses:
+            filters.append(statuses)
+        if display_statuses:
+            filters.append([s for d in display_statuses for s in wf.DISPLAY_STATUSES[d]])
         if pending_only:
-            mine = wf.pending_statuses(profile.role)
-            selected = tuple(s for s in (selected or mine) if s in mine)
-            if not selected:
-                return IncidentListResponse(items=[], total=0, limit=limit, offset=offset)
+            filters.append(wf.pending_statuses(profile.role))
+        selected = tuple(s for s in wf.LIFECYCLE if all(s in f for f in filters))
+        if not selected:
+            return IncidentListResponse(items=[], total=0, limit=limit, offset=offset)
         rows, total = await self._repository.list_incidents(
             person_id=profile.person_id,
             statuses=selected,
@@ -159,6 +168,7 @@ def _list_item(row: dict[str, Any], profile: UserProfile) -> IncidentListItem:
         step_no=row["step_no"],
         process_name=row["process_name"],
         status=row["status"],
+        display_status=wf.display_status(row["status"]),
         assignee=assignee,
         updated_at=row["updated_at"],
         pending=pending,

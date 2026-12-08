@@ -19,6 +19,19 @@ type IncidentSortKey = Literal[
 ]
 type ReportKind = Literal["incident", "rca", "capa", "effectiveness", "completion"]
 type StageState = Literal["done", "current", "waiting"]
+type DisplayStatus = Literal[
+    "발생 보고서 검토 중",
+    "RCA 진행 중",
+    "RCA 보고서 검토 중",
+    "CAPA 보고서 검토 중",
+    "CAPA 진행 중",
+    "완료 보고서 검토 중",
+    "완료",
+]
+"""보고서 관리 화면의 진행 상태 7개 (진행 순서).
+
+DB 상태 9개를 묶은 값이라 이름이 같아도 범위가 다를 수 있다 (`report_workflow.DISPLAY_STATUSES`).
+"""
 
 
 class ReportDocument(BaseModel):
@@ -50,7 +63,8 @@ class IncidentListItem(CustomModel):
     order_id: int
     step_no: int
     process_name: str
-    status: str
+    status: str = Field(description="저장된 진행 상태 (9개)")
+    display_status: DisplayStatus = Field(description="화면에 보여 줄 진행 상태 (7개)")
     assignee: Assignee
     updated_at: datetime = Field(description="최근 갱신 (보고서 저장·승인 시 갱신)")
     pending: bool = Field(description="내가 지금 처리해야 하는 사건인지")
