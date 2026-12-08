@@ -77,10 +77,10 @@ COPY public.mo_step (step_no, order_id, yield_lower_limit, process_id, yield_upp
 
 -- br_step: 20행
 COPY public.br_step (step_no, order_id, operator_id, verifier_id, work_desc, actual_output, yield_pct, yield_out_reason, work_start, work_end, startup_waste_count, startup_waste_source, reject_count, yield_basis_qty, yield_basis_unit, yield_basis_type) FROM stdin;
-3	1	7	8	타정 및 깨짐 선별	98400	98.400	\N	2020-08-26 03:17:00	2020-08-26 10:05:00	\N	\N	\N	100000	정	제조지시 수량
-3	2	7	8	타정 및 깨짐 선별	94217	94.217	깨짐 선별 후 수율 하한 미달	2020-08-26 10:08:00	2020-08-26 17:12:00	\N	\N	\N	100000	정	제조지시 수량
-3	3	7	8	타정 및 깨짐 선별	98300	98.300	\N	2020-08-26 17:21:00	2020-08-27 00:07:00	\N	\N	\N	100000	정	제조지시 수량
-3	4	7	8	타정 및 깨짐 선별	98400	98.400	\N	2026-11-24 08:54:00	2026-11-24 14:50:00	\N	\N	\N	100000	정	제조지시 수량
+3	1	7	8	타정 및 깨짐 선별	98400	98.400	\N	2020-08-26 03:17:00	2020-08-26 10:05:00	3	data/csv/17_powder_trace.csv · waste	600	100000	정	제조지시 수량
+3	2	7	8	타정 및 깨짐 선별	94217	94.217	깨짐 선별 후 수율 하한 미달	2020-08-26 10:08:00	2020-08-26 17:12:00	16	data/csv/17_powder_trace.csv · waste	4783	100000	정	제조지시 수량
+3	3	7	8	타정 및 깨짐 선별	98300	98.300	\N	2020-08-26 17:21:00	2020-08-27 00:07:00	5	data/csv/17_powder_trace.csv · waste	700	100000	정	제조지시 수량
+3	4	7	8	타정 및 깨짐 선별	98400	98.400	\N	2026-11-24 08:54:00	2026-11-24 14:50:00	0	data/csv/13_powder_trace.csv · waste	600	100000	정	제조지시 수량
 1	1	7	8	칭량	\N	\N	\N	2020-08-25 21:17:00	2020-08-25 22:17:00	\N	\N	\N	\N	\N	\N
 1	2	7	8	칭량	\N	\N	\N	2020-08-26 04:08:00	2020-08-26 05:08:00	\N	\N	\N	\N	\N	\N
 1	3	7	8	칭량	\N	\N	\N	2020-08-26 11:21:00	2020-08-26 12:21:00	\N	\N	\N	\N	\N	\N
@@ -165,8 +165,8 @@ COPY public.br_step_loss (loss_seq, step_no, order_id, loss_type, loss_qty, loss
 
 -- br_tableting_summary: 4행
 COPY public.br_tableting_summary (step_no, order_id, tbl_speed_mean, tbl_speed_change_normalized, tbl_speed_0_duration_normalized, total_waste_normalized, weekend_run, fom_mean, fom_change, srel_startup_mean, srel_production_mean, srel_production_max, main_comp_force_mean, main_comp_force_sd, main_comp_force_median, pre_comp_force_mean, tbl_fill_mean, tbl_fill_sd, cyl_height_mean, stiffness_mean, stiffness_max, stiffness_min, ejection_mean, ejection_max, ejection_min, startup_tbl_fill_range, startup_main_comp_force_mean, startup_tbl_fill_mean, setup_duration_min, setup_stop_min, production_stop_min, trial_run_count, stop_reason) FROM stdin;
-3	1	159.9895	\N	\N	\N	f	79.9618	\N	\N	4.2588	138.6000	7.6531	0.1525	7.7000	0.1993	6.7364	0.0607	\N	217.2648	242.0000	137.0000	147.0196	155.0000	108.0000	\N	\N	\N	\N	\N	\N	\N	\N
-3	2	160.0000	\N	\N	\N	f	79.9991	\N	\N	4.8563	47.4000	7.7619	0.2229	7.8000	0.2000	6.8779	0.0572	\N	235.4906	248.0000	155.0000	174.6538	295.7000	138.7000	\N	\N	\N	\N	\N	\N	\N	\N
-3	3	159.9824	\N	\N	\N	f	79.9967	\N	\N	4.7853	24.9000	7.7650	0.1748	7.8000	0.2188	6.8295	0.0558	\N	227.2337	245.0000	25.0000	140.2663	155.0000	118.0000	\N	\N	\N	\N	\N	\N	\N	\N
-3	4	100.0024	\N	\N	\N	f	30.0000	\N	\N	1.3503	1.4500	4.2017	0.0920	4.2000	1.2002	6.8306	0.0248	\N	2.1062	2.2500	1.9500	141.1364	155.0000	130.1000	\N	\N	\N	\N	\N	\N	\N	\N
+3	1	159.9895	\N	\N	\N	f	79.9618	1	24.9125	4.2588	138.6000	7.6531	0.1525	7.7000	0.1993	6.7364	0.0607	1.8159	217.2648	242.0000	137.0000	147.0196	155.0000	108.0000	0.0700	6.7000	6.7175	43	42	0	3	\N
+3	2	160.0000	\N	\N	\N	f	79.9991	1	6.3139	4.8563	47.4000	7.7619	0.2229	7.8000	0.2000	6.8779	0.0572	1.8101	235.4906	248.0000	155.0000	174.6538	295.7000	138.7000	0.9000	7.9500	6.6572	61	56	9	5	\N
+3	3	159.9824	\N	\N	\N	f	79.9967	2	7.0500	4.7853	24.9000	7.7650	0.1748	7.8000	0.2188	6.8295	0.0558	1.8190	227.2337	245.0000	25.0000	140.2663	155.0000	118.0000	0.3000	9.1583	6.5900	42	40	6	2	\N
+3	4	100.0024	\N	\N	\N	f	30.0000	0	\N	1.3503	1.4500	4.2017	0.0920	4.2000	1.2002	6.8306	0.0248	1.8503	2.1062	2.2500	1.9500	141.1364	155.0000	130.1000	\N	\N	\N	6	6	0	0	\N
 \.
