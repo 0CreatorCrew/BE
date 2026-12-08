@@ -6,6 +6,7 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from app.agents.messages import answered_messages
+from app.agents.rca import prompts
 from app.agents.rca.five_why import verify_chain
 from app.agents.rca.nodes import normalize_hypotheses
 from app.agents.rca.screening import build_screening, format_value
@@ -78,6 +79,70 @@ def test_verify_chain_accepts_only_successful_tool_calls() -> None:
     assert document.kind == "document"  # LLM이 kind를 stat으로 써도 툴 이름으로 정한다
     assert document.ref.location == "제10조"
     assert chain.tools_used == ["get_batch_records", "compare_to_usual", "search_regulation"]
+
+
+def test_literature_alone_does_not_confirm_why() -> None:
+    # 논문은 일반 메커니즘이라 이 배치의 사실이 아니다: 근거로는 붙지만 확인은 데이터 툴로만.
+    paper = {
+        "results": [
+            {
+                "chunk_id": "REASON-p3-2",
+                "evidence": {
+                    "kind": "document",
+                    "label": "논문: Moisture Behavior (Koumbogle)",
+                    "ref": "REASON-p3-2",
+                    "location": "PDF 3쪽",
+                },
+            }
+        ]
+    }
+    messages = [
+        HumanMessage("[가설 H1]"),
+        _call("lit", "search_literature", {"query": "moisture tableting"}),
+        ToolMessage(content=json.dumps(paper), tool_call_id="lit", name="search_literature"),
+        _call("ok", "compare_to_usual", {"variables": ["ipc_powder_room_rh"]}),
+        ToolMessage(content="{}", tool_call_id="ok", name="compare_to_usual"),
+    ]
+    draft = FiveWhyDraft(
+        whys=[
+            _why(WhyEvidenceDraft(kind="document", tool_call_id="lit", summary="수분 흡착")),
+            _why(
+                WhyEvidenceDraft(kind="stat", tool_call_id="ok", summary="습도 62%, 평소 45%"),
+                WhyEvidenceDraft(kind="document", tool_call_id="lit", summary="수분 흡착"),
+            ),
+        ],
+        verdict="supported",
+    )
+
+    chain = verify_chain(HYP, draft, messages)
+
+    assert [w.confirmation for w in chain.whys] == ["추정", "확인"]
+    assert chain.n_confirmed == 1
+    paper_evidence = chain.whys[0].evidence[0]
+    assert (paper_evidence.kind, paper_evidence.tool) == ("document", "search_literature")
+    assert paper_evidence.ref.label == "논문: Moisture Behavior (Koumbogle)"
+    assert paper_evidence.ref.location == "PDF 3쪽"
+
+
+@pytest.mark.parametrize(
+    ("category", "has_literature"),
+    [
+        ("환경", True),
+        ("자재", True),
+        ("측정", True),
+        ("설비", False),
+        ("방법", False),
+        ("인력", False),
+    ],
+)
+def test_literature_tool_only_for_moisture_related_categories(
+    category: str, has_literature: bool
+) -> None:
+    # 논문(capa_reason)은 습도·수분·부형제만 다뤄 무관한 가설에 근거로 붙지 않게 한다.
+    tools = prompts.playbook_tools(category)
+
+    assert ("search_literature" in tools) is has_literature
+    assert "search_regulation" in tools
 
 
 def test_unanswered_tool_calls_are_dropped_before_conclude() -> None:
