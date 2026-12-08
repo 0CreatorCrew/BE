@@ -26,7 +26,6 @@ from app.core.exceptions import (
 )
 from app.db import Database
 from app.models import CapaAction, CapaPlan, IncidentReport, RcaRootCause
-from app.models.incident import CAPA_ACTION_DONE
 from app.repositories.capa_agent_repository import CapaAgentRepository
 from app.repositories.capa_repository import CapaRepository
 from app.repositories.completion_repository import CompletionRepository
@@ -132,7 +131,7 @@ class EffectivenessService:
             incident = await lock_for(incidents, incident_id, profile, _APPROVE, "유효성 평가 승인")
             plan = await self._plan(session, incident_id)
             actions = [r["action"] for r in await capa.list_actions(plan.rca_id)]
-            pending = _pending(actions)
+            pending = wf.pending_actions(actions)
             if not actions or pending:
                 raise CapaConflictError(
                     "모든 CAPA 조치가 끝난 뒤 승인할 수 있습니다 "
@@ -215,7 +214,7 @@ class EffectivenessService:
 
         documents = wf.report_documents(row)
         assignees = {"engineer_id": incident.engineer_id, "qa_id": incident.qa_id}
-        pending = _pending(actions)
+        pending = wf.pending_actions(actions)
         actions_done = bool(actions) and not pending
         eval_batch_nos = [p["batch_no"] for p in points if p["order_id"] in eval_orders]
         capa_running = await self._capa_running(session, plan.rca_id)
@@ -316,13 +315,6 @@ class EffectivenessService:
                 extra={"incident_id": incident_id, "error_type": type(exc).__name__},
             )
             return None
-
-
-def _pending(actions: list[CapaAction]) -> list[str]:
-    """아직 완료되지 않은 조치 ID."""
-    return [
-        wf.action_code(a.action_type, a.cause_no) for a in actions if a.status != CAPA_ACTION_DONE
-    ]
 
 
 def _value(context: InvestigationContext, variable: str, batch_no: str) -> float | None:

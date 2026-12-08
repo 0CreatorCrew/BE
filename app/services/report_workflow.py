@@ -16,11 +16,12 @@
       → [품질 담당자 승인] 완료 (사건 종결)
 """
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
 from app.core.exceptions import PermissionDeniedError, ReportConflictError
+from app.models.incident import CAPA_ACTION_DONE, CapaAction
 from app.schemas.auth import UserProfile
 from app.schemas.incident import DisplayStatus, ReportDocument, ReportKind, StageState
 
@@ -154,6 +155,11 @@ _ACTION_PREFIX = {"시정조치": "CA", "예방조치": "PA"}
 def action_code(action_type: str, cause_no: int) -> str:
     """조치 ID (CA-R1-01). 원인 1개당 유형별 조치는 1건이다."""
     return f"{_ACTION_PREFIX.get(action_type, 'XA')}-R{cause_no}-01"
+
+
+def pending_actions(actions: Iterable[CapaAction]) -> list[str]:
+    """아직 '완료'가 아닌 조치 ID (CA-R1-01 …)."""
+    return [action_code(a.action_type, a.cause_no) for a in actions if a.status != CAPA_ACTION_DONE]
 
 
 def completion_no(incident_no: str) -> str:

@@ -996,7 +996,7 @@ def _constraint(exc: IntegrityError) -> str | None:
 async def _all_done(repo: CapaAgentRepository, rca_id: int) -> bool:
     """조치가 1건 이상이고 모두 '완료'인지."""
     actions = [r["action"] for r in await repo.list_actions(rca_id)]
-    return bool(actions) and all(a.status == CAPA_ACTION_DONE for a in actions)
+    return bool(actions) and not wf.pending_actions(actions)
 
 
 def overall_judgment(effectiveness: Sequence[str]) -> str:
