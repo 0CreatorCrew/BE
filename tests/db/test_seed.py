@@ -222,7 +222,7 @@ async def test_851_from_alert_to_rca_approval(
     titles = [n["title"] for n in notices["items"] if not n["read"]]  # 최신순
     assert titles == [
         "RCA 보고서 작성 완료, Batch 851",
-        "RCA 분석 완료, Batch 851",
+        "RCA 보고서 작성 완료, Batch 851",
         "수율 일탈, Batch 851",
     ]
     report = await _ok(client, "POST", f"{url}/approve")

@@ -105,7 +105,7 @@ def build_report_text(
 
     >>> build_report_text(batch_no="851", process_name="타정", document_no="RCA-2021-0122-851",
     ...                   notification_type="RCA 완료")[0]
-    'RCA 분석 완료, Batch 851'
+    'RCA 보고서 작성 완료, Batch 851'
     """
     title = f"{TYPE_LABELS[notification_type]}, Batch {batch_no}"
     summary = REPORT_SUMMARIES[notification_type].format(process=process_name, doc=document_no)
