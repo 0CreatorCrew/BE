@@ -2,6 +2,7 @@
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     ForeignKeyConstraint,
     Integer,
     PrimaryKeyConstraint,
@@ -13,6 +14,9 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
+
+CAMPAIGN_ACTIVE = "운영 중"
+CAMPAIGN_CLOSED = "종료"
 
 
 class Product(Base):
@@ -107,7 +111,14 @@ class Campaign(Base):
     __table_args__ = (
         PrimaryKeyConstraint("campaign_id", name="campaign_pkey"),
         UniqueConstraint("campaign_no", name="campaign_campaign_no_key"),
+        CheckConstraint(
+            f"status IN ('{CAMPAIGN_ACTIVE}', '{CAMPAIGN_CLOSED}')",
+            name="status",  # 규칙 적용 후 campaign_status_check
+        ),
     )
 
     campaign_id: Mapped[int] = mapped_column(Integer, comment="캠페인 ID")
     campaign_no: Mapped[str] = mapped_column(String(50), comment="캠페인 번호")
+    status: Mapped[str] = mapped_column(
+        String(10), server_default=text(f"'{CAMPAIGN_ACTIVE}'"), comment="운영 상태"
+    )

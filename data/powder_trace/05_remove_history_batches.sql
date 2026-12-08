@@ -7,7 +7,7 @@ SET LOCAL search_path = public;
 
 CREATE TEMP TABLE history_orders ON COMMIT DROP AS
 SELECT o.order_id
-FROM manufacturing_order o JOIN br_step s ON s.order_id = o.order_id AND s.step_no = 1
+FROM manufacturing_order o JOIN br_step s ON s.order_id = o.order_id AND s.step_no = 3
 WHERE o.source_type = 'synthetic'
   AND o.batch_no ~ '^(8(3[89]|4[0-9])|70[4-9]|71[0-5])$'
   AND s.work_desc LIKE '%(합성 이력)';

@@ -40,6 +40,20 @@ def test_deviation_text() -> None:
     ) == ("수율 일탈, Batch 851", "타정 수율 96.506, 하한 97.684 아래")
 
 
+def test_text_and_shortfall_above_upper_limit() -> None:
+    _, summary = build_text(
+        "수율 일탈",
+        batch_no="851",
+        process_name="타정",
+        yield_pct=Decimal("100.200"),
+        yield_lower_limit=Decimal("95.000"),
+        yield_upper_limit=Decimal("100.000"),
+    )
+    assert summary == "타정 수율 100.200, 상한 100.000 위"
+    detail = to_item(_row(yield_pct=Decimal("100.200"))).yield_detail
+    assert detail is not None and detail.shortfall is None
+
+
 def test_trend_text_uses_screen_label() -> None:
     title, summary = build_text(
         "수율 이상",

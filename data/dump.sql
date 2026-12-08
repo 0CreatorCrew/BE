@@ -63,10 +63,11 @@ FROM mode
     \endif
 \endif
 -- 예전 볼륨에는 schema.sql의 최근 변경이 없다. ALTER를 실행하지 않고 볼륨을 다시 만들게 한다.
-SELECT count(*) < 5 AS outdated_schema FROM information_schema.columns
+SELECT count(*) < 6 AS outdated_schema FROM information_schema.columns
 WHERE table_schema = 'public' AND (table_name, column_name) IN (
     ('manufacturing_order','engineer_id'), ('manufacturing_order','qa_id'), ('people','department'),
-    ('incident_report','qa_id'), ('capa_effectiveness_review','overall_judgment'))
+    ('incident_report','qa_id'), ('capa_effectiveness_review','overall_judgment'),
+    ('campaign','status'))
 \gset
 \if :outdated_schema
     DO $$ BEGIN RAISE EXCEPTION 'DB 스키마가 현재 data/schema.sql과 다릅니다. docker compose down -v 후 docker compose up -d로 DB를 다시 만들고 1단계부터 실행하세요 (기존 데이터는 삭제됩니다)'; END $$;
@@ -461,7 +462,7 @@ LEFT JOIN notification n ON (n.order_id,n.step_no,n.recipient_id)=(s.order_id,s.
                         AND n.notification_type='수율 일탈'
 LEFT JOIN incident_report i ON (i.order_id,i.step_no)=(s.order_id,s.step_no)
                            AND i.incident_type='수율 일탈' AND i.incident_no=sp.incident_no
-WHERE o.source_type='synthetic' AND s.step_no=1 AND p.process_name='타정';
+WHERE o.source_type='synthetic' AND s.step_no=3 AND p.process_name='타정';
 
 -- 발생보고서를 만드는 배치(incident_no가 있는 배치)와 그 비교 배치의 수율
 CREATE TEMP VIEW seed_incident_report AS
@@ -520,7 +521,7 @@ WITH expected_ipc AS (
 ), actual_ipc AS (
     SELECT b.batch, i.item_code, a.test_seq, a.measured_value, a.tested_at, a.result_text
     FROM seed_batch_scope b JOIN manufacturing_order o ON o.batch_no=b.batch
-    JOIN br_ipc_result a ON a.order_id=o.order_id AND a.step_no=1
+    JOIN br_ipc_result a ON a.order_id=o.order_id AND a.step_no=3
     JOIN ipc_item i USING (ipc_item_id) JOIN seed_ipc_items e USING (item_code)
 )
 SELECT batch, test_seq AS seq, item_code AS item, to_jsonb(e) AS expected, to_jsonb(a) AS actual,
@@ -535,7 +536,7 @@ CREATE TEMP VIEW seed_summary_differences AS
 SELECT b.batch, v.item, v.expected, v.actual, t.order_id IS NULL AS missing
 FROM seed_batch_scope b JOIN manufacturing_order o ON o.batch_no=b.batch
 JOIN seed_tableting_summary e USING (batch)
-LEFT JOIN br_tableting_summary t ON t.order_id=o.order_id AND t.step_no=1
+LEFT JOIN br_tableting_summary t ON t.order_id=o.order_id AND t.step_no=3
 CROSS JOIN LATERAL (VALUES
     ('tableting_summary.tbl_speed_mean',to_jsonb(e.tbl_speed_mean),to_jsonb(t.tbl_speed_mean)),
     ('tableting_summary.fom_mean',to_jsonb(e.fom_mean),to_jsonb(t.fom_mean)),
@@ -576,7 +577,7 @@ WITH existing AS (
            l.pre_cyl_height,l.stiffness,l.ejection,l.srel,
            l.produced,l.waste,l.tbl_cyl_height,
            row_number() OVER (PARTITION BY b.batch,l.sample_seq ORDER BY l.equipment_id) AS occurrence
-    FROM existing b JOIN br_tableting_log l ON l.order_id=b.stored_id AND l.step_no=1
+    FROM existing b JOIN br_tableting_log l ON l.order_id=b.stored_id AND l.step_no=3
 ), logs AS (
     SELECT coalesce(e.batch,a.batch) AS batch,coalesce(e.sample_seq,a.sample_seq) AS seq,
            to_jsonb(e)-'sample_seq'-'batch' AS expected,
@@ -586,13 +587,13 @@ WITH existing AS (
 ), summaries AS (
     SELECT b.batch, v.item, v.expected, v.actual
     FROM existing b
-    LEFT JOIN mo_step m ON m.order_id=b.stored_id AND m.step_no=1
+    LEFT JOIN mo_step m ON m.order_id=b.stored_id AND m.step_no=3
     LEFT JOIN process p ON p.process_id=m.process_id
-    LEFT JOIN br_step s ON s.order_id=b.stored_id AND s.step_no=1
+    LEFT JOIN br_step s ON s.order_id=b.stored_id AND s.step_no=3
     LEFT JOIN batch_record r ON r.order_id=b.stored_id
     LEFT JOIN LATERAL (
         SELECT sum(loss_qty) AS chipped FROM br_step_loss
-        WHERE order_id=b.stored_id AND step_no=1 AND loss_type='깨짐'
+        WHERE order_id=b.stored_id AND step_no=3 AND loss_type='깨짐'
           AND scope_type='STEP_TOTAL' AND loss_unit='정'
     ) loss ON true
     CROSS JOIN LATERAL (VALUES
@@ -609,7 +610,7 @@ WITH existing AS (
         ('qa_id',to_jsonb(:seed_qa_id),to_jsonb(b.qa_id)),
         ('equipment_id',to_jsonb(ARRAY[(SELECT equipment_id FROM equipment WHERE equipment_name=:'seed_equipment_name')]),
             to_jsonb(ARRAY(SELECT eq.equipment_id FROM br_step_equipment eq
-                           WHERE eq.order_id=b.stored_id AND eq.step_no=1 ORDER BY eq.equipment_id))),
+                           WHERE eq.order_id=b.stored_id AND eq.step_no=3 ORDER BY eq.equipment_id))),
         ('work_end',to_jsonb(b.last_at),to_jsonb(s.work_end)),
         ('yield_basis_qty',to_jsonb(b.batch_size),to_jsonb(s.yield_basis_qty)),
         ('yield_basis_unit',to_jsonb('정'::text),to_jsonb(s.yield_basis_unit)),
@@ -732,10 +733,17 @@ SELECT :ROW_COUNT <> 2 AS account_conflict \gset
 \endif
 
 \if :has_new
-INSERT INTO process (process_id, process_name) VALUES (1, '타정') ON CONFLICT (process_id) DO NOTHING;
+-- 공정 순서(step_no)는 칭량 → 혼합 → 타정 → 코팅 → 포장이다. CSV에 있는 공정은 타정(step_no 3)뿐이라
+-- 나머지 공정의 작업 시각과 수율 하한·상한은 시연용 합성값이고, 수율은 기록하지 않는다(NULL).
+CREATE TEMP TABLE seed_process ON COMMIT DROP AS
+SELECT * FROM (VALUES (1,2,'칭량'), (2,3,'혼합'), (3,1,'타정'), (4,4,'코팅'), (5,5,'포장'))
+    v(step_no,process_id,process_name);
+INSERT INTO process (process_id, process_name)
+SELECT process_id, process_name FROM seed_process ON CONFLICT (process_id) DO NOTHING;
 DO $$ BEGIN
-    IF (SELECT process_name FROM process WHERE process_id = 1) <> '타정' THEN
-        RAISE EXCEPTION '공정 ID 1이 타정 이외의 공정에 사용 중입니다';
+    IF EXISTS (SELECT FROM process p JOIN seed_process e USING (process_id)
+               WHERE p.process_name <> e.process_name) THEN
+        RAISE EXCEPTION '시드 공정 ID(1~5)가 다른 공정에 사용 중입니다';
     END IF;
 END $$;
 INSERT INTO equipment (equipment_name)
@@ -752,7 +760,10 @@ FROM import_batches b JOIN product p ON p.product_code = b.code
 WHERE NOT EXISTS (SELECT FROM product_standard ps WHERE ps.product_id = p.product_id
                   AND ps.standard_batch_size = b.batch_size AND ps.batch_size_unit = '정'
                   AND ps.written_date = DATE '2020-01-01');
-INSERT INTO campaign (campaign_no) SELECT DISTINCT campaign FROM import_batches ON CONFLICT DO NOTHING;
+-- 제품 17의 144는 끝난 캠페인, 제품 13의 920013은 운영 중인 캠페인이다 (수율 대시보드는 운영 중만 보여 준다).
+INSERT INTO campaign (campaign_no, status)
+SELECT DISTINCT campaign, CASE campaign WHEN '144' THEN '종료' ELSE '운영 중' END
+FROM import_batches ON CONFLICT DO NOTHING;
 
 WITH orders AS (
     INSERT INTO manufacturing_order
@@ -768,29 +779,43 @@ WITH orders AS (
 )
 UPDATE import_batches b SET order_id = o.order_id FROM orders o WHERE b.batch = o.batch_no;
 INSERT INTO mo_step (order_id,step_no,process_id,yield_lower_limit,yield_upper_limit)
-SELECT order_id,1,1,lower_limit,100 FROM import_batches;
+SELECT order_id,step_no,process_id,lower_limit,100 FROM import_batches CROSS JOIN seed_process;
 INSERT INTO batch_record (order_id,recorder_id,mfg_date,batch_yield)
 SELECT order_id,:seed_engineer_id,last_at::date,yield_pct FROM import_batches;
 INSERT INTO br_step (order_id,step_no,operator_id,verifier_id,work_desc,actual_output,yield_pct,
                      work_start,work_end,yield_basis_qty,yield_basis_unit,yield_basis_type,yield_out_reason)
-SELECT order_id,1,:seed_engineer_id,:seed_qa_id,'타정 및 깨짐 선별',good_qty,yield_pct,
+SELECT order_id,3,:seed_engineer_id,:seed_qa_id,'타정 및 깨짐 선별',good_qty,yield_pct,
        first_at,last_at,batch_size,'정','제조지시 수량',
        CASE WHEN yield_pct < lower_limit THEN '깨짐 선별 후 수율 하한 미달' END
 FROM import_batches;
+-- 칭량·혼합은 타정 전에 끝났다. 코팅·포장은 정상 배치와 출하를 승인해 종결한 717만 끝났고,
+-- 일탈 사건이 열려 있는 851과 가장 최근 배치 852는 아직 시작하지 않았다.
+INSERT INTO br_step (order_id,step_no,operator_id,verifier_id,work_desc,work_start,work_end)
+SELECT b.order_id,p.step_no,:seed_engineer_id,:seed_qa_id,p.process_name,
+       t.at + make_interval(hours => w.from_hour), t.at + make_interval(hours => w.to_hour)
+FROM import_batches b
+CROSS JOIN seed_process p
+JOIN (VALUES (1,-6,-5), (2,-4,-1), (4,2,6), (5,8,12)) w(step_no,from_hour,to_hour) USING (step_no)
+CROSS JOIN LATERAL (
+    SELECT CASE WHEN p.step_no < 3 THEN b.first_at
+                WHEN b.batch = '717' THEN timestamp '2020-09-08 11:00'
+                ELSE b.last_at END AS at
+) t
+WHERE p.step_no < 3 OR b.batch NOT IN ('851','852');
 INSERT INTO br_step_equipment (order_id, step_no, equipment_id)
-SELECT order_id, 1, :'import_equipment_id'::integer FROM import_batches;
+SELECT order_id, 3, :'import_equipment_id'::integer FROM import_batches;
 
 INSERT INTO br_tableting_log (
     order_id, step_no, equipment_id, sample_seq, observed_at, observed_at_precision,
     tbl_speed, fom, main_comp, pre_comp, tbl_fill, main_cyl_height, pre_cyl_height,
     stiffness, ejection, srel, produced, waste, tbl_cyl_height
 )
-SELECT b.order_id, 1, :'import_equipment_id'::integer, l.sample_seq, l.observed_at, l.observed_at_precision,
+SELECT b.order_id, 3, :'import_equipment_id'::integer, l.sample_seq, l.observed_at, l.observed_at_precision,
        l.tbl_speed, l.fom, l.main_comp, l.pre_comp, l.tbl_fill, l.main_cyl_height, l.pre_cyl_height,
        l.stiffness, l.ejection, l.srel, l.produced, l.waste, l.tbl_cyl_height
 FROM seed_tableting_log l JOIN import_batches b USING (batch);
 INSERT INTO br_step_loss (loss_seq,step_no,order_id,loss_type,loss_qty,loss_unit,scope_type,source_ref)
-SELECT 1,1,order_id,'깨짐',chipped,'정','STEP_TOTAL',
+SELECT 1,3,order_id,'깨짐',chipped,'정','STEP_TOTAL',
        format('data/csv/%s_powder_trace.csv · chipping_reject_qty_interval',code)
 FROM import_batches;
 \endif
@@ -832,7 +857,7 @@ DO $$ BEGIN
 END $$;
 
 INSERT INTO br_ipc_result (order_id, step_no, test_seq, ipc_item_id, measured_value, tested_at, result_text)
-SELECT r.order_id, 1, r.test_seq, i.ipc_item_id, r.measured_value, r.tested_at, r.result_text
+SELECT r.order_id, 3, r.test_seq, i.ipc_item_id, r.measured_value, r.tested_at, r.result_text
 FROM seed_order_ipc r JOIN ipc_item i USING (item_code)
 WHERE r.requested AND (:'run_backfill'::boolean OR EXISTS (SELECT FROM import_batches b WHERE b.batch=r.batch))
 ON CONFLICT (test_seq,step_no,order_id,ipc_item_id) DO NOTHING;
@@ -848,7 +873,7 @@ INSERT INTO br_tableting_summary (
     stiffness_max, stiffness_min, ejection_mean, ejection_max, ejection_min,
     srel_production_mean, srel_production_max, weekend_run
 )
-SELECT o.order_id, 1, s.tbl_speed_mean, s.fom_mean, s.main_comp_force_mean, s.main_comp_force_sd,
+SELECT o.order_id, 3, s.tbl_speed_mean, s.fom_mean, s.main_comp_force_mean, s.main_comp_force_sd,
        s.main_comp_force_median, s.pre_comp_force_mean, s.tbl_fill_mean, s.tbl_fill_sd, s.stiffness_mean,
        s.stiffness_max, s.stiffness_min, s.ejection_mean, s.ejection_max, s.ejection_min,
        s.srel_production_mean, s.srel_production_max, s.weekend_run

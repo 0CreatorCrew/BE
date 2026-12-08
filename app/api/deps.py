@@ -10,6 +10,8 @@ from app.core.exceptions import AuthenticationError
 from app.core.tracing import tracing
 from app.db import Database, database
 from app.repositories.batch_analysis_repository import BatchAnalysisRepository
+from app.repositories.batch_repository import BatchRepository
+from app.repositories.campaign_repository import CampaignRepository
 from app.repositories.capa_agent_repository import CapaAgentRepository
 from app.repositories.chat_thread_repository import ChatThreadRepository
 from app.repositories.health_repository import HealthRepository
@@ -21,10 +23,13 @@ from app.repositories.rca_repository import RcaRepository
 from app.schemas.auth import UserProfile
 from app.services.agent_service import AgentService
 from app.services.auth_service import AuthService
+from app.services.batch_service import BatchService
+from app.services.campaign_service import CampaignService
 from app.services.capa_agent_service import CapaAgentService
 from app.services.capa_service import CapaService
 from app.services.chat_service import ChatService
 from app.services.completion_service import CompletionService
+from app.services.demo_service import DemoService
 from app.services.effectiveness_service import EffectivenessService
 from app.services.health_service import HealthService
 from app.services.incident_report_service import IncidentReportService
@@ -91,6 +96,26 @@ async def get_product_service(session: DbSessionDep) -> ProductService:
 
 
 ProductServiceDep = Annotated[ProductService, Depends(get_product_service)]
+
+
+# --- Batches (수율 대시보드 배치 카드) --------------------------------------------
+
+
+async def get_batch_service(session: DbSessionDep) -> BatchService:
+    return BatchService(BatchRepository(session), BatchAnalysisRepository(session))
+
+
+BatchServiceDep = Annotated[BatchService, Depends(get_batch_service)]
+
+
+# --- Campaigns (수율 대시보드) ------------------------------------------------
+
+
+async def get_campaign_service(session: DbSessionDep) -> CampaignService:
+    return CampaignService(CampaignRepository(session))
+
+
+CampaignServiceDep = Annotated[CampaignService, Depends(get_campaign_service)]
 
 
 # --- Auth -------------------------------------------------------------------
@@ -289,3 +314,13 @@ async def get_completion_service(db: DatabaseDep) -> CompletionService:
 
 
 CompletionServiceDep = Annotated[CompletionService, Depends(get_completion_service)]
+
+
+# --- Demo (라이브 시연) -----------------------------------------------------------
+
+
+async def get_demo_service(db: DatabaseDep) -> DemoService:
+    return DemoService(db)
+
+
+DemoServiceDep = Annotated[DemoService, Depends(get_demo_service)]

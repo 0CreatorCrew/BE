@@ -285,6 +285,155 @@
         }
       }
     },
+    "/api/v1/batches/{batch_no}/card": {
+      "get": {
+        "tags": ["batches"],
+        "summary": "배치 카드: 공정 진행 상태, 수율·양품 수, 같은 주성분 로트 평균 비교",
+        "description": "수율 대시보드 그래프에서 배치를 눌렀을 때 열리는 카드. 공정마다 완료·진행 중·수행 전, 지금 볼 공정의 수율·하한·상한·양품 수·설비·로트, 같은 주성분 로트를 쓴 다른 배치들의 평균과 비교한 값을 돌려준다. 발생보고서 초안과 승인은 `incident.incident_id`로 `/incidents/{incident_id}` API를 부른다.",
+        "operationId": "get_batch_card_api_v1_batches__batch_no__card_get",
+        "parameters": [
+          {
+            "name": "batch_no",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 50,
+              "description": "배치 번호 (예: 851)",
+              "title": "Batch No"
+            },
+            "description": "배치 번호 (예: 851)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchCardResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "입력값이 올바르지 않음",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "로그인 필요",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "배치 없음",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "DB 미설정·접속 실패",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/campaigns/active": {
+      "get": {
+        "tags": ["campaigns"],
+        "summary": "제품 코드별 운영 중인 캠페인과 배치별 타정 수율 (수율 대시보드 상단 그래프)",
+        "description": "운영 중인 캠페인마다 시작 일시, 수율 하한·상한, 하한 아래 배치 수와 그 제품의 모든 배치를 돌려준다 (페이지 없음). 배치는 작업 시작순이고 시작 전 배치는 뒤에 온다. 운영 중인 캠페인이 없으면 `campaigns`가 빈 목록이다.",
+        "operationId": "list_active_campaigns_api_v1_campaigns_active_get",
+        "parameters": [
+          {
+            "name": "product_code",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 20,
+              "description": "제품 코드 (예: 13)",
+              "title": "Product Code"
+            },
+            "description": "제품 코드 (예: 13)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActiveCampaignResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "입력값이 올바르지 않음",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "로그인 필요",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "제품 코드 없음",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "DB 미설정·접속 실패",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/capa/{incident_id}": {
       "get": {
         "tags": ["capa"],
@@ -433,13 +582,102 @@
             }
           }
         }
+      },
+      "post": {
+        "tags": ["capa"],
+        "summary": "CAPA Agent 다시 시작 (자동 시작이 실패했을 때)",
+        "description": "`CAPA 보고서 작성 중`: 남은 초안·평가 계획을 쓰고 CAPA 보고서(`capa_plan`·`capa_action`)를 만든다. 담당자 = 공정 엔지니어, 부서 = 발생보고서 부서, 기한 = 오늘 + 30일, 합격기준 = Agent 제안이며 `PATCH /capa/{incident_id}`로 고친다. `CAPA 진행 중`: 조치가 모두 완료됐으면 유효성 평가를 쓴다. 작성은 백그라운드라 결과는 `GET /capa/{incident_id}`·`…/effectiveness`로 본다. 쓸 안 없이 보고서만 만들었으면 `run`은 null.",
+        "operationId": "restart_capa_agent_api_v1_capa__incident_id__post",
+        "parameters": [
+          {
+            "name": "incident_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Incident Id"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CapaRunAccepted"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "채택 원인이 없음",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "로그인이 필요함",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "이 배치의 품질 담당자가 아님",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "발생보고서·RCA 보고서가 없음",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "지금 할 수 없음 (상태가 다름, 이미 실행 중, 할 일 없음)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "DB 미설정·장애",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/capa/{incident_id}/approve": {
       "post": {
         "tags": ["capa"],
         "summary": "CAPA 보고서 작성 완료 (품질 담당자 승인)",
-        "description": "조치가 1건 이상이고 조치 칸이 모두 채워져 있어야 한다(아니면 422와 `missing_fields`). 계획 승인자·승인일을 기록하고 'CAPA 진행 중'으로 바꾼다. 이후 조치 수행 결과는 DB에 기록되고, 모든 조치가 완료되면 유효성 평가를 할 수 있다. 이미 승인했으면 409.",
+        "description": "조치가 1건 이상이고 조치 칸이 모두 채워져 있어야 한다(아니면 422와 `missing_fields`). 계획 승인자·승인일을 기록하고 'CAPA 진행 중'(조치 수행 대기)으로 바꾼다. 조치 수행 기록이 모두 들어오면 수행 완료 알림과 함께 CAPA Agent가 유효성 평가를 시작한다. 이미 승인했으면 409.",
         "operationId": "approve_capa_report_api_v1_capa__incident_id__approve_post",
         "parameters": [
           {
@@ -651,7 +889,7 @@
       "get": {
         "tags": ["capa"],
         "summary": "유효성 평가 보고서",
-        "description": "조치 전후 수율 차트(일탈 전 배치 · 일탈 배치 · 조치 후 평가 배치), 적용한 시정조치, 채택된 근본원인의 핵심 변수 카드(일탈 배치 값 → 조치 후 값, 합격 여부는 자동 판정 안 함), 근거 자료, 평가 칸. `actions_done`이 false면 `pending_actions`의 조치가 끝나야 평가를 완료할 수 있다. CAPA 초안이 없으면 404.",
+        "description": "조치 전후 수율 차트(일탈 전 배치 · 일탈 배치 · 조치 후 평가 배치), 적용한 시정조치, 채택된 근본원인의 핵심 변수 카드(일탈 배치 값 → 조치 후 값, 합격 여부는 자동 판정 안 함), 근거 자료, 평가(CAPA Agent가 작성, 읽기 전용). CAPA 초안이 없으면 404.",
         "operationId": "get_effectiveness_api_v1_capa__incident_id__effectiveness_get",
         "parameters": [
           {
@@ -697,176 +935,6 @@
           },
           "404": {
             "description": "사건 또는 보고서 없음",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      },
-      "patch": {
-        "tags": ["capa"],
-        "summary": "유효성 평가 임시 저장",
-        "description": "평가 근거 요약·평가 의견·종합 판정(효과적 | 미흡 | 추가 관찰) 중 바뀐 칸만 저장한다. 이 배치의 품질 담당자만, 'CAPA 진행 중'에서만 저장할 수 있다.",
-        "operationId": "update_effectiveness_api_v1_capa__incident_id__effectiveness_patch",
-        "parameters": [
-          {
-            "name": "incident_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Incident Id"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/EffectivenessUpdate"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/EffectivenessResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "입력 오류 또는 필수 칸 누락 (`missing_fields`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "로그인 필요",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "이 배치를 맡은 그 역할(공정 엔지니어·품질 담당자)이 아님",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "사건 또는 보고서 없음",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "지금 상태에서 할 수 없음 (이미 승인됨 등)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/capa/{incident_id}/effectiveness/approve": {
-      "post": {
-        "tags": ["capa"],
-        "summary": "유효성 평가 완료 → 완료보고서 작성",
-        "description": "모든 CAPA 조치가 완료되지 않았으면 409. 평가 의견·종합 판정이 비어 있으면 422와 `missing_fields`. 완료하면 '완료보고서 작성 중'이 되고 완료보고서 초안(CR-…)이 만들어진다. 이미 완료했으면 409.",
-        "operationId": "approve_effectiveness_api_v1_capa__incident_id__effectiveness_approve_post",
-        "parameters": [
-          {
-            "name": "incident_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Incident Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/EffectivenessResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "입력 오류 또는 필수 칸 누락 (`missing_fields`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "로그인 필요",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "이 배치를 맡은 그 역할(공정 엔지니어·품질 담당자)이 아님",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "사건 또는 보고서 없음",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "지금 상태에서 할 수 없음 (이미 승인됨 등)",
             "content": {
               "application/json": {
                 "schema": {
@@ -2729,10 +2797,289 @@
           }
         }
       }
+    },
+    "/api/v1/demo/batches/{batch_no}": {
+      "post": {
+        "tags": ["demo"],
+        "summary": "시연 배치 적재",
+        "description": "시연 배치(851, 852)의 제조·타정·IPC 기록을 DB에 넣고 수율을 하한·상한과 대조한다. 벗어나면 발생보고서 초안을 쓰고 담당 공정 엔지니어·품질 담당자에게 알림을 보낸다. 요청 본문은 없다. 851은 850이, 852는 851이 먼저 있어야 한다.",
+        "operationId": "load_demo_batch_api_v1_demo_batches__batch_no__post",
+        "parameters": [
+          {
+            "name": "batch_no",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 50,
+              "description": "시연 배치 번호",
+              "examples": ["851"],
+              "title": "Batch No"
+            },
+            "description": "시연 배치 번호"
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DemoBatchLoaded"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "입력값이 올바르지 않음",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "로그인 필요",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "시연 배치가 아니거나 없음",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "DB 미설정·접속 실패",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "이미 적재됨, 앞 배치가 없음",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": ["demo"],
+        "summary": "시연 배치와 파생 데이터 삭제 (처음부터 다시 시연)",
+        "description": "시연 배치의 제조 기록과 그 배치에서 생긴 알림·발생보고서·RCA·CAPA·유효성 평가·완료보고서를 모두 지운다. 실행 중인 RCA·CAPA도 멈춘다. 851을 지우면 852도 함께 지운다. 시연 배치가 아닌 배치(716~718, 850)는 지울 수 없다.",
+        "operationId": "delete_demo_batch_api_v1_demo_batches__batch_no__delete",
+        "parameters": [
+          {
+            "name": "batch_no",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 50,
+              "description": "시연 배치 번호",
+              "examples": ["851"],
+              "title": "Batch No"
+            },
+            "description": "시연 배치 번호"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DemoBatchDeleted"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "입력값이 올바르지 않음",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "로그인 필요",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "시연 배치가 아니거나 없음",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "DB 미설정·접속 실패",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
     "schemas": {
+      "ActiveCampaign": {
+        "properties": {
+          "campaign_id": {
+            "type": "integer",
+            "title": "Campaign Id"
+          },
+          "campaign_no": {
+            "type": "string",
+            "title": "Campaign No"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "description": "운영 중"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At",
+            "description": "첫 배치의 작업 시작. 아직 시작한 배치가 없으면 null"
+          },
+          "yield_lower_limit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Yield Lower Limit",
+            "description": "하한선(%). 배치마다 다르면 가장 최근에 시작한 배치의 기준"
+          },
+          "yield_upper_limit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Yield Upper Limit",
+            "description": "상한선(%). 기준이 없으면 null"
+          },
+          "batch_count": {
+            "type": "integer",
+            "title": "Batch Count",
+            "description": "전체 배치 수 (예정 포함)"
+          },
+          "measured_count": {
+            "type": "integer",
+            "title": "Measured Count",
+            "description": "수율이 기록된 배치 수 ('하한 아래 1 / 2'의 2)"
+          },
+          "below_limit_count": {
+            "type": "integer",
+            "title": "Below Limit Count",
+            "description": "하한보다 낮은 배치 수 ('하한 아래 1 / 2'의 1)"
+          },
+          "needs_action": {
+            "type": "boolean",
+            "title": "Needs Action",
+            "description": "조치 필요 배치가 하나라도 있는지"
+          },
+          "batches": {
+            "items": {
+              "$ref": "#/components/schemas/CampaignBatch"
+            },
+            "type": "array",
+            "title": "Batches",
+            "description": "작업 시작순. 시작 전 배치는 뒤에"
+          }
+        },
+        "type": "object",
+        "required": [
+          "campaign_id",
+          "campaign_no",
+          "status",
+          "started_at",
+          "yield_lower_limit",
+          "yield_upper_limit",
+          "batch_count",
+          "measured_count",
+          "below_limit_count",
+          "needs_action",
+          "batches"
+        ],
+        "title": "ActiveCampaign",
+        "description": "그래프 카드 하나."
+      },
+      "ActiveCampaignResponse": {
+        "properties": {
+          "product_code": {
+            "type": "string",
+            "title": "Product Code"
+          },
+          "product_name": {
+            "type": "string",
+            "title": "Product Name"
+          },
+          "campaigns": {
+            "items": {
+              "$ref": "#/components/schemas/ActiveCampaign"
+            },
+            "type": "array",
+            "title": "Campaigns",
+            "description": "운영 중인 캠페인. 없으면 빈 목록"
+          }
+        },
+        "type": "object",
+        "required": ["product_code", "product_name", "campaigns"],
+        "title": "ActiveCampaignResponse"
+      },
       "AgentInfo": {
         "properties": {
           "key": {
@@ -2871,6 +3218,214 @@
         "title": "Assignee",
         "description": "지금 단계를 맡은 담당자 (RCA 보고서 작성까지 공정 엔지니어, 이후 품질 담당자)."
       },
+      "BatchCardResponse": {
+        "properties": {
+          "order_id": {
+            "type": "integer",
+            "title": "Order Id"
+          },
+          "batch_no": {
+            "type": "string",
+            "title": "Batch No"
+          },
+          "product_code": {
+            "type": "string",
+            "title": "Product Code"
+          },
+          "product_name": {
+            "type": "string",
+            "title": "Product Name"
+          },
+          "incident": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BatchIncident"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "이 배치의 사건 (완료되지 않은 것 먼저, 그다음 최신). 없으면 null"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/BatchStep"
+            },
+            "type": "array",
+            "title": "Steps",
+            "description": "공정 순서대로"
+          },
+          "current": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CurrentStep"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "지금 볼 공정: 열린 사건의 공정 → 진행 중인 공정 → 수율이 기록된 마지막 공정 → 끝난 마지막 공정. 시작 전 배치는 null"
+          },
+          "lot_comparison": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LotComparison"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`current`가 없으면 null"
+          }
+        },
+        "type": "object",
+        "required": [
+          "order_id",
+          "batch_no",
+          "product_code",
+          "product_name",
+          "incident",
+          "steps",
+          "current",
+          "lot_comparison"
+        ],
+        "title": "BatchCardResponse"
+      },
+      "BatchIncident": {
+        "properties": {
+          "incident_id": {
+            "type": "integer",
+            "title": "Incident Id"
+          },
+          "incident_no": {
+            "type": "string",
+            "title": "Incident No"
+          },
+          "incident_type": {
+            "type": "string",
+            "title": "Incident Type",
+            "description": "수율 이상 | 수율 일탈"
+          },
+          "type_label": {
+            "type": "string",
+            "title": "Type Label",
+            "description": "화면 이름 (수율 이상 → 이상 추세)"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "incident_id",
+          "incident_no",
+          "incident_type",
+          "type_label",
+          "status"
+        ],
+        "title": "BatchIncident",
+        "description": "카드 제목 옆 배지와 발생보고서 버튼이 가리키는 사건."
+      },
+      "BatchState": {
+        "type": "string",
+        "enum": ["조치 필요", "종결", "정상", "현재 공정", "예정"]
+      },
+      "BatchStep": {
+        "properties": {
+          "step_no": {
+            "type": "integer",
+            "title": "Step No"
+          },
+          "process_name": {
+            "type": "string",
+            "title": "Process Name"
+          },
+          "state": {
+            "$ref": "#/components/schemas/StepState",
+            "description": "진행 중: 끝나지 않았거나, 이 공정에 완료되지 않은 사건이 있음"
+          },
+          "on_hold": {
+            "type": "boolean",
+            "title": "On Hold",
+            "description": "앞 공정의 사건 때문에 시작하지 못함 (화면의 '보류')"
+          },
+          "is_current": {
+            "type": "boolean",
+            "title": "Is Current",
+            "description": "`current`가 보여 주는 공정"
+          },
+          "work_start": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Work Start"
+          },
+          "work_end": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Work End"
+          },
+          "yield_pct": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Yield Pct"
+          },
+          "yield_lower_limit": {
+            "type": "string",
+            "title": "Yield Lower Limit"
+          },
+          "yield_upper_limit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Yield Upper Limit"
+          },
+          "judgment": {
+            "$ref": "#/components/schemas/YieldJudgment"
+          }
+        },
+        "type": "object",
+        "required": [
+          "step_no",
+          "process_name",
+          "state",
+          "on_hold",
+          "is_current",
+          "work_start",
+          "work_end",
+          "yield_pct",
+          "yield_lower_limit",
+          "yield_upper_limit",
+          "judgment"
+        ],
+        "title": "BatchStep",
+        "description": "공정 단계 한 칸."
+      },
       "BatchValue": {
         "properties": {
           "batch_no": {
@@ -2892,6 +3447,121 @@
         "type": "object",
         "required": ["batch_no", "value"],
         "title": "BatchValue"
+      },
+      "CampaignBatch": {
+        "properties": {
+          "order_id": {
+            "type": "integer",
+            "title": "Order Id"
+          },
+          "batch_no": {
+            "type": "string",
+            "title": "Batch No"
+          },
+          "process_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Process Name",
+            "description": "수율을 보는 공정 (타정). 제조지시에 없으면 null"
+          },
+          "work_start": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Work Start"
+          },
+          "work_end": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Work End"
+          },
+          "yield_pct": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Yield Pct",
+            "description": "실제 수율(%). 기록 전이면 null (0이 아님)"
+          },
+          "yield_lower_limit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Yield Lower Limit",
+            "description": "이 배치의 제조지시에 적용된 하한(%)"
+          },
+          "yield_upper_limit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Yield Upper Limit",
+            "description": "상한(%). 기준이 없으면 null"
+          },
+          "state": {
+            "$ref": "#/components/schemas/BatchState",
+            "description": "조치 필요: 완료되지 않은 사건이 있거나, 상하한을 벗어났는데 사건이 없음. 종결: 사건이 모두 완료. 정상: 상하한 이내. 현재 공정: 시작했고 수율 기록 전. 예정: 시작 전"
+          },
+          "incident_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Incident Id",
+            "description": "이 배치의 사건 (완료되지 않은 것 먼저, 그다음 최신). 없으면 null"
+          }
+        },
+        "type": "object",
+        "required": [
+          "order_id",
+          "batch_no",
+          "process_name",
+          "work_start",
+          "work_end",
+          "yield_pct",
+          "yield_lower_limit",
+          "yield_upper_limit",
+          "state",
+          "incident_id"
+        ],
+        "title": "CampaignBatch",
+        "description": "그래프의 점 하나."
       },
       "CapaActionListResponse": {
         "properties": {
@@ -3558,6 +4228,93 @@
         "type": "object",
         "title": "CapaReportUpdate"
       },
+      "CapaRun": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Run Id"
+          },
+          "run_no": {
+            "type": "integer",
+            "title": "Run No"
+          },
+          "status": {
+            "$ref": "#/components/schemas/RunStatus"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Started At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "duration_sec": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Sec",
+            "description": "끝난 실행의 걸린 초"
+          },
+          "elapsed_sec": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Elapsed Sec",
+            "description": "시작부터 지금(끝났으면 종료)까지 초. DB 시계 기준이라 브라우저 시간대와 무관. 화면 타이머는 이 값에서부터 센다"
+          }
+        },
+        "type": "object",
+        "required": ["run_id", "run_no", "status", "started_at"],
+        "title": "CapaRun",
+        "description": "CAPA 실행 한 건 (RCA 실행과 같은 칸)."
+      },
+      "CapaRunAccepted": {
+        "properties": {
+          "incident_id": {
+            "type": "integer",
+            "title": "Incident Id"
+          },
+          "rca_id": {
+            "type": "integer",
+            "title": "Rca Id"
+          },
+          "run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CapaRun"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "시작한 실행. 쓸 안이 없어 CAPA 보고서만 바로 만들었으면 null"
+          }
+        },
+        "type": "object",
+        "required": ["incident_id", "rca_id", "run"],
+        "title": "CapaRunAccepted"
+      },
       "CapaTrackingSection": {
         "properties": {
           "done_count": {
@@ -3579,7 +4336,7 @@
         "type": "object",
         "required": ["done_count", "total", "actions"],
         "title": "CapaTrackingSection",
-        "description": "2 실행 추적 및 이행 확인 (조치 수행 결과는 DB에 기록된다, 읽기 전용)."
+        "description": "2 실행 추적 및 이행 확인 (CAPA 보고서 승인 때 모든 조치 완료, 읽기 전용)."
       },
       "Category6M": {
         "type": "string",
@@ -4545,9 +5302,284 @@
         "type": "string",
         "enum": ["확인", "추정"]
       },
+      "CurrentStep": {
+        "properties": {
+          "step_no": {
+            "type": "integer",
+            "title": "Step No"
+          },
+          "process_name": {
+            "type": "string",
+            "title": "Process Name"
+          },
+          "yield_pct": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Yield Pct",
+            "description": "실제 수율(%). 기록 전이면 null (0이 아님)"
+          },
+          "yield_lower_limit": {
+            "type": "string",
+            "title": "Yield Lower Limit",
+            "description": "이 배치의 제조지시에 적용된 하한(%)"
+          },
+          "yield_upper_limit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Yield Upper Limit",
+            "description": "상한(%). 기준이 없으면 null"
+          },
+          "judgment": {
+            "$ref": "#/components/schemas/YieldJudgment"
+          },
+          "shortfall_pct": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shortfall Pct",
+            "description": "하한 − 수율(%p). 하한 미달일 때만, 아니면 null"
+          },
+          "excess_pct": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Excess Pct",
+            "description": "수율 − 상한(%p). 상한 초과일 때만, 아니면 null"
+          },
+          "min_good_qty": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Good Qty",
+            "description": "최소 양품 수 = 수율 분모 × 하한. 분모가 없으면 null"
+          },
+          "good_qty": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Good Qty",
+            "description": "실제 양품 수. 기록이 없으면 null"
+          },
+          "short_qty": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Short Qty",
+            "description": "부족한 양품 수. 부족하지 않으면 0, 계산할 수 없으면 null"
+          },
+          "qty_unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Qty Unit",
+            "description": "양품 수의 단위 (예: 정)"
+          },
+          "equipment": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Equipment"
+          },
+          "material_lots": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Material Lots",
+            "description": "원료 번호 = 주성분 로트"
+          },
+          "work_start": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Work Start"
+          },
+          "work_end": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Work End"
+          }
+        },
+        "type": "object",
+        "required": [
+          "step_no",
+          "process_name",
+          "yield_pct",
+          "yield_lower_limit",
+          "yield_upper_limit",
+          "judgment",
+          "shortfall_pct",
+          "excess_pct",
+          "min_good_qty",
+          "good_qty",
+          "short_qty",
+          "qty_unit",
+          "equipment",
+          "material_lots",
+          "work_start",
+          "work_end"
+        ],
+        "title": "CurrentStep",
+        "description": "지금 볼 공정의 수율과 배치 정보."
+      },
       "DatabaseStatus": {
         "type": "string",
         "enum": ["ok", "unavailable", "not_configured"]
+      },
+      "DemoBatchDeleted": {
+        "properties": {
+          "batch_nos": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Batch Nos",
+            "description": "삭제한 배치. 851을 지우면 852도 함께 지운다"
+          },
+          "deleted": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Deleted",
+            "description": "표 이름 → 지운 행 수"
+          }
+        },
+        "type": "object",
+        "required": ["batch_nos", "deleted"],
+        "title": "DemoBatchDeleted",
+        "description": "삭제한 시연 배치."
+      },
+      "DemoBatchLoaded": {
+        "properties": {
+          "batch_no": {
+            "type": "string",
+            "title": "Batch No"
+          },
+          "order_id": {
+            "type": "integer",
+            "title": "Order Id"
+          },
+          "process_name": {
+            "type": "string",
+            "title": "Process Name",
+            "description": "수율이 기록된 공정 (타정)"
+          },
+          "yield_pct": {
+            "type": "string",
+            "title": "Yield Pct",
+            "description": "공정 수율(%)"
+          },
+          "yield_lower_limit": {
+            "type": "string",
+            "title": "Yield Lower Limit"
+          },
+          "yield_upper_limit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Yield Upper Limit"
+          },
+          "judgment": {
+            "$ref": "#/components/schemas/YieldJudgment",
+            "description": "하한 미달·상한 초과면 수율 일탈"
+          },
+          "incident_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Incident Id",
+            "description": "자동 작성한 발생보고서 초안의 사건 ID. 범위 내면 null"
+          },
+          "notified": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Notified",
+            "description": "수율 일탈 알림을 받은 사람 (people.person_id)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "batch_no",
+          "order_id",
+          "process_name",
+          "yield_pct",
+          "yield_lower_limit",
+          "yield_upper_limit",
+          "judgment",
+          "incident_id",
+          "notified"
+        ],
+        "title": "DemoBatchLoaded",
+        "description": "적재한 시연 배치."
       },
       "Disposition": {
         "type": "string",
@@ -4582,7 +5614,7 @@
           "status_label": {
             "type": "string",
             "title": "Status Label",
-            "description": "유효성 평가 상태 문구 (조치 이행 대기, 평가 중 …)"
+            "description": "유효성 평가 상태 문구 (평가 중, 평가 완료 …)"
           },
           "updated_at": {
             "type": "string",
@@ -4590,35 +5622,10 @@
             "title": "Updated At",
             "description": "사건의 최근 갱신 일시 (목록의 updated_at과 같은 값)"
           },
-          "can_edit": {
+          "capa_running": {
             "type": "boolean",
-            "title": "Can Edit",
-            "description": "임시 저장 (담당 품질 담당자, 'CAPA 진행 중')"
-          },
-          "can_approve": {
-            "type": "boolean",
-            "title": "Can Approve",
-            "description": "유효성 평가 완료 (조치가 모두 완료된 뒤)"
-          },
-          "actions_done": {
-            "type": "boolean",
-            "title": "Actions Done"
-          },
-          "pending_actions": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Pending Actions",
-            "description": "아직 완료되지 않은 조치 ID"
-          },
-          "missing_fields": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Missing Fields",
-            "description": "평가 완료 전에 채워야 하는 칸 중 빈 칸"
+            "title": "Capa Running",
+            "description": "CAPA Agent가 유효성 평가를 작성 중"
           },
           "documents": {
             "items": {
@@ -4669,11 +5676,7 @@
           "status",
           "status_label",
           "updated_at",
-          "can_edit",
-          "can_approve",
-          "actions_done",
-          "pending_actions",
-          "missing_fields",
+          "capa_running",
           "documents",
           "yield_chart",
           "applied_actions",
@@ -4824,45 +5827,6 @@
         ],
         "title": "EffectivenessSummary",
         "description": "3 유효성 평가 및 종결 (요약, 읽기 전용). 평가는 유효성 평가 보고서에서 한다."
-      },
-      "EffectivenessUpdate": {
-        "properties": {
-          "evidence_summary": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Evidence Summary"
-          },
-          "review_opinion": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Review Opinion"
-          },
-          "overall_judgment": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/OverallJudgment"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "type": "object",
-        "title": "EffectivenessUpdate",
-        "description": "임시 저장. 보낸 칸 중 바뀐 칸만 저장한다."
       },
       "ErrorResponse": {
         "properties": {
@@ -5904,11 +6868,6 @@
             },
             "type": "array",
             "title": "Capa Actions"
-          },
-          "effectiveness_ready": {
-            "type": "boolean",
-            "title": "Effectiveness Ready",
-            "description": "CAPA 조치가 모두 완료되어 유효성 평가를 할 수 있는지"
           }
         },
         "type": "object",
@@ -5920,8 +6879,7 @@
           "status",
           "stages",
           "documents",
-          "capa_actions",
-          "effectiveness_ready"
+          "capa_actions"
         ],
         "title": "IncidentLifecycleResponse",
         "description": "대시보드 배치 카드: 단계 + 보고서 상태 + CAPA 조치 요약."
@@ -6835,6 +7793,113 @@
         "required": ["authenticated"],
         "title": "LoginStatus"
       },
+      "LotComparison": {
+        "properties": {
+          "material_lots": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Material Lots"
+          },
+          "batch_nos": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Batch Nos",
+            "description": "평균에 들어간 배치 (이번 배치 제외, 같은 제품·공정, 작업 시작순)"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/LotComparisonRow"
+            },
+            "type": "array",
+            "title": "Rows",
+            "description": "기록이 있는 항목만. 비교할 배치가 없으면 빈 목록"
+          }
+        },
+        "type": "object",
+        "required": ["material_lots", "batch_nos", "rows"],
+        "title": "LotComparison",
+        "description": "같은 주성분 로트를 쓴 다른 배치들의 평균과 비교."
+      },
+      "LotComparisonRow": {
+        "properties": {
+          "variable": {
+            "type": "string",
+            "title": "Variable"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label",
+            "description": "예: 타정 수율, 최대 배출력"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value",
+            "description": "이번 배치 값. 기록이 없으면 null"
+          },
+          "average": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Average",
+            "description": "같은 로트 배치들의 평균. 기록이 없으면 null"
+          },
+          "diff": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Diff",
+            "description": "이번 − 평균. 둘 중 하나라도 없으면 null"
+          },
+          "n_used": {
+            "type": "integer",
+            "title": "N Used",
+            "description": "평균에 쓴 배치 수 (기록이 없는 배치는 뺀다)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "variable",
+          "label",
+          "unit",
+          "value",
+          "average",
+          "diff",
+          "n_used"
+        ],
+        "title": "LotComparisonRow"
+      },
       "MetricCard": {
         "properties": {
           "variable": {
@@ -6958,7 +8023,7 @@
           "type_label": {
             "type": "string",
             "title": "Type Label",
-            "description": "화면 이름 (수율 일탈 | 이상 추세 | RCA 보고서 검토 요청)"
+            "description": "화면 이름 (수율 일탈 | 이상 추세 | RCA 분석 완료 …)"
           },
           "title": {
             "type": "string",
@@ -7118,6 +8183,17 @@
             ],
             "title": "Incident Id",
             "description": "이 배치·공정의 사건 ID (RCA·보고서 API 경로). 사건은 알림보다 늦게 생길 수 있어 그 전에는 null이다. 배치를 열 때 부르는 읽음 응답에서 다시 확인한다"
+          },
+          "report": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReportKind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "알림 버튼이 여는 보고서 (incident | rca | capa | completion). 경로는 incident_id로 만든다"
           }
         },
         "type": "object",
@@ -7126,14 +8202,23 @@
           "batch_no",
           "step_no",
           "process_name",
-          "incident_id"
+          "incident_id",
+          "report"
         ],
         "title": "NotificationTarget",
         "description": "대시보드에서 해당 배치를 여는 데 필요한 식별자."
       },
       "NotificationType": {
         "type": "string",
-        "enum": ["수율 일탈", "수율 이상", "RCA 보고서"]
+        "enum": [
+          "수율 일탈",
+          "수율 이상",
+          "RCA 완료",
+          "RCA 보고서",
+          "CAPA 보고서",
+          "CAPA 수행 완료",
+          "완료 보고서"
+        ]
       },
       "OverallJudgment": {
         "type": "string",
@@ -8238,6 +9323,10 @@
         "type": "string",
         "enum": ["done", "current", "waiting"]
       },
+      "StepState": {
+        "type": "string",
+        "enum": ["완료", "진행 중", "수행 전"]
+      },
       "StreamInput": {
         "properties": {
           "message": {
@@ -8598,7 +9687,7 @@
               }
             ],
             "title": "Shortfall",
-            "description": "하한 대비 부족분 = 적용 하한 − 실제 수율 (%p). 수율 일탈만, 이상 추세는 null"
+            "description": "하한 대비 부족분 = 적용 하한 − 실제 수율 (%p). 하한에 못 미친 수율 일탈만. 이상 추세·상한 초과는 null"
           },
           "unit": {
             "type": "string",
@@ -8692,7 +9781,7 @@
               }
             ],
             "title": "Recipient Ids",
-            "description": "수신자 ID (people.person_id). 생략하면 그 배치의 담당 공정 엔지니어"
+            "description": "수신자 ID (people.person_id). 생략하면 그 배치의 담당 공정 엔지니어·품질 담당자"
           }
         },
         "type": "object",

@@ -14,7 +14,7 @@ BEGIN
     WHERE i.incident_no = 'INC-SIM-17-717' AND i.status = '발생보고서 확인 중'
       AND NOT EXISTS (SELECT FROM rca_report r WHERE r.incident_id = i.incident_id);
     SELECT o.order_id INTO followup_order
-    FROM manufacturing_order o JOIN br_step s ON s.order_id = o.order_id AND s.step_no = 1
+    FROM manufacturing_order o JOIN br_step s ON s.order_id = o.order_id AND s.step_no = 3
     WHERE o.batch_no = '718' AND o.source_type = 'synthetic';
     IF inc.incident_id IS NULL OR followup_order IS NULL THEN
         RETURN;

@@ -25,6 +25,7 @@ class StepInfo(TypedDict):
     qa_id: int | None
     process_name: str
     yield_lower_limit: Decimal
+    yield_upper_limit: Decimal | None
 
 
 class NotificationRow(TypedDict):
@@ -96,7 +97,7 @@ class NotificationRepository:
     # ── 생성 ─────────────────────────────────────────────────────────────────
 
     async def get_step(self, order_id: int, step_no: int) -> StepInfo | None:
-        """배치 공정 기준 (배치 번호, 담당 공정 엔지니어·품질 담당자, 공정 이름, 하한)."""
+        """배치 공정 기준 (배치 번호, 담당 공정 엔지니어·품질 담당자, 공정 이름, 하한·상한)."""
         stmt = (
             select(
                 ManufacturingOrder.batch_no,
@@ -104,6 +105,7 @@ class NotificationRepository:
                 ManufacturingOrder.qa_id,
                 Process.process_name,
                 MoStep.yield_lower_limit,
+                MoStep.yield_upper_limit,
             )
             .join(ManufacturingOrder, ManufacturingOrder.order_id == MoStep.order_id)
             .join(Process, Process.process_id == MoStep.process_id)
