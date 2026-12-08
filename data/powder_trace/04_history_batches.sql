@@ -16,11 +16,11 @@ CREATE TEMP TABLE history_base ON COMMIT DROP AS
 SELECT o.order_id AS base_order, o.batch_no::integer AS base_no, o.ps_id, o.campaign_id, o.batch_size,
        o.instructor_id, o.engineer_id, o.qa_id, s.operator_id, s.verifier_id,
        s.yield_pct, s.work_start, s.work_end, m.yield_lower_limit,
-       (SELECT equipment_id FROM br_step_equipment e WHERE e.order_id=o.order_id AND e.step_no=1 LIMIT 1) AS equipment_id
+       (SELECT equipment_id FROM br_step_equipment e WHERE e.order_id=o.order_id AND e.step_no=3 LIMIT 1) AS equipment_id
 FROM manufacturing_order o
-JOIN br_step s ON s.order_id=o.order_id AND s.step_no=1
-JOIN mo_step m ON m.order_id=o.order_id AND m.step_no=1
-JOIN br_tableting_summary t ON t.order_id=o.order_id AND t.step_no=1
+JOIN br_step s ON s.order_id=o.order_id AND s.step_no=3
+JOIN mo_step m ON m.order_id=o.order_id AND m.step_no=3
+JOIN br_tableting_summary t ON t.order_id=o.order_id AND t.step_no=3
 WHERE o.batch_no IN ('850','716') AND o.source_type='synthetic';
 DO $$ BEGIN
     IF (SELECT count(*) FROM history_base) <> 2 THEN
@@ -51,16 +51,23 @@ WITH inserted AS (
 UPDATE history_batch h SET order_id = i.order_id FROM inserted i WHERE h.batch_no = i.batch_no;
 
 INSERT INTO mo_step (order_id, step_no, process_id, yield_lower_limit, yield_upper_limit)
-SELECT h.order_id, 1, 1, h.yield_lower_limit, 100 FROM history_batch h WHERE h.order_id IS NOT NULL;
+SELECT h.order_id, m.step_no, m.process_id, m.yield_lower_limit, m.yield_upper_limit
+FROM history_batch h JOIN mo_step m ON m.order_id = h.base_order WHERE h.order_id IS NOT NULL;
 INSERT INTO batch_record (order_id, recorder_id, mfg_date, batch_yield)
 SELECT h.order_id, h.operator_id, h.end_at::date, round(h.yield_new, 2) FROM history_batch h WHERE h.order_id IS NOT NULL;
 INSERT INTO br_step (order_id, step_no, operator_id, verifier_id, work_desc, actual_output, yield_pct,
                      work_start, work_end, yield_basis_qty, yield_basis_unit, yield_basis_type)
-SELECT h.order_id, 1, h.operator_id, h.verifier_id, '타정 및 깨짐 선별 (합성 이력)', round(h.batch_size * h.yield_new / 100),
+SELECT h.order_id, 3, h.operator_id, h.verifier_id, '타정 및 깨짐 선별 (합성 이력)', round(h.batch_size * h.yield_new / 100),
        h.yield_new, h.start_at, h.end_at, h.batch_size, '정', '제조지시 수량'
 FROM history_batch h WHERE h.order_id IS NOT NULL;
+-- 타정 외 공정은 기준 배치와 같은 간격으로 끝났다.
+INSERT INTO br_step (order_id, step_no, operator_id, verifier_id, work_desc, work_start, work_end)
+SELECT h.order_id, s.step_no, s.operator_id, s.verifier_id, s.work_desc || ' (합성 이력)',
+       h.start_at + (s.work_start - h.work_start), h.start_at + (s.work_end - h.work_start)
+FROM history_batch h JOIN br_step s ON s.order_id = h.base_order AND s.step_no <> 3
+WHERE h.order_id IS NOT NULL;
 INSERT INTO br_step_equipment (order_id, step_no, equipment_id)
-SELECT h.order_id, 1, h.equipment_id FROM history_batch h WHERE h.order_id IS NOT NULL;
+SELECT h.order_id, 3, h.equipment_id FROM history_batch h WHERE h.order_id IS NOT NULL;
 
 INSERT INTO br_tableting_summary (
     order_id, step_no, tbl_speed_mean, fom_mean, main_comp_force_mean, main_comp_force_sd,
@@ -68,7 +75,7 @@ INSERT INTO br_tableting_summary (
     stiffness_max, stiffness_min, ejection_mean, ejection_max, ejection_min,
     srel_production_mean, srel_production_max, weekend_run
 )
-SELECT h.order_id, 1,
+SELECT h.order_id, 3,
        round(s.tbl_speed_mean * (1 + 0.02 * pg_temp.noise(h.batch_no || 'tbl_speed_mean')), 4),
        round(s.fom_mean * (1 + 0.02 * pg_temp.noise(h.batch_no || 'fom_mean')), 4),
        round(s.main_comp_force_mean * (1 + 0.02 * pg_temp.noise(h.batch_no || 'main_comp_force_mean')), 4),
@@ -88,12 +95,12 @@ SELECT h.order_id, 1,
        EXISTS (SELECT FROM generate_series(h.start_at::date, h.end_at::date, interval '1 day') d
                WHERE extract(isodow FROM d) IN (6, 7))
 FROM history_batch h
-JOIN br_tableting_summary s ON s.order_id = h.base_order AND s.step_no = 1
+JOIN br_tableting_summary s ON s.order_id = h.base_order AND s.step_no = 3
 WHERE h.order_id IS NOT NULL;
 
 -- 기준 배치에 있는 IPC 항목(구간 깨짐, 용기 수분, 작업실 온습도, 외기 습도)만 배치당 평균값 하나로 만든다.
 INSERT INTO br_ipc_result (order_id, step_no, test_seq, ipc_item_id, measured_value, tested_at)
-SELECT h.order_id, 1, 1, a.ipc_item_id,
+SELECT h.order_id, 3, 1, a.ipc_item_id,
        round(a.avg_value * (1 + 0.03 * pg_temp.noise(h.batch_no || i.item_code)), 4), h.start_at
 FROM history_batch h
 JOIN (SELECT order_id, ipc_item_id, avg(measured_value) AS avg_value
@@ -105,7 +112,7 @@ WHERE h.order_id IS NOT NULL;
 -- 용기 수분은 기준 배치에 없으므로(717·851만 용기를 측정) 닫힌 용기의 정상 수분(CSV 3.09~3.12%)을 기준으로 만든다.
 -- 그래야 851의 수분(약 3.6%)을 평소 값과 비교할 수 있다.
 INSERT INTO br_ipc_result (order_id, step_no, test_seq, ipc_item_id, measured_value, tested_at)
-SELECT h.order_id, 1, 1, i.ipc_item_id,
+SELECT h.order_id, 3, 1, i.ipc_item_id,
        round(3.1 * (1 + 0.03 * pg_temp.noise(h.batch_no || 'powder_container_moisture')), 4), h.start_at
 FROM history_batch h
 JOIN ipc_item i ON i.item_code = 'powder_container_moisture'

@@ -21,6 +21,7 @@
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Callable, Sequence
+from decimal import Decimal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -71,18 +72,24 @@ def build_text(
     *,
     batch_no: str,
     process_name: str,
-    yield_pct: object,
-    yield_lower_limit: object,
+    yield_pct: Decimal,
+    yield_lower_limit: Decimal,
+    yield_upper_limit: Decimal | None = None,
 ) -> tuple[str, str]:
     """알림 제목·한 줄 요약.
 
     >>> build_text("수율 일탈", batch_no="851", process_name="타정",
-    ...            yield_pct="96.506", yield_lower_limit="97.684")
+    ...            yield_pct=Decimal("96.506"), yield_lower_limit=Decimal("97.684"))
     ('수율 일탈, Batch 851', '타정 수율 96.506, 하한 97.684 아래')
     """
     title = f"{TYPE_LABELS[notification_type]}, Batch {batch_no}"
-    position = "아래" if notification_type == DEVIATION else "가까움"
-    summary = f"{process_name} 수율 {yield_pct}, 하한 {yield_lower_limit} {position}"
+    if notification_type != DEVIATION:
+        position = f"하한 {yield_lower_limit} 가까움"
+    elif yield_upper_limit is not None and yield_pct > yield_upper_limit:
+        position = f"상한 {yield_upper_limit} 위"
+    else:
+        position = f"하한 {yield_lower_limit} 아래"
+    summary = f"{process_name} 수율 {yield_pct}, {position}"
     return title[:TITLE_MAX], summary[:SUMMARY_MAX]
 
 
@@ -141,12 +148,12 @@ async def notify_report(
 
 
 def to_item(row: NotificationRow) -> NotificationItem:
-    """DB 행 → 응답. 부족분(%p) = 적용 하한 − 실제 수율 (수율 일탈만)."""
+    """DB 행 → 응답. 부족분(%p) = 적용 하한 − 실제 수율 (하한에 못 미친 수율 일탈만)."""
     detail = None
     if row["yield_pct"] is not None and row["yield_lower_limit"] is not None:
         shortfall = (
             row["yield_lower_limit"] - row["yield_pct"]
-            if row["notification_type"] == DEVIATION
+            if row["notification_type"] == DEVIATION and row["yield_pct"] < row["yield_lower_limit"]
             else None
         )
         detail = YieldDetail(
@@ -179,6 +186,74 @@ def to_item(row: NotificationRow) -> NotificationItem:
     )
 
 
+async def notify_yield(repo: NotificationRepository, event: YieldEventRequest) -> YieldEventResult:
+    """수율 일탈·이상 추세 한 건 → 수신자별 알림. 이미 있는 알림은 그대로 둔다.
+
+    수신자를 생략하면 그 배치의 담당 공정 엔지니어·품질 담당자에게 보낸다. 커밋은 부른 쪽이 한다.
+    """
+    step = await repo.get_step(event.order_id, event.step_no)
+    if step is None:
+        raise NotificationInputError(
+            f"배치 공정을 찾을 수 없습니다 (제조 ID {event.order_id}, 공정 순서 {event.step_no})"
+        )
+    recipient_ids = event.recipient_ids
+    if recipient_ids is None:
+        if step["engineer_id"] is None:
+            raise NotificationInputError(
+                f"배치 {step['batch_no']}에 담당 공정 엔지니어가 없습니다. 수신자를 지정해 주세요."
+            )
+        recipient_ids = [
+            p for p in dict.fromkeys((step["engineer_id"], step["qa_id"])) if p is not None
+        ]
+    missing = set(recipient_ids) - await repo.existing_people(recipient_ids)
+    if missing:
+        raise NotificationInputError(f"없는 수신자입니다: {', '.join(map(str, sorted(missing)))}")
+
+    lower = (
+        event.yield_lower_limit
+        if event.yield_lower_limit is not None
+        else step["yield_lower_limit"]
+    )
+    title, summary = build_text(
+        event.notification_type,
+        batch_no=step["batch_no"],
+        process_name=step["process_name"],
+        yield_pct=event.yield_pct,
+        yield_lower_limit=lower,
+        yield_upper_limit=step["yield_upper_limit"],
+    )
+    common: dict[str, object] = {
+        "notification_type": event.notification_type,
+        "title": title,
+        "summary": summary,
+        "order_id": event.order_id,
+        "step_no": event.step_no,
+        "yield_pct": event.yield_pct,
+        "yield_lower_limit": lower,
+    }
+    if event.detected_at is not None:
+        common["created_at"] = event.detected_at
+    created = await repo.insert_ignore_duplicates(
+        [{**common, "recipient_id": rid} for rid in recipient_ids]
+    )
+    rows = await repo.find(
+        recipient_ids=recipient_ids,
+        order_id=event.order_id,
+        step_no=event.step_no,
+        notification_type=event.notification_type,
+    )
+
+    logger.info(
+        "notifications created",
+        extra={
+            "notification_type": event.notification_type,
+            "recipients": len(recipient_ids),
+            "created_count": len(created),
+        },
+    )
+    return YieldEventResult(notifications=[to_item(r) for r in rows], created=len(created))
+
+
 class NotificationService:
     def __init__(
         self,
@@ -201,71 +276,7 @@ class NotificationService:
         커밋한 뒤 돌려준다. SSE 구독은 커밋된 알림을 다음 폴링에서 보낸다.
         """
         async with self._database.transaction() as session:
-            repo = self._repository(session)
-            step = await repo.get_step(event.order_id, event.step_no)
-            if step is None:
-                raise NotificationInputError(
-                    "배치 공정을 찾을 수 없습니다 "
-                    f"(제조 ID {event.order_id}, 공정 순서 {event.step_no})"
-                )
-            recipient_ids = event.recipient_ids
-            if recipient_ids is None:
-                if step["engineer_id"] is None:
-                    raise NotificationInputError(
-                        f"배치 {step['batch_no']}에 담당 공정 엔지니어가 없습니다. "
-                        "수신자를 지정해 주세요."
-                    )
-                recipient_ids = [
-                    p for p in dict.fromkeys((step["engineer_id"], step["qa_id"])) if p is not None
-                ]
-            missing = set(recipient_ids) - await repo.existing_people(recipient_ids)
-            if missing:
-                raise NotificationInputError(
-                    f"없는 수신자입니다: {', '.join(map(str, sorted(missing)))}"
-                )
-
-            lower = (
-                event.yield_lower_limit
-                if event.yield_lower_limit is not None
-                else step["yield_lower_limit"]
-            )
-            title, summary = build_text(
-                event.notification_type,
-                batch_no=step["batch_no"],
-                process_name=step["process_name"],
-                yield_pct=event.yield_pct,
-                yield_lower_limit=lower,
-            )
-            common: dict[str, object] = {
-                "notification_type": event.notification_type,
-                "title": title,
-                "summary": summary,
-                "order_id": event.order_id,
-                "step_no": event.step_no,
-                "yield_pct": event.yield_pct,
-                "yield_lower_limit": lower,
-            }
-            if event.detected_at is not None:
-                common["created_at"] = event.detected_at
-            created = await repo.insert_ignore_duplicates(
-                [{**common, "recipient_id": rid} for rid in recipient_ids]
-            )
-            rows = await repo.find(
-                recipient_ids=recipient_ids,
-                order_id=event.order_id,
-                step_no=event.step_no,
-                notification_type=event.notification_type,
-            )
-
-        logger.info(
-            "notifications created",
-            extra={
-                "notification_type": event.notification_type,
-                "recipients": len(recipient_ids),
-                "created_count": len(created),
-            },
-        )
-        return YieldEventResult(notifications=[to_item(r) for r in rows], created=len(created))
+            return await notify_yield(self._repository(session), event)
 
     # ── 조회 ─────────────────────────────────────────────────────────────────
 

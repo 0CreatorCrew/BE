@@ -84,30 +84,36 @@ docker compose run --rm --entrypoint psql seed -X -v ON_ERROR_STOP=1 -f powder_t
 uv run uvicorn app.main:app      # 서버 실행
 ```
 
-3. 시연은 아래 순서로 진행합니다. `seed 2`·`seed 3`과 조치 수행 SQL은 시연 도중 **새 터미널**에서 실행합니다.
+3. 시연은 Swagger(<http://localhost:8000/docs>)에서 아래 순서로 진행합니다. 조치 수행 SQL만 **새 터미널**에서 실행합니다.
    알림의 `target.incident_id`·`target.report`(`incident`·`rca`·`capa`·`completion`)로 열 보고서 화면을 정합니다.
 
-새 DB 기준으로 717 사건은 `incident_id` **1**, 851 사건은 **2**입니다 (`seed 2` 출력의 `incident_id` 칸, 알림의 `target.incident_id`로 확인).
-아래 `2`는 그 값입니다. 승인·발송 `POST`는 body가 없습니다.
+아래 `{id}`는 851 사건의 `incident_id`입니다. 851을 적재할 때마다 바뀌므로 적재 응답이나 알림의 `target.incident_id`에서 확인합니다.
+승인·발송 `POST`는 body가 없습니다.
 
 | 순서 | 누가 | 할 일 | 요청 | 넣을 값 | 결과 |
 |---|---|---|---|---|---|
-| 1 | — | 배치 적재·일탈 감지·발생보고서 | `docker compose run --rm seed 2` | — | 851 타정 수율 94.002% (하한 95%, 1.0%p 미달), `pro`·`qa`에게 `수율 일탈` 알림 |
-| 2 | `pro` | 로그인 | `POST /api/v1/auth/login` | `{"login_id": "pro", "password": "<공유된 비밀번호>"}` | 204 |
-| 3 | `pro` | 알림 → 발생보고서 확인 | `GET /api/v1/notifications` → `GET /api/v1/incidents/2/report` | — | `target.incident_id` = 2. 필수 칸은 seed가 채워 `missing_fields` = `[]` |
-| 4 | `pro` | 발생보고서 승인 | `POST /api/v1/incidents/2/approve` | — | 202, `RCA 진행 중`, RCA 자동 시작 |
-| 5 | `pro` | RCA 진행 보기 (최대 15분) | `GET /api/v1/rca/2/events` (SSE) | — | 6단계 진행 → `RCA 보고서 작성 중`, `pro`·`qa`에게 `RCA 완료` 알림 |
-| 6 | `pro` | RCA 결과·보고서 확인 (고칠 칸만 PATCH) | `GET /api/v1/rca/2`, `GET /api/v1/rca/2/report` | 예: `PATCH /api/v1/rca/2/report` `{"limitations": "외기 온도 기록 없음"}` | 필수 칸(`department`·`investigation_scope`·`observed_problem`)은 Agent가 채움 |
+| 1 | `pro` | 로그인 | `POST /api/v1/auth/login` | `{"login_id": "pro", "password": "<공유된 비밀번호>"}` | 204 |
+| 2 | `pro` | 배치 적재·일탈 감지·발생보고서 | `POST /api/v1/demo/batches/851` | — | 851 타정 수율 94.002% (하한 95%, 1.0%p 미달), 발생보고서 초안, `pro`·`qa`에게 `수율 일탈` 알림. 응답의 `incident_id`가 `{id}` |
+| 3 | `pro` | 알림 → 발생보고서 확인 | `GET /api/v1/notifications` → `GET /api/v1/incidents/{id}/report` | — | `target.incident_id` = `{id}`. 필수 칸은 초안이 채워 `missing_fields` = `[]` |
+| 4 | `pro` | 발생보고서 승인 | `POST /api/v1/incidents/{id}/approve` | — | 202, `RCA 진행 중`, RCA 자동 시작 |
+| 5 | `pro` | RCA 진행 보기 (최대 15분) | `GET /api/v1/rca/{id}/events` (SSE) | — | 6단계 진행 → `RCA 보고서 작성 중`, `pro`·`qa`에게 `RCA 완료` 알림 |
+| 6 | `pro` | RCA 결과·보고서 확인 (고칠 칸만 PATCH) | `GET /api/v1/rca/{id}`, `GET /api/v1/rca/{id}/report` | 예: `PATCH /api/v1/rca/{id}/report` `{"limitations": "외기 온도 기록 없음"}` | 필수 칸(`department`·`investigation_scope`·`observed_problem`)은 Agent가 채움 |
 | 7 | `pro` | 과거 사례 묻기 | `POST /api/v1/chat/threads` `{}` → `POST /api/v1/chat/threads/{thread_id}/messages` | `{"message": "717 사건의 근본원인과 실제로 수행한 CAPA는?"}` | 717의 R1(용기 개방 대기 흡습)·조치·수행일·유효성 판정 |
-| 8 | `pro` | RCA 보고서 작성 완료 | `POST /api/v1/rca/2/report/submit` | — | `RCA 보고서 검토 중`, `qa`에게 `RCA 보고서` 알림 |
-| 9 | `qa` | 로그인 → RCA 승인 | `POST /api/v1/auth/login` → `POST /api/v1/rca/2/report/approve` | `{"login_id": "qa", "password": "<공유된 비밀번호>"}` | `CAPA 보고서 작성 중`, CAPA Agent 자동 시작 |
-| 10 | `qa` | CAPA 알림 → 보고서 확인 | `GET /api/v1/capa/2` | 고칠 때만 `PATCH /api/v1/capa/2` | 원인마다 `CA-R1-01`·`PA-R1-01` …, 담당 = `pro`, 기한 = 오늘 + 30일 |
-| 11 | `qa` | CAPA 보고서 승인 | `POST /api/v1/capa/2/approve` | — | `CAPA 진행 중` (조치 수행 대기) |
-| 12 | — | 다음 배치 적재 + 조치 수행 기록 | `docker compose run --rm seed 3` + 아래 SQL | `actual_done_date` = 오늘 | 852 수율 98.3%로 회복. 30초 안에 조치 `완료` + `qa`에게 `CAPA 수행 완료` 알림 → 유효성 평가 자동 시작 |
-| 13 | `qa` | 평가 끝 알림 → 유효성 평가 확인 | `GET /api/v1/capa/2/effectiveness` | — | 852가 하한 95% 이상이고 평균이 94.002%보다 높아 `유효`, 사건 `완료보고서 작성 중`, `qa`에게 `완료 보고서` 알림 |
-| 14 | `qa` | 완료보고서 확인 | `GET /api/v1/completion/2` | — | 유효성 평가 결과가 들어간 초안 (`CR-…`). 빈 필수 칸은 `missing_fields`(`final_disposition`·`qa_review_comment`), `can_approve` = false |
-| 15 | `qa` | 완료보고서 저장 | `PATCH /api/v1/completion/2` | `{"final_disposition": "출하 승인", "qa_review_comment": "조치 후 852 수율 98.3% 회복 확인"}` | `missing_fields` = `[]`, `can_approve` = true. `final_disposition`은 `출하 승인`·`폐기`·`재가공` 중 하나 |
-| 16 | `qa` | 완료보고서 승인 | `POST /api/v1/completion/2/approve` | — | `완료` (종결). 필수 칸이 비어 있으면 422 `missing_fields` |
+| 8 | `pro` | RCA 보고서 작성 완료 | `POST /api/v1/rca/{id}/report/submit` | — | `RCA 보고서 검토 중`, `qa`에게 `RCA 보고서` 알림 |
+| 9 | `qa` | 로그인 → RCA 승인 | `POST /api/v1/auth/login` → `POST /api/v1/rca/{id}/report/approve` | `{"login_id": "qa", "password": "<공유된 비밀번호>"}` | `CAPA 보고서 작성 중`, CAPA Agent 자동 시작 |
+| 10 | `qa` | CAPA 알림 → 보고서 확인 | `GET /api/v1/capa/{id}` | 고칠 때만 `PATCH /api/v1/capa/{id}` | 원인마다 `CA-R1-01`·`PA-R1-01` …, 담당 = `pro`, 기한 = 오늘 + 30일 |
+| 11 | `qa` | CAPA 보고서 승인 | `POST /api/v1/capa/{id}/approve` | — | `CAPA 진행 중` (조치 수행 대기) |
+| 12 | `qa` | 다음 배치 적재 + 조치 수행 기록 | `POST /api/v1/demo/batches/852` + 아래 SQL | `actual_done_date` = 오늘 | 852 수율 98.3%로 회복. 30초 안에 조치 `완료` + `qa`에게 `CAPA 수행 완료` 알림 → 유효성 평가 자동 시작 |
+| 13 | `qa` | 평가 끝 알림 → 유효성 평가 확인 | `GET /api/v1/capa/{id}/effectiveness` | — | 852가 하한 95% 이상이고 평균이 94.002%보다 높아 `유효`, 사건 `완료보고서 작성 중`, `qa`에게 `완료 보고서` 알림 |
+| 14 | `qa` | 완료보고서 확인 | `GET /api/v1/completion/{id}` | — | 유효성 평가 결과가 들어간 초안 (`CR-…`). 빈 필수 칸은 `missing_fields`(`final_disposition`·`qa_review_comment`), `can_approve` = false |
+| 15 | `qa` | 완료보고서 저장 | `PATCH /api/v1/completion/{id}` | `{"final_disposition": "출하 승인", "qa_review_comment": "조치 후 852 수율 98.3% 회복 확인"}` | `missing_fields` = `[]`, `can_approve` = true. `final_disposition`은 `출하 승인`·`폐기`·`재가공` 중 하나 |
+| 16 | `qa` | 완료보고서 승인 | `POST /api/v1/completion/{id}/approve` | — | `완료` (종결). 필수 칸이 비어 있으면 422 `missing_fields` |
+
+**처음부터 다시 시연하기**: `DELETE /api/v1/demo/batches/851`. 851·852와 그 배치에서 생긴 알림·보고서를 모두 지우고
+실행 중인 RCA·CAPA도 멈춥니다. 1단계 데이터(716·717·718·850)와 과거 배치는 남습니다. 이어서 2번부터 다시 합니다.
+
+시연 API는 `APP_ENV`가 `local`·`dev`일 때만 있고 로그인이 필요합니다. 터미널에서 넣으려면 `docker compose run --rm seed 2`(851)·`seed 3`(852)을
+써도 됩니다. 배치 기록은 같지만 발생보고서 초안 문장은 API가 더 자세하고, `현장 점검 결과` 칸은 API만 채웁니다.
 
 조치 수행 기록 (설비 담당자 입력 대신). 851 사건의 모든 조치에 `actual_done_date`가 들어가면 수행 완료로 봅니다.
 
@@ -115,7 +121,8 @@ uv run uvicorn app.main:app      # 서버 실행
 # POSTGRES_* 는 .env에만 있으므로 컨테이너 안의 값을 쓴다 (호스트 셸에서 펼치면 role "root" 오류)
 docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "
 UPDATE capa_action a SET actual_done_date = CURRENT_DATE, execution_evidence = '\''시연 수행 기록'\''
-FROM rca_report r WHERE a.rca_id = r.rca_id AND r.incident_id = 2;"'
+FROM rca_report r WHERE a.rca_id = r.rca_id AND r.incident_id = (SELECT i.incident_id FROM incident_report i
+  JOIN manufacturing_order o USING (order_id) WHERE o.batch_no = '\''851'\'');"'
 ```
 
 같은 단계를 다시 실행해도 데이터가 늘지 않습니다. 과거 배치는 `powder_trace/05_remove_history_batches.sql`로 지웁니다. 스키마가 바뀌었다는 안내가 나오면 `docker compose down -v`(**데이터 삭제**) 후 처음부터 실행합니다. `data/alter`의 SQL은 RDS용이므로 실행하지 않습니다.
@@ -277,6 +284,60 @@ data: {"type":"notification","content":{"notification_id":3,"recipient_id":7,"ty
 | `CAPA 수행 완료` | CAPA 수행 완료 | 품질 담당자 | 모든 조치에 수행 기록이 들어옴 | `capa` |
 | `완료 보고서` | 유효성 평가 완료 | 품질 담당자 | CAPA Agent가 유효성 평가를 끝냄 | `completion` |
 
+## Campaigns API (수율 대시보드)
+
+수율 대시보드 상단 그래프에 필요한 값을 한 번에 돌려줍니다. 로그인이 필요합니다.
+
+| Method | Path | 설명 |
+|---|---|---|
+| GET | `/api/v1/campaigns/active?product_code=13` | 제품의 운영 중인 캠페인과 그 안의 모든 배치 (타정 수율·하한·상한·상태) |
+
+```json
+{
+  "product_code": "13",
+  "product_name": "...",
+  "campaigns": [
+    {
+      "campaign_id": 1, "campaign_no": "920013", "status": "운영 중",
+      "started_at": "2026-11-24T08:54:00+09:00",
+      "yield_lower_limit": "95.000", "yield_upper_limit": "100.000",
+      "batch_count": 2, "measured_count": 2, "below_limit_count": 1, "needs_action": true,
+      "batches": [
+        {
+          "order_id": 5, "batch_no": "851", "process_name": "타정",
+          "work_start": "2026-11-25T08:53:00+09:00", "work_end": "2026-11-25T15:26:00+09:00",
+          "yield_pct": "94.002", "yield_lower_limit": "95.000", "yield_upper_limit": "100.000",
+          "state": "조치 필요", "incident_id": 2
+        }
+      ]
+    }
+  ]
+}
+```
+
+- `state`: `조치 필요`(완료되지 않은 사건이 있음, 또는 상하한을 벗어났는데 사건이 없음), `종결`(사건이 모두 완료), `정상`,
+  `현재 공정`(시작했고 수율 기록 전), `예정`(시작 전).
+- 배치는 작업 시작순이고 시작 전 배치는 뒤에 옵니다. 기록되지 않은 수율은 `null`입니다.
+- 운영 중인 캠페인이 없으면 `campaigns`가 빈 목록입니다. 없는 제품 코드는 404입니다.
+- 운영 여부는 `campaign.status`(`운영 중` / `종료`)입니다. 이 열이 없는 로컬 DB는 `docker compose down -v`(**데이터 삭제**) 후
+  다시 만듭니다.
+
+## Batches API (수율 대시보드 배치 카드)
+
+그래프에서 배치를 눌렀을 때 열리는 카드의 값을 한 번에 돌려줍니다. 로그인이 필요하고 없는 배치는 404입니다.
+
+| Method | Path | 설명 |
+|---|---|---|
+| GET | `/api/v1/batches/851/card` | 공정별 진행 상태, 지금 볼 공정의 수율·상하한·양품 수, 같은 주성분 로트 배치 평균과의 비교 |
+
+- `steps[].state`: `진행 중`(시작했고 끝나지 않음, 또는 완료되지 않은 사건이 있음), `완료`, `수행 전`.
+  사건이 열린 공정 바로 다음의 `수행 전` 공정은 `on_hold: true`(화면의 "보류")입니다.
+- `current`: 사건이 열린 공정 → 진행 중인 공정 → 수율이 기록된 마지막 공정 → 끝난 마지막 공정 순서로 고릅니다. 시작 전 배치는 `null`입니다.
+- `min_good_qty` = 수율 기준 수량 × 하한 (올림), `short_qty` = 최소 양품 수 − 실제 양품 수 (0 이상). 기록이 없으면 `null`입니다.
+- `lot_comparison`: 같은 제품·공정에서 **같은 주성분 로트**를 쓰고 수율이 기록된 다른 배치들의 평균입니다. 일탈 배치도 포함하며
+  대상은 `batch_nos`, 항목별로 평균에 쓴 배치 수는 `n_used`입니다. 기록이 전혀 없는 항목은 빠지고, 대상 배치가 없으면 빈 목록입니다.
+- 발생보고서 초안 보기·승인은 `incident.incident_id`로 `/api/v1/incidents/{incident_id}/report`, `…/approve`를 부릅니다.
+
 ## Reports API (보고서 관리)
 
 배치(사건)별 발생보고서 → RCA → CAPA → 유효성 평가 → 완료보고서의 상세·편집·승인입니다. 모두 로그인이 필요하고,
@@ -343,6 +404,8 @@ app/
 │   └── v1/
 │       ├── router.py # /api/v1 하위 도메인 라우터 등록
 │       ├── agents.py # /api/v1/agents
+│       ├── batches.py   # /api/v1/batches (수율 대시보드 배치 카드)
+│       ├── campaigns.py # /api/v1/campaigns (수율 대시보드 상단 그래프)
 │       ├── chat.py   # /api/v1/chat/threads (대화, 질문 SSE)
 │       ├── notifications.py # /api/v1/notifications (알림 생성·목록·읽음·SSE)
 │       ├── rca.py    # /api/v1/rca (실행·진행·결과, RCA 보고서)

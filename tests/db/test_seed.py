@@ -227,3 +227,54 @@ async def test_851_from_alert_to_rca_approval(
     ]
     report = await _ok(client, "POST", f"{url}/approve")
     assert report["status"] == wf.CAPA_WRITING
+
+
+async def test_active_campaigns_follow_stages(
+    client: AsyncClient, seed_db: SeedDb, seed_database: Database
+) -> None:
+    """수율 대시보드: 제품 13은 단계마다 배치가 늘고, 제품 17은 끝난 캠페인이라 비어 있다."""
+    expected = [("850", "정상"), ("851", "조치 필요"), ("852", "정상")]
+    for stage in (1, 2, 3):
+        seed_db.load(stage)
+        await _login(client, "pro")
+        body = await _ok(client, "GET", "/campaigns/active?product_code=13")
+        [campaign] = body["campaigns"]
+        states = [(b["batch_no"], b["state"]) for b in campaign["batches"]]
+        assert states == expected[:stage]
+        assert campaign["campaign_no"] == "920013"
+        assert campaign["below_limit_count"] == (1 if stage > 1 else 0)
+
+    body = await _ok(client, "GET", "/campaigns/active?product_code=17")
+    assert body["campaigns"] == []
+
+
+async def test_851_card_compares_with_same_lot_average(
+    client: AsyncClient, seed_db: SeedDb, seed_database: Database
+) -> None:
+    """배치 카드: 851은 타정에서 멈췄고, 같은 로트 배치가 늘면 평균도 바뀐다."""
+    seed_db.load(1, 2)
+    await _login(client, "pro")
+    card = await _ok(client, "GET", "/batches/851/card")
+    assert [(s["process_name"], s["state"], s["on_hold"]) for s in card["steps"]] == [
+        ("칭량", "완료", False),
+        ("혼합", "완료", False),
+        ("타정", "진행 중", False),
+        ("코팅", "수행 전", True),
+        ("포장", "수행 전", False),
+    ]
+    current = card["current"]
+    assert (current["yield_pct"], current["shortfall_pct"]) == ("94.002", "0.998")
+    assert (current["min_good_qty"], current["short_qty"]) == (95000, 998)
+    assert card["lot_comparison"]["batch_nos"] == ["850"]
+    labels = [r["label"] for r in card["lot_comparison"]["rows"]]
+    assert labels == ["타정 수율", "타정 속도", "최대 배출력", "본압축력 평균"]
+    report = await _ok(client, "GET", f"/incidents/{card['incident']['incident_id']}/report")
+    assert report["can_approve"] is True
+
+    seed_db.load(3)
+    card = await _ok(client, "GET", "/batches/851/card")
+    assert card["lot_comparison"]["batch_nos"] == ["850", "852"]
+    assert {r["n_used"] for r in card["lot_comparison"]["rows"]} == {2}
+
+    card = await _ok(client, "GET", "/batches/850/card")
+    assert {s["state"] for s in card["steps"]} == {"완료"}
