@@ -343,6 +343,8 @@ async def test_running_run_blocks_start_until_it_goes_stale(database: Database) 
 async def test_auto_flow_builds_the_capa_report_without_review(database: Database) -> None:
     rca_id = await prepare(database)
     service, runs, _ = make_service(database)
+    async with database.transaction() as session:
+        before = (await session.get(IncidentReport, INCIDENT)).updated_at
 
     await service.start_after_approval(INCIDENT)  # RCA 보고서 승인 커밋 뒤
     await runs.wait(rca_id)
@@ -366,6 +368,7 @@ async def test_auto_flow_builds_the_capa_report_without_review(database: Databas
         assert {d.reviewer_id for d in decisions} == {None}
         incident = await session.get(IncidentReport, INCIDENT)
         assert incident.status == "CAPA 보고서 작성 중"  # 상태는 보고서 서비스가 바꾼다
+        assert incident.updated_at > before  # 보고서 목록의 최근 갱신
         notices = list(await session.scalars(select(Notification)))
         assert [(n.notification_type, n.recipient_id) for n in notices] == [
             ("CAPA 보고서", REVIEWER)
