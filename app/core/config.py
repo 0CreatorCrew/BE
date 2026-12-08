@@ -74,6 +74,9 @@ class Settings(BaseSettings):
     # 알림 SSE(GET /notifications/events)가 DB에서 새 알림을 확인하는 간격(초).
     NOTIFICATION_POLL_SECONDS: float = Field(default=2.0, gt=0, le=10)
 
+    # 보고서 목록 SSE(GET /incidents/events)가 DB에서 내 목록이 바뀌었는지 확인하는 간격(초).
+    INCIDENT_POLL_SECONDS: float = Field(default=2.0, gt=0, le=10)
+
     # Database (PostgreSQL). 로컬은 compose.yaml의 postgres:18, 배포는 RDS.
     # 값이 하나라도 비어 있으면 DB 없이 기동한다 (DB 의존 API는 503).
     POSTGRES_HOST: str | None = None

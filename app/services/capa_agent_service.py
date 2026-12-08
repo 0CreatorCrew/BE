@@ -963,6 +963,7 @@ class CapaAgentService:
                         }
                     )
                 await repo.insert_actions(rows)
+                await IncidentRepository(session).update_incident(incident_id, {})
                 await notify_report(session, incident, CAPA_REPORT, plan.capa_no, [incident.qa_id])
         except IntegrityError as exc:  # 다른 요청이 먼저 확정 (rca_id UNIQUE) 또는 번호 충돌
             _raise_unless_unique(exc)

@@ -341,8 +341,9 @@ data: {"type":"notification","content":{"notification_id":3,"recipient_id":7,"ty
 
 | Method | Path | 설명 |
 |---|---|---|
-| GET | `/api/v1/incidents` | 내가 담당한 사건 목록. `status`·`incident_type`·`product_code`(여러 개), `pending_only`, `q`(문서·배치 번호), `sort`·`order`, `limit`·`offset` |
+| GET | `/api/v1/incidents` | 내가 담당한 사건 목록. 화면에는 `display_status`(7개). `display_status`·`status`·`incident_type`·`product_code`(여러 개), `pending_only`, `q`(문서·배치 번호), `sort`·`order`, `limit`·`offset` |
 | GET | `/api/v1/incidents/summary` | 역할별 처리 대기 카드 (대기/전체) |
+| GET | `/api/v1/incidents/events` | 목록 변경 SSE. `incidents` 이벤트를 받을 때마다 목록과 카드를 다시 조회 |
 | GET | `/api/v1/incidents/{id}/lifecycle` | 수율 대시보드 단계(일탈 발생·RCA·CAPA·일탈 완료)·보고서 5종 상태·CAPA 요약 |
 | GET · PATCH | `/api/v1/incidents/{id}/report` | 발생보고서 상세 · 부분 저장 (공정 엔지니어) |
 | POST | `/api/v1/incidents/{id}/approve` | 발생보고서 승인 → RCA 자동 시작 (202, 시작 실패는 `rca_error`). RCA가 실패하면 다시 호출해 재분석 |
@@ -363,6 +364,20 @@ data: {"type":"notification","content":{"notification_id":3,"recipient_id":7,"ty
   유효성 평가 의견은 품질 담당자가 쓰고, 품질 담당자가 먼저 저장한 값은 Agent가 덮어쓰지 않습니다.
 - CAPA 보고서 승인 뒤에는 조치 수행을 기다립니다. 모든 조치의 `actual_done_date`(또는 `status='완료'`)가 채워지면
   서버가 최대 30초 안에 조치를 `완료`로 바꾸고 유효성 평가 초안을 시작합니다. 남은 조치가 있으면 평가 시작·승인은 409입니다.
+- 목록의 `display_status`는 저장된 상태 `status` 9개를 화면용 7개로 묶은 값입니다.
+
+  | `display_status` | `status` |
+  |---|---|
+  | 발생 보고서 검토 중 | 발생보고서 작성 중, 발생보고서 확인 중 |
+  | RCA 진행 중 | RCA 진행 중 |
+  | RCA 보고서 검토 중 | RCA 보고서 작성 중, RCA 보고서 검토 중 |
+  | CAPA 보고서 검토 중 | CAPA 보고서 작성 중 |
+  | CAPA 진행 중 | CAPA 진행 중 |
+  | 완료 보고서 검토 중 | 완료보고서 작성 중 |
+  | 완료 | 완료 |
+
+- 목록을 새로고침 없이 갱신하려면 `GET /api/v1/incidents/events`를 구독합니다. 연결 직후(재연결 포함) 1번, 이후 내 목록이 바뀔 때마다
+  `event: incidents` / `data: {"type":"incidents"}`가 옵니다. 10분마다 닫히며 EventSource가 자동으로 재연결합니다.
 - 저장(`PATCH`)은 바꿀 칸만 보냅니다. 보낸 칸 중 바뀐 칸만 씁니다. **승인·발송(`POST`)은 body가 없습니다.**
 - 보고서는 사건마다 최신본 하나만 저장합니다. 응답의 `updated_at`은 사건의 최근 갱신 일시(표시용)이며 요청에 보내지 않습니다.
 - 오류: 401 미로그인, 403 역할·담당자 아님, 404 없는 사건·보고서, 409 상태가 맞지 않음·중복 승인,
@@ -405,7 +420,7 @@ app/
 │       ├── chat.py   # /api/v1/chat/threads (대화, 질문 SSE)
 │       ├── notifications.py # /api/v1/notifications (알림 생성·목록·읽음·SSE)
 │       ├── rca.py    # /api/v1/rca (실행·진행·결과, RCA 보고서)
-│       ├── incidents.py # /api/v1/incidents (보고서 목록·카드·라이프사이클, 발생보고서)
+│       ├── incidents.py # /api/v1/incidents (보고서 목록·변경 SSE·카드·라이프사이클, 발생보고서)
 │       ├── capa.py   # /api/v1/capa (CAPA 보고서, 조치 이행 기록, 유효성 평가)
 │       ├── capa_agent.py # POST /api/v1/capa/{id} (CAPA Agent 다시 시작)
 │       ├── completion.py # /api/v1/completion (완료보고서, 사건 종결)
