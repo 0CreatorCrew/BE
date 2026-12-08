@@ -12,7 +12,6 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from app.schemas.base import CustomModel
-from app.schemas.capa_agent import CriteriaBasis, Effectiveness
 from app.schemas.incident import PersonRef, ReportDocument, ReportUpdate
 
 type OverallJudgment = Literal["효과적", "미흡", "추가 관찰"]
@@ -29,27 +28,13 @@ class YieldPoint(CustomModel):
 
 
 class AppliedAction(BaseModel):
-    """적용한 조치 (시정·예방)."""
+    """적용한 시정조치."""
 
     action_id: str
-    action_type: str
     cause_label: str
     action_desc: str
     status: str
     actual_done_date: date | None
-    criteria_basis: CriteriaBasis | None = Field(
-        description="합격기준의 성격. null은 이전 데이터 (수율로 판정)"
-    )
-    effectiveness: Effectiveness | None = Field(
-        description="조치별 판정. 수율 기준이 아니면 재발이 없어도 판단 보류 (품질 담당자 확인)"
-    )
-
-
-class Recurrence(BaseModel):
-    """재발 확인: 조치 후 배치 수율을 일탈 배치·하한과 비교 (모든 조치 공통)."""
-
-    effectiveness: Effectiveness
-    reason: str
 
 
 class BatchValue(BaseModel):
@@ -110,9 +95,6 @@ class EffectivenessResponse(CustomModel):
     documents: list[ReportDocument]
     yield_chart: list[YieldPoint]
     applied_actions: list[AppliedAction]
-    recurrence: Recurrence | None = Field(
-        description="재발 확인. 평가 전이거나 데이터가 없으면 null"
-    )
     metrics: list[MetricCard]
     evidence: list[EvidenceItem]
     review: EffectivenessReview

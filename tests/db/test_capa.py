@@ -95,7 +95,6 @@ def _plan(key: TaskKey, messages: list[BaseMessage]) -> PlanDraft:
         eval_scope="후속 배치 기록",
         eval_period="후속 배치",
         acceptance_criteria=PLAN_CRITERIA,
-        criteria_basis="수율",
     )
 
 
@@ -104,7 +103,7 @@ def _evaluate(key: TaskKey, messages: list[BaseMessage]) -> EvalDraft:
         cause_no=key[0],
         action_type=key[1],
         rationale="조치 후 배치 수율로 확인",
-        eval_result=f"재발 확인: R{key[0]} {key[1]} 조치 후 배치 결과\n합격기준: 확인",
+        eval_result=f"R{key[0]} {key[1]} 조치 후 배치 결과",
         judgment_basis=f"R{key[0]} {key[1]} 판정 근거",
     )
 
@@ -361,7 +360,7 @@ async def test_auto_flow_builds_the_capa_report_without_review(database: Databas
         for a in actions:  # 기본값 (보고서 화면에서 고친다)
             assert (a.assignee_id, a.department) == (ASSIGNEE, "생산1팀")
             assert a.due_date == date.today() + timedelta(days=30)
-            assert a.acceptance_criteria == PLAN_CRITERIA and a.criteria_basis == "수율"
+            assert a.acceptance_criteria == PLAN_CRITERIA
             assert a.action_desc and a.eval_metric and a.status == "미착수"
         decisions = list(
             await session.scalars(

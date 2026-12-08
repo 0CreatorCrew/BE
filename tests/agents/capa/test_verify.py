@@ -14,11 +14,10 @@ from app.agents.capa.verify import (
     tool_data_texts,
     unsupported_numbers,
     verify_action,
-    verify_evaluation,
     verify_plan,
 )
 from app.agents.capa.verify import _values as verify_values
-from app.schemas.capa_agent import ActionDraft, CapaCause, CapaTask, EvalDraft, EvalFacts, PlanDraft
+from app.schemas.capa_agent import ActionDraft, CapaCause, CapaTask, PlanDraft
 
 CAUSE = CapaCause(
     cause_no=1,
@@ -89,7 +88,6 @@ def _plan(**kw) -> PlanDraft:
         "eval_scope": "후속 배치 기록",
         "eval_period": "후속 배치",
         "acceptance_criteria": "치핑이 줄었는지 확인",
-        "criteria_basis": "공정 변수",
     }
     return PlanDraft(**base | kw)
 
@@ -322,56 +320,6 @@ def test_plan_acceptance_criteria_with_new_number_is_flagged() -> None:
     )
     assert (
         "100%" in content.acceptance_criteria and "Agent 제안 수치" in content.acceptance_criteria
-    )
-
-
-def test_yield_basis_needs_a_yield_criterion() -> None:
-    # 수율 기준이면 유효성 판정을 수율로 한다. 기준 문장에 수율이 없으면 다시 쓰게 한다
-    with pytest.raises(DraftRejected) as caught:
-        verify_plan(_plan(criteria_basis="수율"), _task(stage="평가 계획"), CAUSE, Sources())
-    assert caught.value.feedback["필드"] == "criteria_basis"
-    for text in ("조치 후 수율이 하한 이상", "조치 후 배치가 하한 이상"):
-        content = verify_plan(
-            _plan(criteria_basis="수율", acceptance_criteria=text),
-            _task(stage="평가 계획"),
-            CAUSE,
-            Sources(),
-        )
-        assert content.criteria_basis == "수율"
-
-
-def test_eval_result_needs_both_headers() -> None:
-    facts = EvalFacts(
-        focus_batch_no="851",
-        focus_yield_pct=94.0,
-        yield_lower_limit=95.0,
-        batches=[],
-        mean_yield_pct=None,
-        change_pct=None,
-        effectiveness="판단 보류",
-        reason="조치 후 배치 없음",
-    )
-    task = _task(stage="유효성 평가", evaluation=facts)
-
-    def draft(text: str) -> EvalDraft:
-        return EvalDraft(
-            cause_no=1,
-            action_type="시정조치",
-            rationale="r",
-            eval_result=text,
-            judgment_basis="b",
-        )
-
-    with pytest.raises(DraftRejected) as caught:
-        verify_evaluation(draft("재발 확인: 배치 없음"), task, CAUSE, Sources())
-    assert caught.value.feedback["잘못 쓴 값"] == ["합격기준:"]
-    content = verify_evaluation(
-        draft("재발 확인: 배치 없음\n합격기준: 기록 확인 필요"), task, CAUSE, Sources()
-    )
-    assert content.effectiveness == "판단 보류"
-    # 마크다운 강조·띄어쓰기가 달라도 머리말로 인정한다
-    verify_evaluation(
-        draft("**재발 확인**: 배치 없음\n## 합격기준 : 기록 확인 필요"), task, CAUSE, Sources()
     )
 
 

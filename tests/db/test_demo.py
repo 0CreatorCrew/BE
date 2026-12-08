@@ -318,12 +318,6 @@ async def _close_851(client: AsyncClient, db: SeedDb) -> None:
     review = await _ok(client, "GET", f"{capa}/effectiveness")
     after = [p["batch_no"] for p in review["yield_chart"] if p["phase"] == "조치 후"]
     assert after == ["852"]
-    # 수율 판정은 깨짐 비율(깨짐 / 투입)도 본다: 851 4998/100000, 852 700/100000
-    chipped = db.rows(
-        "SELECT DISTINCT eval_batches -> 0 ->> 'chipped_pct' FROM capa_action_revision "
-        f"WHERE rca_id = {rca_id} AND eval_batches IS NOT NULL"
-    )
-    assert chipped == [["0.7"]]
     assert (review["status"], review["can_approve"]) == (wf.CAPA_RUNNING, True)
     assert review["missing_fields"] == ["review_opinion"]  # 나머지는 Agent 초안
     await _ok(client, "PATCH", f"{capa}/effectiveness", {"review_opinion": "재발 없음"})

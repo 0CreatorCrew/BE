@@ -329,7 +329,6 @@ class CapaService:
                             eval_scope=a.eval_scope,
                             eval_period=a.eval_period,
                             acceptance_criteria=a.acceptance_criteria,
-                            criteria_basis=a.criteria_basis,
                             assignee=PersonRef(
                                 person_id=a.assignee_id, person_name=r["assignee_name"]
                             ),

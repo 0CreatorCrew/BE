@@ -85,7 +85,6 @@ def test_plan_draft_needs_every_evaluation_field() -> None:
         "eval_scope": "후속 3배치",
         "eval_period": "3배치",
         "acceptance_criteria": "제안: 1% 이하",
-        "criteria_basis": "공정 변수",
     }
     capa_agent.PlanDraft(**fields)
     for key in ("eval_metric", "eval_scope", "eval_period", "acceptance_criteria"):

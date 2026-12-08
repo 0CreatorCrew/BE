@@ -103,7 +103,7 @@ uv run uvicorn app.main:app      # 서버 실행
 | 9 | `qa` | CAPA 알림 → 보고서 확인 | `GET /api/v1/capa/{id}` | 고칠 때만 `PATCH /api/v1/capa/{id}` | 원인마다 `CA-R1-01`·`PA-R1-01` …, 담당 = `pro`, 기한 = 오늘 + 30일 |
 | 10 | `qa` | CAPA 보고서 승인 | `POST /api/v1/capa/{id}/approve` | — | `CAPA 진행 중` (조치 수행 대기). 조치 후 배치 852가 자동으로 적재됨 (수율 98.3%, 범위 내라 알림 없음) |
 | 11 | `qa` | 시정조치·예방조치 수행 | `POST /api/v1/demo/batches/851/actions/CA` → `…/actions/PA` | — | 조치마다 수행일·증빙·`완료`. PA까지 끝나면 `pending_actions` = `[]`, `qa`에게 `CAPA 수행 완료` 알림 → 유효성 평가 초안 자동 시작 |
-| 12 | `qa` | 유효성 평가 알림 → 초안 확인 | `GET /api/v1/capa/{id}/effectiveness` | — | `qa`에게 `유효성 평가` 알림. 852가 하한 95% 이상이고 평균이 94.002%보다 높아 재발 없음. 합격기준 성격(`criteria_basis`)이 `수율`인 조치는 `유효`, `기록·절차`·`공정 변수`인 조치는 `판단 보류`(종합 판정 초안 `추가 관찰`). 사건은 `CAPA 진행 중` |
+| 12 | `qa` | 유효성 평가 알림 → 초안 확인 | `GET /api/v1/capa/{id}/effectiveness` | — | `qa`에게 `유효성 평가` 알림. 852가 하한 95% 이상이고 평균이 94.002%보다 높아 재발 없음. 모든 조치 `유효`(종합 판정 초안 `효과적`). 사건은 `CAPA 진행 중` |
 | 13 | `qa` | 유효성 평가 저장·승인 | `PATCH /api/v1/capa/{id}/effectiveness` → `POST …/effectiveness/approve` | `{"review_opinion": "조치 후 852 수율 98.3% 회복, 재발 없음"}` | 사건 `완료보고서 작성 중`, `qa`에게 `완료 보고서` 알림. 평가 의견·종합 판정이 비면 422 `missing_fields` |
 | 14 | `qa` | 완료보고서 확인 | `GET /api/v1/completion/{id}` | — | 유효성 평가 결과가 들어간 초안 (`CR-…`). 빈 필수 칸은 `missing_fields`(`final_disposition`·`qa_review_comment`), `can_approve` = false |
 | 15 | `qa` | 완료보고서 저장 | `PATCH /api/v1/completion/{id}` | `{"final_disposition": "출하 승인", "qa_review_comment": "조치 후 852 수율 98.3% 회복 확인"}` | `missing_fields` = `[]`, `can_approve` = true. `final_disposition`은 `출하 승인`·`폐기`·`재가공` 중 하나 |

@@ -9,15 +9,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from app.agents.capa.verify import Sources
-from app.schemas.capa_agent import (
-    DRAFT,
-    EVAL,
-    EVAL_RESULT_HEADERS,
-    PLAN,
-    CapaCause,
-    CapaTask,
-    Stage,
-)
+from app.schemas.capa_agent import DRAFT, EVAL, PLAN, CapaCause, CapaTask, Stage
 
 TASK_MARKER = "[작업 {cause_no} {action_type} {stage}]"
 """첫 사용자 메시지의 머리표. 로그·테스트에서 어떤 안을 쓰는 중인지 알아볼 때 쓴다."""
@@ -58,11 +50,7 @@ _PLAN = (
     "- eval_metric: 확인할 기록, 지표, 판단 방법\n"
     "- eval_scope: 관찰 범위 / 데이터\n"
     "- eval_period: 관찰기간 / 주기\n"
-    "- acceptance_criteria: 사전 합격기준. 입력에 없는 기준은 '제안'이라고 밝힌다\n"
-    "- criteria_basis: 합격기준을 무엇으로 판단하는지. 수율(조치 후 배치 수율·깨짐 비율 — "
-    "서버가 하한 이상·평균 수율 상승·깨짐 비율 감소로 판정, 기준에 수율 값을 쓴다) / "
-    "공정 변수(배출력·수분 등 원인 변수 값) / 기록·절차(문서·기록·교육 반영). "
-    "조치가 공정을 바꾸면 수율 또는 공정 변수, 기록·절차만 바꾸면 기록·절차"
+    "- acceptance_criteria: 사전 합격기준. 입력에 없는 기준은 '제안'이라고 밝힌다"
 )
 
 
@@ -70,10 +58,8 @@ _EVAL = (
     "승인된 조치를 실행했다고 보고, 조치 후 배치 기록으로 조치가 유효했는지 평가 결과를 쓰세요. "
     "판정은 [유효성 평가 비교]에 주어진 값 그대로이며 바꾸지 마세요. "
     "입력에 없는 수치를 만들지 마세요.\n"
-    f"- eval_result: 두 줄. '{EVAL_RESULT_HEADERS[0]}'(조치 후 배치 수율·깨짐 비율을 일탈 "
-    f"배치·하한과 비교) / '{EVAL_RESULT_HEADERS[1]}'(승인된 합격기준을 이 결과로 판단할 수 있는지, "
-    "없으면 확인할 기록)\n"
-    "- judgment_basis: 주어진 판정이 승인된 조치·합격기준(criteria_basis 포함)에 비추어 왜 그런지\n"
+    "- eval_result: 조치 후 배치와 그 수율을 일탈 배치·하한과 비교한 결과\n"
+    "- judgment_basis: 주어진 판정이 승인된 조치·합격기준에 비추어 왜 그런지\n"
     "- chunk_ids: 비운다"
 )
 
@@ -109,10 +95,6 @@ def research_system(task: CapaTask, max_tool_calls: int) -> str:
     )
 
 
-def _chipped(pct: float | None) -> str:
-    return f", 깨짐 비율 {pct}%" if pct is not None else ""
-
-
 def evaluation_lines(task: CapaTask) -> list[str]:
     """유효성 평가의 결정적 비교 (프롬프트와 수치 검증이 같은 문장을 쓴다)."""
     facts = task.evaluation
@@ -120,10 +102,10 @@ def evaluation_lines(task: CapaTask) -> list[str]:
         return []
     lines = [
         f"- 일탈 배치 {facts.focus_batch_no}: 수율 {facts.focus_yield_pct}%, "
-        f"하한 {facts.yield_lower_limit}%{_chipped(facts.focus_chipped_pct)}",
+        f"하한 {facts.yield_lower_limit}%",
         *(
             f"- 조치 후 배치 {b.batch_no}: 수율 {b.yield_pct}%, 하한 {b.yield_lower_limit}% "
-            f"({'하한 이상' if b.meets_limit else '하한 미만'}){_chipped(b.chipped_pct)}"
+            f"({'하한 이상' if b.meets_limit else '하한 미만'})"
             for b in facts.batches
         ),
     ]

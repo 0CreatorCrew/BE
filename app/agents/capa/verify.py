@@ -18,18 +18,16 @@ import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, get_args
+from typing import Any
 
 from langchain_core.messages import AnyMessage
 
 from app.agents.messages import tool_call_log
 from app.schemas.capa_agent import (
-    EVAL_RESULT_HEADERS,
     ActionContent,
     ActionDraft,
     CapaCause,
     CapaTask,
-    CriteriaBasis,
     EvalContent,
     EvalDraft,
     PlanContent,
@@ -309,25 +307,12 @@ def verify_plan(
     _check_echo(task, draft.cause_no, draft.action_type)
     _check_citations(task, "chunk_ids", draft.chunk_ids, sources)
 
-    if draft.criteria_basis == "수율" and not any(
-        w in draft.acceptance_criteria for w in ("수율", "하한")
-    ):
-        # 수율 기준이면 조치 후 배치 수율로 판정한다. 기준 문장에도 수율·하한이 있어야 한다
-        raise DraftRejected(
-            task,
-            "criteria_basis",
-            [draft.criteria_basis],
-            "합격기준에 수율 기준이 없습니다. 수율 기준을 쓰거나 기준의 성격을 바꾸세요.",
-            allowed=get_args(CriteriaBasis.__value__),
-        )
-
     allowed = _allowed_values(cause, sources, draft.chunk_ids, context, task.approved_action)
     return PlanContent(
         eval_metric=flag_unsupported_numbers(draft.eval_metric, allowed),
         eval_scope=flag_unsupported_numbers(draft.eval_scope, allowed),
         eval_period=flag_unsupported_numbers(draft.eval_period, allowed),
         acceptance_criteria=flag_unsupported_numbers(draft.acceptance_criteria, allowed),
-        criteria_basis=draft.criteria_basis,
         rationale=flag_unsupported_numbers(draft.rationale, allowed),
         evidence=_evidence(draft.chunk_ids, sources, reference=False),
     )
@@ -347,16 +332,6 @@ def verify_evaluation(
         raise ValueError(f"verify_evaluation은 유효성 평가 단계용입니다: {task.stage}")
     _check_echo(task, draft.cause_no, draft.action_type)
     _check_citations(task, "chunk_ids", draft.chunk_ids, sources)
-    # 공백·마크다운 강조(`**재발 확인**:`, `재발 확인 :`)는 무시하고 머리말만 본다
-    flat = re.sub(r"[\s*#_]", "", draft.eval_result)
-    if missing := [h for h in EVAL_RESULT_HEADERS if h.replace(" ", "") not in flat]:
-        raise DraftRejected(
-            task,
-            "eval_result",
-            missing,
-            "평가 결과에 두 줄 머리말이 없습니다.",
-            allowed=EVAL_RESULT_HEADERS,
-        )
 
     approved = {**(task.approved_action or {}), **(task.approved_plan or {})}
     allowed = _allowed_values(cause, sources, draft.chunk_ids, context, approved)

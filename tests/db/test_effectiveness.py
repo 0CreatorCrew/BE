@@ -8,7 +8,6 @@ from sqlalchemy import select, update
 
 from app.db import Database
 from app.models import (
-    CapaAction,
     CapaAgentRun,
     CapaEffectivenessReview,
     CompletionReport,
@@ -56,10 +55,7 @@ async def test_effectiveness_view(client: AsyncClient, database: Database) -> No
         ("B9", "조치 후"),
     ]
     assert body["yield_chart"][3]["yield_pct"] == "96.506"
-    assert [
-        (a["action_id"], a["criteria_basis"], a["effectiveness"]) for a in body["applied_actions"]
-    ] == [("CA-R1-01", None, "유효"), ("PA-R1-01", None, "유효")]
-    assert body["recurrence"] is None  # 평가 전
+    assert [a["action_id"] for a in body["applied_actions"]] == ["CA-R1-01"]
 
     [card] = body["metrics"]  # 보류 행은 카드 없음
     assert (card["variable"], card["label"], card["cause_labels"]) == (
@@ -195,26 +191,3 @@ async def test_review_not_found_without_capa(client: AsyncClient, database: Data
     await login(client, seed.QA)
     assert (await client.patch(URL, json={"review_opinion": "x"})).status_code == 404
     assert (await client.post(f"{URL}/approve")).status_code == 404
-
-
-async def test_effectiveness_shows_recurrence_and_criteria_basis(
-    client: AsyncClient, database: Database
-) -> None:
-    """평가가 끝나면 재발 확인(모든 조치 공통)과 조치별 기준 성격·판정을 보여 준다."""
-    await _prepare(database)
-    async with database.transaction() as session:
-        await session.execute(
-            update(CapaAction)
-            .where(CapaAction.action_type == "예방조치")
-            .values(criteria_basis="기록·절차", effectiveness="판단 보류")
-        )
-        session.add(CapaEffectivenessReview(capa_id=seed.CAPA, overall_judgment="추가 관찰"))
-    await login(client, seed.QA)
-
-    body = await _view(client)
-    assert body["recurrence"]["effectiveness"] == "유효"  # B9 98.9% ≥ 하한, B8보다 높음
-    assert [(a["criteria_basis"], a["effectiveness"]) for a in body["applied_actions"]] == [
-        (None, "유효"),
-        ("기록·절차", "판단 보류"),
-    ]
-    assert body["review"]["overall_judgment"] == "추가 관찰"

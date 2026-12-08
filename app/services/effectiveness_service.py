@@ -16,7 +16,6 @@ from typing import Any
 from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents.capa import evaluation
 from app.core.exceptions import (
     BatchDataNotFoundError,
     CapaConflictError,
@@ -40,7 +39,6 @@ from app.schemas.effectiveness import (
     EffectivenessUpdate,
     EvidenceItem,
     MetricCard,
-    Recurrence,
     YieldPoint,
 )
 from app.schemas.incident import PersonRef
@@ -256,19 +254,14 @@ class EffectivenessService:
             applied_actions=[
                 AppliedAction(
                     action_id=wf.action_code(a.action_type, a.cause_no),
-                    action_type=a.action_type,
                     cause_label=f"R{a.cause_no}",
                     action_desc=a.action_desc,
                     status=a.status,
                     actual_done_date=a.actual_done_date,
-                    criteria_basis=a.criteria_basis,  # type: ignore[arg-type]
-                    effectiveness=a.effectiveness,  # type: ignore[arg-type]
                 )
                 for a in actions
+                if a.action_type == CORRECTIVE
             ],
-            recurrence=await self._recurrence(session, incident.incident_id, context, eval_orders)
-            if review
-            else None,
             metrics=_metrics(context, sources, causes, actions, row["batch_no"], eval_batch_nos),
             evidence=_evidence(points, incident, eval_orders, row),
             review=EffectivenessReview(
@@ -284,22 +277,6 @@ class EffectivenessService:
                 updated_at=review.updated_at if review else None,
             ),
         )
-
-    async def _recurrence(
-        self,
-        session: AsyncSession,
-        incident_id: int,
-        context: InvestigationContext | None,
-        eval_orders: list[int],
-    ) -> Recurrence | None:
-        """평가 때와 같은 조치 후 배치 행으로 재발 확인을 다시 계산한다 (`evaluation.assess`)."""
-        if context is None:
-            return None
-        rows = await self._context(session).list_next_batches(
-            incident_id, limit=evaluation.MAX_EVAL_BATCHES
-        )
-        facts = evaluation.assess(context.focus, [r for r in rows if r["order_id"] in eval_orders])
-        return Recurrence(effectiveness=facts.effectiveness, reason=facts.reason)
 
     async def _build_context(
         self, session: AsyncSession, incident_id: int, eval_orders: list[int]

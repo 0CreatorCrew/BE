@@ -592,7 +592,7 @@ START → write(초안) → review ─승인→ write(평가 계획) → review 
 | `write` 서브그래프 (`write.py`) | `research ⇄ tools`(단계별 툴만 bind, `CAPA_MAX_TOOL_CALLS_PER_ACTION`) → 구조화 출력 `*Draft` → `check`(결정적 검증). 거부되면 `feedback`을 달아 다시 (`MAX_ATTEMPTS`=3), 넘으면 실패 |
 | 툴 | 공용 `build_investigation_tools("capa_context")` + `search_regulation` |
 | `review`·`hold`·`execute` | `interrupt()`로 멈춘다. 서비스가 `Command(resume=ReviewAnswer)`로 잇는다. 자동 흐름은 검토 대기를 바로 승인한다 (`reviewer_id` NULL) |
-| 유효성 평가 (`evaluation.py`) | 판정은 결정적. 재발 확인(`assess`): 조치 후 배치(같은 제품·공정, 일탈 배치 뒤, 최대 `MAX_EVAL_BATCHES`=5) 없음 → 판단 보류, 모두 하한 이상 + 평균 수율 > 일탈 배치 + 깨짐 비율(`br_step_loss` 깨짐 / 투입)이 모두 일탈 배치보다 낮음(기록 없는 배치는 비교 제외) → 유효, 그 밖 → 미흡. 조치별(`for_action`): 합격기준 성격(`criteria_basis`)이 `수율`(NULL 포함)이면 그대로, `공정 변수`·`기록·절차`면 유효 → 판단 보류(품질 담당자 확인), 미흡은 미흡. LLM은 판정을 설명만 한다 |
+| 유효성 평가 (`evaluation.py`) | 판정은 결정적: 조치 후 배치(같은 제품·공정, 일탈 배치 뒤, 최대 `MAX_EVAL_BATCHES`=5) 없음 → 판단 보류, 모두 하한 이상 + 평균 수율 > 일탈 배치 → 유효, 그 밖 → 미흡. LLM은 판정을 설명만 한다 |
 
 - `Agent(chat=False, memory=True)`: `/agents/*`에 안 나오고, 흐름이 멈춘 곳·버전·승인 내용은 공용 checkpointer thread에 남는다.
   큰 컨텍스트(`capa_context`)는 쓰는 동안만 state에 두고 `write`가 비운다 — 서비스가 실행·재개마다 다시 넣는다.
@@ -604,7 +604,6 @@ START → write(초안) → review ─승인→ write(평가 계획) → review 
 - 수치: 입력(근거 원인·승인된 조치·인용 원문)에 없는 수치는 "Agent 제안 수치"로 표시한다 (프롬프트만으로 환각을 막을 수 없다).
   표시 문구는 `capa_action`에 복사돼도 사실이어야 하므로 상태("승인 대기")를 말하지 않는다.
 - 유효성 평가 판정은 `EvalFacts` 값을 그대로 쓴다. 틀린 인용·형식은 `DraftRejected` → `feedback`으로 다시 쓰게 한다.
-- 평가 계획의 `criteria_basis`(수율 / 공정 변수 / 기록·절차)는 LLM이 고른다. `수율`인데 합격기준에 "수율"·"하한"이 없으면 `DraftRejected`. 평가 결과(`eval_result`)에 `재발 확인:`·`합격기준:` 두 머리말이 없어도 `DraftRejected`. CAPA 보고서 `PATCH`로 사람이 바꿀 수 있고 확정 값이 우선한다.
 
 ### 실행 (자동 시작)
 ```
@@ -848,7 +847,6 @@ GET  /notifications/events      SSE (DB 폴링, Last-Event-ID → after_id → �
   (`state = edited`) RCA를 다시 분석해도 덮어쓰지 않는다. 가설·5 Why·채택 근거는 `locked` (편집 시 422). RCA 실행 중이면 409.
 - **조치 ID**: `CA-R{n}-01`(시정)·`PA-R{n}-01`(예방) — 원인 1개당 유형별 1건 (`wf.action_code`).
 - **유효성 평가**: 조치가 모두 끝나면 CAPA Agent가 근거 요약·종합 판정 초안을 쓰고, 평가 의견은 품질 담당자가 쓴다.
-  응답에 조치(시정·예방)마다 `criteria_basis`·판정, 공통 `recurrence`(재발 확인, 평가 때와 같은 행으로 `evaluation.assess` 재계산).
   저장은 `CAPA 진행 중`이면 언제나, 승인은 모든 조치 완료(409 `capa_actions_pending`) → Agent 작성 중 아님(409 `capa_running`) →
   평가 의견·종합 판정(422) 순서로 검사한다. 응답 `actions_done`·`pending_actions`·`capa_running`으로 버튼을 미리 막는다.
   자동 시작이 실패하면 `POST /capa/{id}`. 지표 카드는 채택 원인(R*)과 연결된 `rca_data_source` 변수를

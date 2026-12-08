@@ -17,11 +17,11 @@ SELECT NOT EXISTS (
     \ir schema.sql
 \endif
 -- 예전 볼륨에는 schema.sql의 최근 변경이 없다. ALTER를 실행하지 않고 볼륨을 다시 만들게 한다.
-SELECT count(*) < 7 AS outdated_schema FROM information_schema.columns
+SELECT count(*) < 6 AS outdated_schema FROM information_schema.columns
 WHERE table_schema = 'public' AND (table_name, column_name) IN (
     ('manufacturing_order','engineer_id'), ('manufacturing_order','qa_id'), ('people','department'),
     ('incident_report','qa_id'), ('capa_effectiveness_review','overall_judgment'),
-    ('campaign','status'), ('capa_action','criteria_basis'))
+    ('campaign','status'))
 \gset
 \if :outdated_schema
     DO $$ BEGIN RAISE EXCEPTION 'DB 스키마가 현재 data/schema.sql과 다릅니다. docker compose down -v 후 docker compose up -d로 DB를 다시 만들고 다시 실행하세요 (기존 데이터는 삭제됩니다)'; END $$;

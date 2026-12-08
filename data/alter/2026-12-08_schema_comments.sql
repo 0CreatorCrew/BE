@@ -10,6 +10,12 @@
 BEGIN;
 SET LOCAL search_path = public;
 
+-- 합격기준 성격(criteria_basis)은 쓰지 않는다. 예전 alter로 추가했던 DB에서 지운다 (CHECK도 같이 지워진다)
+ALTER TABLE capa_action DROP COLUMN IF EXISTS criteria_basis;
+ALTER TABLE capa_action_revision DROP COLUMN IF EXISTS criteria_basis;
+COMMENT ON COLUMN capa_action_revision.effectiveness IS '유효성 판정. 유효 / 미흡 / 판단 보류. 서버가 조치 후 배치 수율로 정한 값 (Agent가 정하지 않는다). 승인 시 capa_action.effectiveness';
+COMMENT ON COLUMN capa_action_revision.eval_batches IS '평가에 쓴 조치 후 배치. [{"order_id", "step_no", "batch_no", "yield_pct", "yield_lower_limit", "meets_limit"}]. 승인 시 capa_eval_batch';
+
 COMMENT ON COLUMN people.login_id IS '로그인 ID. UNIQUE. 로그인하지 않는 사람이면 NULL';
 COMMENT ON COLUMN people.pwd_hash IS '비밀번호 해시 (Argon2id). 평문은 저장하지 않는다. 로그인하지 않는 사람이면 NULL';
 COMMENT ON COLUMN chat_thread.owner_person_id IS '소유자 ID. 대화를 만든 로그인 사용자 (people.person_id). 사람이 지워지면 NULL, 소유자가 없는 대화는 아무도 열 수 없다';
@@ -28,7 +34,7 @@ ALTER TABLE capa_action
     ADD CONSTRAINT capa_action_effectiveness_check CHECK (effectiveness IN ('유효', '미흡', '판단 보류'));
 COMMENT ON COLUMN capa_action.action_type IS '조치 유형. CHECK IN (시정조치, 예방조치). 원인 1개당 각 1건. 조치 ID(CA-R1-01 등)는 유형+원인번호로 생성';
 COMMENT ON COLUMN capa_action.status IS '진행 상태. CHECK IN (미착수, 진행 중, 완료, 보류)';
-COMMENT ON COLUMN capa_action.effectiveness IS '유효성 판정. CHECK IN (유효, 미흡, 판단 보류). 합격기준 성격(criteria_basis)에 따라 서버가 정한다';
+COMMENT ON COLUMN capa_action.effectiveness IS '유효성 판정. CHECK IN (유효, 미흡, 판단 보류)';
 
 ALTER TABLE rca_root_cause
     DROP CONSTRAINT IF EXISTS rca_root_cause_cause_no_check,
