@@ -1,7 +1,7 @@
 """완료보고서 편집·작성 완료(사건 종결)와 사건 전체 흐름 — 실제 PostgreSQL 18 + 대본 RCA 그래프.
 
 `test_full_lifecycle`: 발생보고서 승인 → RCA(대본 그래프) → 품질 담당자에게 보내기 → RCA 승인
-→ CAPA 초안(시드) 작성 완료 → (조치 수행 → Agent 유효성 평가) → 완료보고서 저장·작성 완료 → 종결.
+→ CAPA 초안(시드) 작성 완료 → 조치 수행(시드) → 유효성 평가 승인 → 완료보고서 저장·작성 완료 → 종결.
 """
 
 from datetime import datetime
@@ -11,7 +11,7 @@ from httpx import AsyncClient
 from sqlalchemy import select, update
 
 from app.db import Database
-from app.models import CompletionReport, IncidentReport, RcaReport
+from app.models import CapaAction, CompletionReport, IncidentReport, RcaReport
 from app.services import report_workflow as wf
 from app.services.rca_service import rca_runs
 from tests.db import report_seed as seed
@@ -156,26 +156,24 @@ async def test_full_lifecycle(client: AsyncClient, database: Database) -> None:
     plan = await _ok(client, "POST", f"{capa}/approve")
     assert plan["status"] == wf.CAPA_RUNNING
 
-    # 5. 조치 수행 → CAPA Agent 유효성 평가 (Agent 흐름은 test_capa가 본다). 여기서는 평가가
-    #    끝났을 때 Agent가 남기는 것(완료보고서 초안 + 완료보고서 작성 중)만 넣는다.
+    # 5. 조치 수행(시드, Agent 초안은 test_capa가 본다) → 품질 담당자 유효성 평가 저장·승인
     review = await _get(client, f"{capa}/effectiveness")
     assert [p["phase"] for p in review["yield_chart"]][-2:] == ["일탈", "조치 후"]
     async with database.transaction() as session:
-        session.add(
-            CompletionReport(
-                incident_id=seed.INCIDENT,
-                completion_no=COMPLETION_NO,
-                written_at=datetime(2021, 3, 2, 9),
-                final_disposition="",
-                qa_review_comment="",
-                writer_id=seed.QA,
-            )
-        )
-        await session.execute(
-            update(IncidentReport)
-            .where(IncidentReport.incident_id == seed.INCIDENT)
-            .values(status=wf.COMPLETION_WRITING)
-        )
+        await session.execute(update(CapaAction).values(status="완료"))
+    await _ok(
+        client,
+        "PATCH",
+        f"{capa}/effectiveness",
+        {"review_opinion": "재발 없음", "overall_judgment": "효과적"},
+    )
+    review = await _ok(client, "POST", f"{capa}/effectiveness/approve")
+    assert review["status"] == wf.COMPLETION_WRITING
+    [notice] = (await client.get("/api/v1/notifications", params={"limit": 1})).json()["items"]
+    assert (notice["notification_type"], notice["target"]["report"]) == (
+        "완료 보고서",
+        "completion",
+    )
 
     # 6. 완료보고서 작성 완료 → 사건 종결
     closing = await _ok(

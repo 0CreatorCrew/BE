@@ -12,7 +12,7 @@
       → [품질 담당자 승인] CAPA 보고서 작성 중 (CAPA Agent 자동 → 품질 담당자 알림)
       → [품질 담당자 승인] CAPA 진행 중 (조치 수행 대기)
          조치 수행 기록이 모두 들어오면 수행 완료(품질 담당자 알림) → CAPA Agent 유효성 평가
-      → 완료보고서 작성 중 (유효성 평가 끝 → 품질 담당자 알림)
+      → [품질 담당자 유효성 평가 승인] 완료보고서 작성 중 (품질 담당자 알림)
       → [품질 담당자 승인] 완료 (사건 종결)
 """
 
@@ -67,6 +67,7 @@ EDIT_STEPS: dict[ReportKind, Step] = {
     "incident": Step(ROLE_ENGINEER, (INCIDENT_DRAFT, INCIDENT_REVIEW)),
     "rca": Step(ROLE_ENGINEER, (RCA_WRITING,)),
     "capa": Step(ROLE_QA, (CAPA_WRITING,)),
+    "effectiveness": Step(ROLE_QA, (CAPA_RUNNING,)),
     "completion": Step(ROLE_QA, (COMPLETION_WRITING,)),
 }
 """보고서별로 저장할 수 있는 역할·상태."""
@@ -76,6 +77,7 @@ type ApproveAction = Literal[
     "rca.submit",
     "rca.approve",
     "capa.approve",
+    "effectiveness.approve",
     "completion.approve",
 ]
 
@@ -84,10 +86,10 @@ APPROVE_STEPS: dict[ApproveAction, Step] = {
     "rca.submit": Step(ROLE_ENGINEER, (RCA_WRITING,), RCA_REVIEW),
     "rca.approve": Step(ROLE_QA, (RCA_REVIEW,), CAPA_WRITING),
     "capa.approve": Step(ROLE_QA, (CAPA_WRITING,), CAPA_RUNNING),
+    "effectiveness.approve": Step(ROLE_QA, (CAPA_RUNNING,), COMPLETION_WRITING),
     "completion.approve": Step(ROLE_QA, (COMPLETION_WRITING,), CLOSED),
 }
-"""승인(발송) 단계. 상태를 next_status로 바꾼다. `CAPA 진행 중 → 완료보고서 작성 중`은 사람이
-아니라 CAPA Agent 유효성 평가가 끝날 때 바꾼다 (`capa_agent_service`)."""
+"""승인(발송) 단계. 상태를 next_status로 바꾼다."""
 
 
 @dataclass(frozen=True, slots=True)
