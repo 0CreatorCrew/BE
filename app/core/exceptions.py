@@ -144,6 +144,10 @@ class NotificationInputError(AppError):
     """알림을 만들 수 없는 입력 (없는 배치 공정, 없는 수신자)."""
 
 
+class CampaignInputError(AppError):
+    """과거 이력 조회 기간이 잘못됨 (시작일이 종료일보다 늦음)."""
+
+
 class DemoBatchNotFoundError(NotFoundError):
     """시연 API로 다룰 수 없는 배치."""
 
