@@ -3,9 +3,11 @@
 from datetime import datetime
 from decimal import Decimal
 
+import pytest
+
 from app.api import sse
 from app.repositories.notification_repository import NotificationRow
-from app.schemas.notification import NotificationStreamEvent
+from app.schemas.notification import REPORT_SUMMARIES, NotificationStreamEvent
 from app.services.notification_service import build_report_text, build_text, to_item
 
 
@@ -103,34 +105,57 @@ def test_sse_event_with_id() -> None:
     assert sse.event("delta", "x") == "event: delta\ndata: x\n\n"
 
 
-def test_progress_text_and_report_button() -> None:
+PROGRESS = {
+    "RCA 완료": ("RCA 보고서 작성 완료", "rca"),
+    "RCA 승인": ("RCA 보고서 승인 완료", "rca"),
+    "CAPA 완료": ("CAPA 분석 완료", "capa"),
+    "CAPA 승인": ("CAPA 분석 승인 완료", "capa"),
+    "유효성 평가": ("조치 후 유효성 평가 완료", "effectiveness"),
+    "CAPA 보고서 승인": ("CAPA 보고서 승인 완료", "capa"),
+    "완료보고서 승인": ("완료보고서 승인 완료", "completion"),
+}
+"""시연 필수 알림 7종: 저장값 → (화면 이름, 버튼이 여는 보고서)."""
+
+OLD = {
+    "RCA 보고서": ("RCA 보고서 작성 완료", "rca"),
+    "CAPA 보고서": ("CAPA 보고서 작성 완료", "capa"),
+    "CAPA 수행 완료": ("CAPA 수행 완료", "capa"),
+    "완료 보고서": ("유효성 평가 완료", "completion"),
+}
+"""더 만들지 않지만 이미 저장된 알림은 읽어야 하는 유형."""
+
+
+def test_progress_text() -> None:
     assert build_report_text(
         batch_no="851",
         process_name="타정",
         document_no="RCA-2021-0122-851",
         notification_type="RCA 완료",
     ) == (
-        "RCA 분석 완료, Batch 851",
-        "타정 RCA-2021-0122-851 분석이 끝났습니다. RCA 보고서를 확인해 주세요",
+        "RCA 보고서 작성 완료, Batch 851",
+        "타정 RCA-2021-0122-851 작성이 끝났습니다. RCA 보고서를 확인해 주세요",
     )
-    assert build_report_text(
-        batch_no="851",
-        process_name="타정",
-        document_no="CR-2021-0122-851",
-        notification_type="완료 보고서",
-    ) == (
-        "유효성 평가 완료, Batch 851",
-        "타정 CR-2021-0122-851 유효성 평가가 끝났습니다. 완료 보고서를 승인해 주세요",
-    )
-    expected = {
-        "RCA 완료": ("RCA 분석 완료", "rca"),
-        "RCA 보고서": ("RCA 보고서 작성 완료", "rca"),
-        "CAPA 보고서": ("CAPA 보고서 작성 완료", "capa"),
-        "CAPA 수행 완료": ("CAPA 수행 완료", "capa"),
-        "유효성 평가": ("유효성 평가 초안 작성 완료", "effectiveness"),
-        "완료 보고서": ("유효성 평가 완료", "completion"),
-    }
-    for notification_type, (label, report) in expected.items():
-        item = to_item(_row(notification_type, yield_pct=None, yield_lower_limit=None))
-        assert (item.type_label, item.target.report) == (label, report)
-        assert item.yield_detail is None
+    for notification_type, (label, _) in PROGRESS.items():
+        title, summary = build_report_text(
+            batch_no="851",
+            process_name="타정",
+            document_no="DOC-851",
+            notification_type=notification_type,  # type: ignore[arg-type]
+        )
+        assert title == f"{label}, Batch 851"
+        assert summary.startswith("타정 DOC-851 ")
+
+
+@pytest.mark.parametrize("notification_type", ["RCA 완료", "CAPA 완료", "유효성 평가"])
+def test_text_for_both_people_does_not_ask_for_approval(notification_type: str) -> None:
+    """공정 엔지니어와 품질 담당자가 같이 받는 알림에 한쪽만 할 수 있는 일을 쓰지 않는다."""
+    assert "승인" not in REPORT_SUMMARIES[notification_type]
+
+
+@pytest.mark.parametrize(("notification_type", "expected"), [*PROGRESS.items(), *OLD.items()])
+def test_progress_label_and_report_button(
+    notification_type: str, expected: tuple[str, str]
+) -> None:
+    item = to_item(_row(notification_type, yield_pct=None, yield_lower_limit=None))
+    assert (item.type_label, item.target.report) == expected
+    assert item.yield_detail is None

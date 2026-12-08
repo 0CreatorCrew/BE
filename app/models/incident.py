@@ -483,6 +483,9 @@ class CapaPlan(Base):
         ForeignKeyConstraint(
             ["approver_id"], ["people.person_id"], name="capa_plan_approver_id_fkey"
         ),
+        ForeignKeyConstraint(
+            ["report_approver_id"], ["people.person_id"], name="capa_plan_report_approver_id_fkey"
+        ),
         UniqueConstraint("capa_no", name="capa_plan_capa_no_key"),
         UniqueConstraint("rca_id", name="capa_plan_rca_id_key"),
     )
@@ -502,6 +505,12 @@ class CapaPlan(Base):
         server_default=text("CURRENT_TIMESTAMP"),
         onupdate=func.now(),
         comment="최근 갱신 일시",
+    )
+    report_approver_id: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, comment="CAPA 보고서 승인자 ID"
+    )
+    report_approved_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True, comment="CAPA 보고서 승인 일시"
     )
 
 

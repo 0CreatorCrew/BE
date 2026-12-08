@@ -108,8 +108,10 @@ BEGIN
     ON CONFLICT ON CONSTRAINT notification_dedup_key DO NOTHING;
 
     -- 3. CAPA 보고서와 조치 이행
-    INSERT INTO capa_plan (capa_no, plan_version, written_date, approved_date, rca_id, owner_id, approver_id, updated_at)
-    VALUES ('CAPA-SIM-17-717', 'v1.0', '2020-08-31', '2020-08-31', rca, inc.qa_id, inc.qa_id, '2020-09-04 17:00')
+    INSERT INTO capa_plan (capa_no, plan_version, written_date, approved_date, rca_id, owner_id, approver_id, updated_at,
+                           report_approver_id, report_approved_at)
+    VALUES ('CAPA-SIM-17-717', 'v1.0', '2020-08-31', '2020-08-31', rca, inc.qa_id, inc.qa_id, '2020-09-07 16:00',
+            inc.qa_id, '2020-09-07 16:00')
     RETURNING capa_id INTO capa;
 
     INSERT INTO capa_action (

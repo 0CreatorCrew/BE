@@ -141,8 +141,7 @@ async def update_rca_report(
     summary="RCA 보고서를 품질 담당자에게 보내기",
     description=(
         "담당부서·조사 범위·관찰된 문제가 비어 있으면 422와 `missing_fields`. 보내면 "
-        "'RCA 보고서 검토 중'이 되고 이 배치의 품질 담당자에게 `RCA 보고서` 알림이 간다 "
-        "(알림 목록·SSE로 받음). 이미 보냈으면 409."
+        "'RCA 보고서 검토 중'이 된다. 이미 보냈으면 409."
     ),
     responses=report_docs.responses(report_docs.WRITE),
 )
@@ -157,7 +156,8 @@ async def submit_rca_report(
     summary="RCA 보고서 승인 (품질 담당자)",
     description=(
         "이 배치의 품질 담당자가 'RCA 보고서 검토 중'인 보고서를 승인하면 "
-        "'CAPA 보고서 작성 중'이 된다. 이미 승인했으면 409."
+        "'CAPA 보고서 작성 중'이 되고 공정 엔지니어에게 `RCA 승인` 알림이 간다. "
+        "이미 승인했으면 409."
     ),
     responses=report_docs.responses(report_docs.WRITE),
 )

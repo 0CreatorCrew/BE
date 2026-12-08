@@ -5,7 +5,7 @@
 
 from datetime import date, datetime, timedelta
 
-from sqlalchemy import insert, update
+from sqlalchemy import insert, select, update
 
 from app.db import Database
 from app.models import (
@@ -17,6 +17,7 @@ from app.models import (
     IncidentReport,
     ManufacturingOrder,
     MoStep,
+    Notification,
     RcaDataSource,
     RcaFiveWhy,
     RcaHypothesis,
@@ -55,6 +56,29 @@ async def prepare_incident(
             .where(IncidentReport.incident_id == INCIDENT)
             .values(status=status, engineer_id=ENGINEER, qa_id=QA, **values)
         )
+
+
+async def notices(db: Database) -> list[tuple[str, int]]:
+    """저장된 알림 (유형, 수신자), 만든 순서대로."""
+    n = Notification
+    stmt = select(n.notification_type, n.recipient_id).order_by(n.notification_id)
+    async with db.transaction() as session:
+        return [(kind, person_id) for kind, person_id in await session.execute(stmt)]
+
+
+ENGINEER_ALERTS = [
+    ("수율 일탈", "incident"),
+    ("RCA 보고서 작성 완료", "rca"),
+    ("RCA 보고서 승인 완료", "rca"),
+    ("CAPA 분석 완료", "capa"),
+    ("CAPA 분석 승인 완료", "capa"),
+    ("조치 후 유효성 평가 완료", "effectiveness"),
+    ("CAPA 보고서 승인 완료", "capa"),
+    ("완료보고서 승인 완료", "completion"),
+]
+"""발생부터 종결까지 공정 엔지니어가 받는 알림 (화면 이름, 버튼이 여는 보고서), 받는 순서대로."""
+QA_ALERTS = [ENGINEER_ALERTS[i] for i in (0, 1, 3, 5)]
+"""품질 담당자가 받는 알림: 수율 일탈과 Agent 작업 완료만."""
 
 
 RCA = 1

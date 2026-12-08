@@ -3,7 +3,7 @@
 - 조치 수행이 끝나면 CAPA Agent가 근거 요약·종합 판정 초안을 쓴다 (`capa_agent_service`).
   평가 의견은 품질 담당자가 쓰고, 'CAPA 진행 중'에서 임시 저장한다.
 - 승인: 모든 조치가 끝나고 Agent가 작성 중이 아니며 평가 의견·종합 판정이 있어야 한다.
-  승인하면 '완료보고서 작성 중'이 되고 완료보고서 초안과 `완료 보고서` 알림을 만든다.
+  승인하면 '완료보고서 작성 중'이 되고 완료보고서 초안을 만든다.
 - 차트·지표 카드·근거 자료는 기록에서 계산한다 (저장하지 않음). 지표의 합격 여부는 자동 판정하지
   않는다.
 """
@@ -44,10 +44,8 @@ from app.schemas.effectiveness import (
 )
 from app.schemas.incident import PersonRef
 from app.schemas.investigation import InvestigationContext
-from app.schemas.notification import COMPLETION_REPORT
 from app.services import report_workflow as wf
 from app.services.investigation_context_service import InvestigationContextService
-from app.services.notification_service import notify_report
 from app.services.report_access import lock_for
 
 logger = logging.getLogger(__name__)
@@ -123,7 +121,7 @@ class EffectivenessService:
             return await self._response(session, incident, plan, profile)
 
     async def approve(self, incident_id: int, profile: UserProfile) -> EffectivenessResponse:
-        """승인 → '완료보고서 작성 중' + 완료보고서 초안 + `완료 보고서` 알림."""
+        """승인 → '완료보고서 작성 중' + 완료보고서 초안."""
         async with self._database.transaction() as session:
             incidents = self._incidents(session)
             capa = self._capa(session)
@@ -162,7 +160,6 @@ class EffectivenessService:
             assert _APPROVE.next_status is not None
             await incidents.update_incident(incident_id, {"status": _APPROVE.next_status})
             await session.refresh(incident)
-            await notify_report(session, incident, COMPLETION_REPORT, number, [incident.qa_id])
             logger.info(
                 "effectiveness review approved",
                 extra={"incident_id": incident_id, "status": _APPROVE.next_status},
