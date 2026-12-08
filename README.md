@@ -67,7 +67,9 @@ LANGSMITH_API_KEY=lsv2_...
 
 배포 환경 `.env`/환경변수: `POSTGRES_HOST`(RDS 엔드포인트), `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_SSLMODE=require`
 
-스키마 변경 절차: ERDCloud → `data/schema.sql` → `app/models/` → `uv run pytest tests/db` (SQL과 ORM 일치 검사). 데이터가 있는 RDS에는 별도 `ALTER` 스크립트로 반영합니다.
+스키마 변경 절차: ERDCloud → `data/schema.sql` → `app/models/` → `uv run pytest tests/db` (SQL과 ORM 일치 검사). 데이터가 있는 RDS에는 `data/alter`의 `ALTER` 스크립트로 반영합니다.
+
+main에 병합하면 서버가 바로 배포되지만 DB 변경은 자동으로 적용되지 않습니다. 새 컬럼이 있는 변경은 **병합 전에** RDS에 `data/alter` 스크립트를 먼저 적용합니다.
 
 ### 시연 환경 만들기
 
@@ -96,20 +98,23 @@ uv run uvicorn app.main:app      # 서버 실행
 | 2 | `pro` | 배치 적재·일탈 감지·발생보고서 | `POST /api/v1/demo/batches/851` | — | 851 타정 수율 94.002% (하한 95%, 1.0%p 미달), 발생보고서 초안, `pro`·`qa`에게 `수율 일탈` 알림. 응답의 `incident_id`가 `{id}` |
 | 3 | `pro` | 알림 → 발생보고서 확인 | `GET /api/v1/notifications` → `GET /api/v1/incidents/{id}/report` | — | `target.incident_id` = `{id}`. 필수 칸은 초안이 채워 `missing_fields` = `[]` |
 | 4 | `pro` | 발생보고서 승인 | `POST /api/v1/incidents/{id}/approve` | — | 202, `RCA 진행 중`, RCA 자동 시작 |
-| 5 | `pro` | RCA 진행 보기 (최대 15분) | `GET /api/v1/rca/{id}/events` (SSE) | — | 6단계 진행 → `RCA 보고서 작성 중`, `pro`·`qa`에게 `RCA 완료` 알림 |
+| 5 | `pro` | RCA 진행 보기 (최대 15분) | `GET /api/v1/rca/{id}/events` (SSE) | — | 6단계 진행 → `RCA 보고서 작성 중`, `pro`·`qa`에게 `RCA 보고서 작성 완료` 알림 |
 | 6 | `pro` | RCA 결과·보고서 확인 (고칠 칸만 PATCH) | `GET /api/v1/rca/{id}`, `GET /api/v1/rca/{id}/report` | 예: `PATCH /api/v1/rca/{id}/report` `{"limitations": "외기 온도 기록 없음"}` | 필수 칸(`department`·`investigation_scope`·`observed_problem`)은 Agent가 채움 |
 | 7 | `pro` | 과거 사례 묻기 | `POST /api/v1/chat/threads` `{}` → `POST /api/v1/chat/threads/{thread_id}/messages` | `{"message": "717 사건의 근본원인과 실제로 수행한 CAPA는?"}` | 717의 R1(용기 개방 대기 흡습)·조치·수행일·유효성 판정 |
-| 8 | `pro` | RCA 보고서 작성 완료 | `POST /api/v1/rca/{id}/report/submit` | — | `RCA 보고서 검토 중`, `qa`에게 `RCA 보고서` 알림 |
-| 9 | `qa` | 로그인 → RCA 승인 | `POST /api/v1/auth/login` → `POST /api/v1/rca/{id}/report/approve` | `{"login_id": "qa", "password": "<공유된 비밀번호>"}` | `CAPA 보고서 작성 중`, CAPA Agent 자동 시작 |
-| 10 | `qa` | CAPA 알림 → 보고서 확인 | `GET /api/v1/capa/{id}` | 고칠 때만 `PATCH /api/v1/capa/{id}` | 원인마다 `CA-R1-01`·`PA-R1-01` …, 담당 = `pro`, 기한 = 오늘 + 30일 |
-| 11 | `qa` | CAPA 보고서 승인 | `POST /api/v1/capa/{id}/approve` | — | `CAPA 진행 중` (조치 수행 대기) |
+| 8 | `pro` | RCA 보고서 작성 완료 | `POST /api/v1/rca/{id}/report/submit` | — | `RCA 보고서 검토 중` |
+| 9 | `qa` | 로그인 → RCA 승인 | `POST /api/v1/auth/login` → `POST /api/v1/rca/{id}/report/approve` | `{"login_id": "qa", "password": "<공유된 비밀번호>"}` | `CAPA 보고서 작성 중`, `pro`에게 `RCA 보고서 승인 완료` 알림, CAPA Agent 자동 시작 |
+| 10 | `qa` | CAPA 알림 → 보고서 확인 | `GET /api/v1/capa/{id}` | 고칠 때만 `PATCH /api/v1/capa/{id}` | CAPA Agent가 끝나면 `pro`·`qa`에게 `CAPA 분석 완료` 알림. 원인마다 `CA-R1-01`·`PA-R1-01` …, 담당 = `pro`, 기한 = 오늘 + 30일 |
+| 11 | `qa` | CAPA 분석 승인 (조치 시작) | `POST /api/v1/capa/{id}/approve` | — | `CAPA 진행 중` (조치 수행 대기), `pro`에게 `CAPA 분석 승인 완료` 알림 |
 | 12 | `qa` | 다음 배치 적재 (조치 후 배치) | `POST /api/v1/demo/batches/852` | — | 852 수율 98.3%로 회복 |
-| 13 | `qa` | 시정조치·예방조치 수행 | `POST /api/v1/demo/batches/851/actions/CA` → `…/actions/PA` | — | 조치마다 수행일·증빙·`완료`. PA까지 끝나면 `pending_actions` = `[]`, `qa`에게 `CAPA 수행 완료` 알림 → 유효성 평가 초안 자동 시작 |
-| 14 | `qa` | 유효성 평가 알림 → 초안 확인 | `GET /api/v1/capa/{id}/effectiveness` | — | `qa`에게 `유효성 평가` 알림. 852가 하한 95% 이상이고 평균이 94.002%보다 높아 종합 판정 초안 `효과적`. 사건은 `CAPA 진행 중` |
-| 15 | `qa` | 유효성 평가 저장·승인 | `PATCH /api/v1/capa/{id}/effectiveness` → `POST …/effectiveness/approve` | `{"review_opinion": "조치 후 852 수율 98.3% 회복, 재발 없음"}` | 사건 `완료보고서 작성 중`, `qa`에게 `완료 보고서` 알림. 평가 의견·종합 판정이 비면 422 `missing_fields` |
-| 16 | `qa` | 완료보고서 확인 | `GET /api/v1/completion/{id}` | — | 유효성 평가 결과가 들어간 초안 (`CR-…`). 빈 필수 칸은 `missing_fields`(`final_disposition`·`qa_review_comment`), `can_approve` = false |
-| 17 | `qa` | 완료보고서 저장 | `PATCH /api/v1/completion/{id}` | `{"final_disposition": "출하 승인", "qa_review_comment": "조치 후 852 수율 98.3% 회복 확인"}` | `missing_fields` = `[]`, `can_approve` = true. `final_disposition`은 `출하 승인`·`폐기`·`재가공` 중 하나 |
-| 18 | `qa` | 완료보고서 승인 | `POST /api/v1/completion/{id}/approve` | — | `완료` (종결). 필수 칸이 비어 있으면 422 `missing_fields` |
+| 13 | `qa` | 시정조치·예방조치 수행 | `POST /api/v1/demo/batches/851/actions/CA` → `…/actions/PA` | — | 조치마다 수행일·증빙·`완료`. PA까지 끝나면 `pending_actions` = `[]`, 유효성 평가 초안 자동 시작 |
+| 14 | `qa` | 유효성 평가 알림 → 초안 확인 | `GET /api/v1/capa/{id}/effectiveness` | — | `pro`·`qa`에게 `조치 후 유효성 평가 완료` 알림. 852가 하한 95% 이상이고 평균이 94.002%보다 높아 종합 판정 초안 `효과적`. 사건은 `CAPA 진행 중` |
+| 15 | `qa` | 유효성 평가 저장·승인 | `PATCH /api/v1/capa/{id}/effectiveness` → `POST …/effectiveness/approve` | `{"review_opinion": "조치 후 852 수율 98.3% 회복, 재발 없음"}` | 사건 `완료보고서 작성 중`. 평가 의견·종합 판정이 비면 422 `missing_fields` |
+| 16 | `qa` | CAPA 보고서 승인 | `POST /api/v1/capa/{id}/report/approve` | — | `pro`에게 `CAPA 보고서 승인 완료` 알림. 사건은 `완료보고서 작성 중` 그대로, 완료보고서 `can_approve` = true |
+| 17 | `qa` | 완료보고서 확인 | `GET /api/v1/completion/{id}` | — | 유효성 평가 결과가 들어간 초안 (`CR-…`). 빈 필수 칸은 `missing_fields`(`final_disposition`·`qa_review_comment`) |
+| 18 | `qa` | 완료보고서 저장 | `PATCH /api/v1/completion/{id}` | `{"final_disposition": "출하 승인", "qa_review_comment": "조치 후 852 수율 98.3% 회복 확인"}` | `missing_fields` = `[]`. `final_disposition`은 `출하 승인`·`폐기`·`재가공` 중 하나 |
+| 19 | `qa` | 완료보고서 승인 | `POST /api/v1/completion/{id}/approve` | — | `완료` (종결), `pro`에게 `완료보고서 승인 완료` 알림. 16번을 건너뛰었으면 409 `capa_report_pending`, 필수 칸이 비어 있으면 422 `missing_fields` |
+
+끝나면 851 알림은 `pro` 8건(수율 일탈 + 진행 알림 7종), `qa` 4건(수율 일탈 + Agent 작업 완료 3종)입니다.
 
 **처음부터 다시 시연하기**: `DELETE /api/v1/demo/batches/851`. 851·852와 그 배치에서 생긴 알림·보고서를 모두 지우고
 실행 중인 RCA·CAPA도 멈춥니다. 1단계 데이터(716·717·718·850)와 과거 배치는 남습니다. 이어서 2번부터 다시 합니다.
@@ -124,7 +129,7 @@ uv run uvicorn app.main:app      # 서버 실행
 | 로그인 ID | 역할 | 시연에서 하는 일 |
 |---|---|---|
 | `pro` | 공정 엔지니어 | 851 일탈 알림 확인 → 발생보고서 승인 → RCA 확인·과거 사례 질문 → RCA 보고서 작성 완료 |
-| `qa` | 품질 담당자 | RCA 승인 → CAPA 보고서 승인 → 조치 수행 → 유효성 평가 저장·승인 → 완료보고서 저장·승인 |
+| `qa` | 품질 담당자 | RCA 승인 → CAPA 분석 승인 → 조치 수행 → 유효성 평가 저장·승인 → CAPA 보고서 승인 → 완료보고서 저장·승인 |
 
 비밀번호를 직접 정하려면 해시를 만들어 두 키에 넣습니다.
 
@@ -267,17 +272,21 @@ data: {"type":"notification","content":{"notification_id":3,"recipient_id":7,"ty
 - `target.incident_id`는 사건이 아직 없으면 null입니다. 배치를 열 때 부르는 읽음 응답에서 다시 확인합니다.
 - 나중에 보기·알림 센터 닫기는 API를 부르지 않습니다 (알림 상태 유지).
 - 수율 알림의 기본 수신자는 그 배치의 공정 엔지니어·품질 담당자입니다 (`recipient_ids`로 바꿀 수 있음).
-- 진행 알림도 같은 목록·SSE로 갑니다. `target.report`가 열 보고서입니다.
+- 진행 알림도 같은 목록·SSE로 갑니다. `target.report`가 열 보고서이고 `yield_detail`은 null입니다.
+- Agent 작업이 끝나면 공정 엔지니어·품질 담당자 모두에게, 품질 담당자가 승인하면 공정 엔지니어에게만 보냅니다.
 
 | 저장 유형 | 화면 이름 | 받는 사람 | 언제 | `target.report` |
 |---|---|---|---|---|
 | `수율 일탈`·`수율 이상` | 수율 일탈·이상 추세 | 공정 엔지니어·품질 담당자 | 감지 | `incident` |
-| `RCA 완료` | RCA 분석 완료 | 공정 엔지니어·품질 담당자 | RCA Agent가 보고서를 다 씀 | `rca` |
-| `RCA 보고서` | RCA 보고서 작성 완료 | 품질 담당자 | 공정 엔지니어가 작성 완료(발송) | `rca` |
-| `CAPA 보고서` | CAPA 보고서 작성 완료 | 품질 담당자 | CAPA Agent가 보고서를 다 씀 | `capa` |
-| `CAPA 수행 완료` | CAPA 수행 완료 | 품질 담당자 | 모든 조치에 수행 기록이 들어옴 | `capa` |
-| `유효성 평가` | 유효성 평가 초안 작성 완료 | 품질 담당자 | CAPA Agent가 유효성 평가 초안을 다 씀 | `effectiveness` |
-| `완료 보고서` | 유효성 평가 완료 | 품질 담당자 | 품질 담당자가 유효성 평가를 승인 | `completion` |
+| `RCA 완료` | RCA 보고서 작성 완료 | 공정 엔지니어·품질 담당자 | RCA Agent가 보고서를 다 씀 | `rca` |
+| `RCA 승인` | RCA 보고서 승인 완료 | 공정 엔지니어 | 품질 담당자가 RCA 보고서를 승인 | `rca` |
+| `CAPA 완료` | CAPA 분석 완료 | 공정 엔지니어·품질 담당자 | CAPA Agent가 CAPA 보고서를 다 씀 | `capa` |
+| `CAPA 승인` | CAPA 분석 승인 완료 | 공정 엔지니어 | 품질 담당자가 CAPA를 승인 (조치 시작) | `capa` |
+| `유효성 평가` | 조치 후 유효성 평가 완료 | 공정 엔지니어·품질 담당자 | CAPA Agent가 유효성 평가 초안을 다 씀 | `effectiveness` |
+| `CAPA 보고서 승인` | CAPA 보고서 승인 완료 | 공정 엔지니어 | 유효성 평가 뒤 품질 담당자가 CAPA 보고서를 승인 | `capa` |
+| `완료보고서 승인` | 완료보고서 승인 완료 | 공정 엔지니어 | 품질 담당자가 완료보고서를 승인 (종결) | `completion` |
+
+`RCA 보고서`·`CAPA 보고서`·`CAPA 수행 완료`·`완료 보고서`는 더 만들지 않습니다. 이미 저장된 알림만 목록에 나옵니다.
 
 ## Campaigns API (수율 대시보드)
 
@@ -348,21 +357,22 @@ data: {"type":"notification","content":{"notification_id":3,"recipient_id":7,"ty
 | GET · PATCH | `/api/v1/incidents/{id}/report` | 발생보고서 상세 · 부분 저장 (공정 엔지니어) |
 | POST | `/api/v1/incidents/{id}/approve` | 발생보고서 승인 → RCA 자동 시작 (202, 시작 실패는 `rca_error`). RCA가 실패하면 다시 호출해 재분석 |
 | GET · PATCH | `/api/v1/rca/{id}/report` | RCA 보고서 상세(칸별 editable·edited·locked) · 편집 (공정 엔지니어) |
-| POST | `/api/v1/rca/{id}/report/submit` | 품질 담당자에게 보내기 (담당 QA에게 알림) |
+| POST | `/api/v1/rca/{id}/report/submit` | 품질 담당자에게 보내기 |
 | POST | `/api/v1/rca/{id}/report/approve` | RCA 승인 (품질 담당자) → CAPA 보고서 작성 중 |
 | GET · PATCH | `/api/v1/capa/{id}` | CAPA 보고서 상세 · 편집 (품질 담당자, 초안이 없으면 404) |
-| POST | `/api/v1/capa/{id}/approve` | CAPA 작성 완료 → CAPA 진행 중 |
+| POST | `/api/v1/capa/{id}/approve` | CAPA 분석 승인 → CAPA 진행 중 (조치 시작) |
 | GET | `/api/v1/capa/{id}/actions` · `/actions/{action_id}` | 조치 이행 기록 (`CA-R1-01` 등) |
 | GET · PATCH | `/api/v1/capa/{id}/effectiveness` | 유효성 평가 보고서 (수율 차트·지표 카드·근거·평가) · 임시 저장 (품질 담당자) |
 | POST | `/api/v1/capa/{id}/effectiveness/approve` | 유효성 평가 승인 → 완료보고서 작성 중 |
+| POST | `/api/v1/capa/{id}/report/approve` | CAPA 보고서 승인 (유효성 평가 승인 뒤, 품질 담당자). 사건 상태는 그대로. 버튼은 CAPA 보고서의 `can_approve_report`, 승인 일시는 `report_approved_at` |
 | POST | `/api/v1/capa/{id}` | CAPA Agent 다시 시작 (실패했을 때, 품질 담당자) |
 | GET · PATCH | `/api/v1/completion/{id}` | 완료보고서 상세 · QA 검토 편집 |
-| POST | `/api/v1/completion/{id}/approve` | 작성 완료 → 사건 종결 |
+| POST | `/api/v1/completion/{id}/approve` | 작성 완료 → 사건 종결. CAPA 보고서 승인 전이면 409 `capa_report_pending` |
 
 - 사람이 승인하는 곳은 발생보고서(공정 엔지니어), RCA 보고서(작성 완료: 공정 엔지니어, 승인: 품질 담당자),
-  CAPA 보고서·유효성 평가·완료보고서(품질 담당자)입니다. RCA·CAPA 계획·유효성 평가 초안은 Agent가 자동으로 씁니다.
+  CAPA 분석·유효성 평가·CAPA 보고서·완료보고서(품질 담당자)입니다. RCA·CAPA 계획·유효성 평가 초안은 Agent가 자동으로 씁니다.
   유효성 평가 의견은 품질 담당자가 쓰고, 품질 담당자가 먼저 저장한 값은 Agent가 덮어쓰지 않습니다.
-- CAPA 보고서 승인 뒤에는 조치 수행을 기다립니다. 모든 조치의 `actual_done_date`(또는 `status='완료'`)가 채워지면
+- CAPA 분석 승인(`/capa/{id}/approve`) 뒤에는 조치 수행을 기다립니다. 모든 조치의 `actual_done_date`(또는 `status='완료'`)가 채워지면
   서버가 최대 30초 안에 조치를 `완료`로 바꾸고 유효성 평가 초안을 시작합니다. 남은 조치가 있으면 평가 시작·승인은 409입니다.
 - 목록의 `display_status`는 저장된 상태 `status` 9개를 화면용 7개로 묶은 값입니다.
 
