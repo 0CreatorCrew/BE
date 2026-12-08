@@ -271,10 +271,6 @@ class RcaService:
 
     # ── 진행 ─────────────────────────────────────────────────────────────────
 
-    async def get_progress(self, incident_id: int) -> RcaProgressResponse:
-        _, progress = await self._read_progress(incident_id)
-        return progress
-
     async def watch_progress(self, incident_id: int) -> AsyncIterator[RcaProgressResponse | None]:
         """진행 구독. 첫 스냅샷을 먼저 읽어 404를 스트림 시작 전에 낸다.
 
@@ -350,6 +346,7 @@ class RcaService:
             rca_id=report.rca_id,
             rca_no=report.rca_no,
             run=_run(run, marker["elapsed_sec"] if marker else None) if run is not None else None,
+            steps=_shown_steps(_agent_steps(run)) if run is not None else [],
             focus=FocusSummary(
                 batch_no=ctx.focus.batch_no,
                 process_name=ctx.focus.process_name,
@@ -449,11 +446,20 @@ def _run(run: RcaAgentRun, elapsed_sec: float | None = None) -> RcaRun:
     return RcaRun(**run_fields(run, elapsed_sec))
 
 
+def _agent_steps(run: RcaAgentRun) -> list[AgentStep]:
+    return [AgentStep.model_validate(s) for s in run.steps or []]
+
+
+def _shown_steps(steps: list[AgentStep]) -> list[AgentStep]:
+    """화면의 한 일 목록. 5 Why 시작 이벤트는 6M 칸 상태에만 쓰고 목록에서 뺀다."""
+    return [s for s in steps if s.data.get("event") != "start"]
+
+
 def fold_progress(
     incident_id: int, run: RcaAgentRun, elapsed_sec: float | None = None
 ) -> RcaProgressResponse:
     """steps를 앞에서부터 접어 지금 단계·6M 칸 상태를 만든다."""
-    steps = [AgentStep.model_validate(s) for s in run.steps or []]
+    steps = _agent_steps(run)
     hypotheses: dict[str, dict[str, Any]] = {}  # code → 칸 값 (가설 세우기 순서)
     stage = 0
     total = done = 0
@@ -496,7 +502,7 @@ def fold_progress(
         five_why_done=done,
         five_why_total=total,
         six_m=[_progress_cell(c, hypotheses.values()) for c in CATEGORY_ORDER],
-        steps=[s for s in steps if s.data.get("event") != "start"],
+        steps=_shown_steps(steps),
     )
 
 

@@ -319,8 +319,8 @@ CompletionServiceDep = Annotated[CompletionService, Depends(get_completion_servi
 # --- Demo (라이브 시연) -----------------------------------------------------------
 
 
-async def get_demo_service(db: DatabaseDep) -> DemoService:
-    return DemoService(db)
+async def get_demo_service(db: DatabaseDep, capa: CapaAgentServiceDep) -> DemoService:
+    return DemoService(db, capa)
 
 
 DemoServiceDep = Annotated[DemoService, Depends(get_demo_service)]

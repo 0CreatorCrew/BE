@@ -13,7 +13,7 @@ from app.schemas.capa import (
     CapaReportResponse,
     CapaReportUpdate,
 )
-from app.schemas.effectiveness import EffectivenessResponse
+from app.schemas.effectiveness import EffectivenessResponse, EffectivenessUpdate
 
 router = APIRouter(prefix="/capa", tags=["capa"])
 
@@ -102,11 +102,47 @@ async def get_capa_action(
     description=(
         "조치 전후 수율 차트(일탈 전 배치 · 일탈 배치 · 조치 후 평가 배치), 적용한 시정조치, "
         "채택된 근본원인의 핵심 변수 카드(일탈 배치 값 → 조치 후 값, 합격 여부는 자동 판정 "
-        "안 함), 근거 자료, 평가(CAPA Agent가 작성, 읽기 전용). CAPA 초안이 없으면 404."
+        "안 함), 근거 자료, 평가 칸(CAPA Agent 초안 → 품질 담당자 편집). 끝나지 않은 조치는 "
+        "`pending_actions`. CAPA 초안이 없으면 404."
     ),
     responses=report_docs.responses(report_docs.READ),
 )
 async def get_effectiveness(
     incident_id: int, profile: CurrentProfileDep, service: EffectivenessServiceDep
 ) -> EffectivenessResponse:
-    return await service.get(incident_id)
+    return await service.get(incident_id, profile)
+
+
+@router.patch(
+    "/{incident_id}/effectiveness",
+    summary="유효성 평가 임시 저장",
+    description=(
+        "평가 근거 요약·평가 의견·종합 판정(효과적 | 미흡 | 추가 관찰) 중 바뀐 칸만 저장한다. "
+        "이 배치의 품질 담당자만, 'CAPA 진행 중'에서만 저장할 수 있다."
+    ),
+    responses=report_docs.responses(report_docs.WRITE),
+)
+async def update_effectiveness(
+    incident_id: int,
+    request: EffectivenessUpdate,
+    profile: CurrentProfileDep,
+    service: EffectivenessServiceDep,
+) -> EffectivenessResponse:
+    return await service.update(incident_id, request, profile)
+
+
+@router.post(
+    "/{incident_id}/effectiveness/approve",
+    summary="유효성 평가 승인 → 완료보고서 작성",
+    description=(
+        "끝나지 않은 조치가 있으면 409(`capa_actions_pending`), CAPA Agent가 평가를 작성 중이면 "
+        "409(`capa_running`). 평가 의견·종합 판정이 비어 있으면 422와 `missing_fields`. 승인하면 "
+        "'완료보고서 작성 중'이 되고 완료보고서 초안(CR-…)과 `완료 보고서` 알림이 만들어진다. "
+        "이미 승인했으면 409."
+    ),
+    responses=report_docs.responses(report_docs.WRITE),
+)
+async def approve_effectiveness(
+    incident_id: int, profile: CurrentProfileDep, service: EffectivenessServiceDep
+) -> EffectivenessResponse:
+    return await service.approve(incident_id, profile)

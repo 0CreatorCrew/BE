@@ -29,6 +29,7 @@ def test_approve_steps_follow_lifecycle_in_order() -> None:
         "rca.submit",
         "rca.approve",
         "capa.approve",
+        "effectiveness.approve",
         "completion.approve",
     ]
     assert list(wf.APPROVE_STEPS) == order
@@ -176,6 +177,7 @@ APPROVALS = (
     "/api/v1/rca/{incident_id}/report/submit",
     "/api/v1/rca/{incident_id}/report/approve",
     "/api/v1/capa/{incident_id}/approve",
+    "/api/v1/capa/{incident_id}/effectiveness/approve",
     "/api/v1/completion/{incident_id}/approve",
 )
 
