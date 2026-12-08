@@ -28,5 +28,5 @@ class ChatThread(Base):
         comment="최근 대화 일시",
     )
     owner_person_id: Mapped[int | None] = mapped_column(
-        ForeignKey("people.person_id", ondelete="SET NULL")
+        ForeignKey("people.person_id", ondelete="SET NULL"), comment="소유자 ID"
     )

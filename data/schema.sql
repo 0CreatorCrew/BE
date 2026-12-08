@@ -94,12 +94,15 @@ CREATE TABLE people (
     pwd_hash TEXT,
     department VARCHAR(50),
     CONSTRAINT people_login_id_key UNIQUE (login_id),
-    CONSTRAINT people_pkey PRIMARY KEY (person_id)
+    CONSTRAINT people_pkey PRIMARY KEY (person_id),
+    CONSTRAINT people_role_check CHECK (role IN ('공정 엔지니어', '품질 담당자'))
 );
 COMMENT ON TABLE people IS '사람';
 COMMENT ON COLUMN people.person_id IS '사람 ID';
-COMMENT ON COLUMN people.role IS '역할';
+COMMENT ON COLUMN people.role IS '역할. CHECK IN (공정 엔지니어, 품질 담당자). 보고서 편집·승인 권한에 쓴다. 모르면 NULL';
 COMMENT ON COLUMN people.person_name IS '사람 이름';
+COMMENT ON COLUMN people.login_id IS '로그인 ID. UNIQUE. 로그인하지 않는 사람이면 NULL';
+COMMENT ON COLUMN people.pwd_hash IS '비밀번호 해시 (Argon2id). 평문은 저장하지 않는다. 로그인하지 않는 사람이면 NULL';
 COMMENT ON COLUMN people.department IS '부서. 화면 사용자 칸에 표시. 모르면 NULL';
 
 -- 캠페인
@@ -525,6 +528,7 @@ CREATE TABLE incident_report (
     CONSTRAINT incident_report_yield_calc_basis_check CHECK (yield_calc_basis IN ('MASS', 'COUNT')),
     CONSTRAINT incident_report_status_check CHECK (status IN ('발생보고서 작성 중', '발생보고서 확인 중', 'RCA 진행 중', 'RCA 보고서 작성 중', 'RCA 보고서 검토 중', 'CAPA 진행 중', 'CAPA 보고서 작성 중', '완료보고서 작성 중', '완료'))
 );
+CREATE INDEX incident_report_order_id_idx ON incident_report (order_id);
 COMMENT ON TABLE incident_report IS '발생보고서';
 COMMENT ON COLUMN incident_report.incident_id IS '발생보고서 ID';
 COMMENT ON COLUMN incident_report.incident_no IS '문서번호. UNIQUE. 예: INC-2026-1118';
@@ -583,8 +587,8 @@ CREATE TABLE completion_report (
     completion_id SERIAL NOT NULL,
     completion_no VARCHAR(50) NOT NULL,
     written_at TIMESTAMP NOT NULL,
-    final_disposition VARCHAR(20) NOT NULL,
-    qa_review_comment TEXT NOT NULL,
+    final_disposition VARCHAR(20),
+    qa_review_comment TEXT,
     qa_approved_at TIMESTAMP,
     incident_id INTEGER NOT NULL,
     writer_id INTEGER NOT NULL,
@@ -594,14 +598,15 @@ CREATE TABLE completion_report (
     CONSTRAINT completion_report_writer_id_fkey FOREIGN KEY (writer_id) REFERENCES people (person_id),
     CONSTRAINT completion_report_qa_approver_id_fkey FOREIGN KEY (qa_approver_id) REFERENCES people (person_id),
     CONSTRAINT completion_report_completion_no_key UNIQUE (completion_no),
-    CONSTRAINT completion_report_incident_id_key UNIQUE (incident_id)
+    CONSTRAINT completion_report_incident_id_key UNIQUE (incident_id),
+    CONSTRAINT completion_report_final_disposition_check CHECK (final_disposition IN ('출하 승인', '폐기', '재가공'))
 );
 COMMENT ON TABLE completion_report IS '완료보고서';
 COMMENT ON COLUMN completion_report.completion_id IS '완료보고서 ID';
 COMMENT ON COLUMN completion_report.completion_no IS '문서번호. UNIQUE';
 COMMENT ON COLUMN completion_report.written_at IS '작성 일시';
-COMMENT ON COLUMN completion_report.final_disposition IS '최종 처분 상태. 출하 승인 / 폐기 / 재가공';
-COMMENT ON COLUMN completion_report.qa_review_comment IS 'QA 검토 의견';
+COMMENT ON COLUMN completion_report.final_disposition IS '최종 처분 상태. CHECK IN (출하 승인, 폐기, 재가공). 초안(작성 전)은 NULL, 작성 완료 전에 앱에서 필수 확인';
+COMMENT ON COLUMN completion_report.qa_review_comment IS 'QA 검토 의견. 초안(작성 전)은 NULL, 작성 완료 전에 앱에서 필수 확인';
 COMMENT ON COLUMN completion_report.qa_approved_at IS 'QA 종결 승인 일시. NULL이면 종결 전';
 COMMENT ON COLUMN completion_report.incident_id IS '발생보고서 ID. UNIQUE: 발생보고서 1건당 완료보고서 1건';
 COMMENT ON COLUMN completion_report.writer_id IS '작성자 ID';
@@ -724,10 +729,11 @@ CREATE TABLE rca_root_cause (
     hypothesis_id INTEGER,
     CONSTRAINT rca_root_cause_pkey PRIMARY KEY (cause_no, rca_id),
     CONSTRAINT rca_root_cause_rca_id_fkey FOREIGN KEY (rca_id) REFERENCES rca_report (rca_id),
-    CONSTRAINT rca_root_cause_hypothesis_id_fkey FOREIGN KEY (hypothesis_id, rca_id) REFERENCES rca_hypothesis (hypothesis_id, rca_id)
+    CONSTRAINT rca_root_cause_hypothesis_id_fkey FOREIGN KEY (hypothesis_id, rca_id) REFERENCES rca_hypothesis (hypothesis_id, rca_id),
+    CONSTRAINT rca_root_cause_cause_no_check CHECK (cause_no BETWEEN 1 AND 18)
 );
 COMMENT ON TABLE rca_root_cause IS 'RCA 근본원인';
-COMMENT ON COLUMN rca_root_cause.cause_no IS '원인 번호. R1=1, R2=2 … 최대 18';
+COMMENT ON COLUMN rca_root_cause.cause_no IS '원인 번호. R1=1, R2=2 … CHECK BETWEEN 1 AND 18';
 COMMENT ON COLUMN rca_root_cause.rca_id IS 'RCA ID';
 COMMENT ON COLUMN rca_root_cause.category_6m IS '6M 범주. 자재 / 설비 / 방법 / 측정 / 인력 / 환경';
 COMMENT ON COLUMN rca_root_cause.cause_desc IS '근본원인. 인과관계가 드러나는 문장';
@@ -853,10 +859,13 @@ CREATE TABLE capa_action (
     CONSTRAINT capa_action_pkey PRIMARY KEY (action_type, cause_no, rca_id),
     CONSTRAINT capa_action_cause_no_fkey FOREIGN KEY (cause_no, rca_id) REFERENCES rca_root_cause (cause_no, rca_id),
     CONSTRAINT capa_action_assignee_id_fkey FOREIGN KEY (assignee_id) REFERENCES people (person_id),
-    CONSTRAINT capa_action_criteria_basis_check CHECK (criteria_basis IN ('수율', '공정 변수', '기록·절차'))
+    CONSTRAINT capa_action_criteria_basis_check CHECK (criteria_basis IN ('수율', '공정 변수', '기록·절차')),
+    CONSTRAINT capa_action_action_type_check CHECK (action_type IN ('시정조치', '예방조치')),
+    CONSTRAINT capa_action_status_check CHECK (status IN ('미착수', '진행 중', '완료', '보류')),
+    CONSTRAINT capa_action_effectiveness_check CHECK (effectiveness IN ('유효', '미흡', '판단 보류'))
 );
 COMMENT ON TABLE capa_action IS 'CAPA 조치';
-COMMENT ON COLUMN capa_action.action_type IS '조치 유형. 시정조치 / 예방조치. 원인 1개당 각 1건. 조치 ID(CA-R1-01 등)는 유형+원인번호로 생성';
+COMMENT ON COLUMN capa_action.action_type IS '조치 유형. CHECK IN (시정조치, 예방조치). 원인 1개당 각 1건. 조치 ID(CA-R1-01 등)는 유형+원인번호로 생성';
 COMMENT ON COLUMN capa_action.cause_no IS '원인 번호. R1=1, R2=2 … 최대 18';
 COMMENT ON COLUMN capa_action.rca_id IS 'RCA ID';
 COMMENT ON COLUMN capa_action.risk_desc IS '연계 원인 / 위험. 시정조치는 원인 요약, 예방조치는 잠재 위험';
@@ -869,14 +878,14 @@ COMMENT ON COLUMN capa_action.eval_scope IS '관찰 범위 / 데이터';
 COMMENT ON COLUMN capa_action.eval_period IS '관찰기간 / 주기';
 COMMENT ON COLUMN capa_action.acceptance_criteria IS '사전 합격기준';
 COMMENT ON COLUMN capa_action.criteria_basis IS '합격기준의 성격. 수율 / 공정 변수 / 기록·절차. 수율이면 유효성 판정 = 조치 후 배치 수율 판정, 그 밖에는 판단 보류(재발 시 미흡). NULL(이전 데이터)은 수율로 본다';
-COMMENT ON COLUMN capa_action.status IS '진행 상태. 미착수 / 진행 중 / 완료 / 보류';
+COMMENT ON COLUMN capa_action.status IS '진행 상태. CHECK IN (미착수, 진행 중, 완료, 보류)';
 COMMENT ON COLUMN capa_action.status_updated_date IS '상태 갱신일';
 COMMENT ON COLUMN capa_action.actual_done_date IS '실제 완료일';
 COMMENT ON COLUMN capa_action.execution_evidence IS '실행 증빙 참조';
 COMMENT ON COLUMN capa_action.remark IS '비고. 미완료 사항, 유효성 평가 진행 가능 여부';
 COMMENT ON COLUMN capa_action.evaluated_at IS '평가 일시';
 COMMENT ON COLUMN capa_action.eval_result IS '평가 결과 / 증빙';
-COMMENT ON COLUMN capa_action.effectiveness IS '유효성 판정. 유효 / 미흡 / 판단 보류. 합격기준 성격(criteria_basis)에 따라 서버가 정한다';
+COMMENT ON COLUMN capa_action.effectiveness IS '유효성 판정. CHECK IN (유효, 미흡, 판단 보류). 합격기준 성격(criteria_basis)에 따라 서버가 정한다';
 COMMENT ON COLUMN capa_action.judgment_basis IS '판정 근거';
 COMMENT ON COLUMN capa_action.assignee_id IS '담당자 ID';
 
@@ -966,7 +975,7 @@ COMMENT ON TABLE capa_action_revision IS 'CAPA 조치 검토 이력';
 COMMENT ON COLUMN capa_action_revision.action_type IS '조치 유형. 시정조치 / 예방조치';
 COMMENT ON COLUMN capa_action_revision.cause_no IS '원인 번호. R1=1, R2=2 … 최대 18';
 COMMENT ON COLUMN capa_action_revision.rca_id IS 'RCA ID';
-COMMENT ON COLUMN capa_action_revision.stage IS '검토 단계. 초안(조치 내용) / 평가 계획(사전 합격기준) / 유효성 평가(확정 뒤 조치 완료 가정, 조치 후 배치로 판정). 단계마다 승인을 따로 받는다';
+COMMENT ON COLUMN capa_action_revision.stage IS '검토 단계. 초안(조치 내용) / 평가 계획(사전 합격기준) / 유효성 평가(모든 조치 수행 완료 뒤, 조치 후 배치로 판정). 단계마다 승인을 따로 받는다';
 COMMENT ON COLUMN capa_action_revision.seq IS '이벤트 순번. 같은 조치·단계에서 1부터. 검토 대기·승인·반려가 한 건씩 쌓인다 (PK 충돌 = 같은 순번을 다른 요청이 먼저 저장)';
 COMMENT ON COLUMN capa_action_revision.revision IS '버전. 검토 대기 행이 생길 때마다 +1. 승인·반려 행은 대상 버전과 같은 값';
 COMMENT ON COLUMN capa_action_revision.status IS '검토 상태. CHECK IN (검토 대기, 승인, 반려). 반려는 다시 검토 대기(새 버전)로만 이어진다';
@@ -1234,6 +1243,7 @@ CREATE TABLE notification (
     CONSTRAINT notification_step_no_fkey FOREIGN KEY (step_no, order_id) REFERENCES mo_step (step_no, order_id),
     CONSTRAINT notification_dedup_key UNIQUE NULLS NOT DISTINCT (recipient_id, order_id, step_no, notification_type)
 );
+CREATE INDEX notification_recipient_id_idx ON notification (recipient_id, notification_id);
 COMMENT ON TABLE notification IS '알림';
 COMMENT ON COLUMN notification.notification_id IS '알림 ID';
 COMMENT ON COLUMN notification.notification_type IS '알림 유형. 수율 감지: incident_report.incident_type과 같은 값 (수율 이상 / 수율 일탈, → 공정 엔지니어·품질 담당자). 진행: RCA 완료 (→ 공정 엔지니어·품질 담당자) / RCA 보고서 (작성 완료 → 품질 담당자) / CAPA 보고서 (CAPA Agent 작성 완료 → 품질 담당자) / CAPA 수행 완료 (→ 품질 담당자) / 유효성 평가 (CAPA Agent 평가 초안 → 품질 담당자) / 완료 보고서 (유효성 평가 승인 → 품질 담당자). 화면 이름은 API에서 바꿈';
@@ -1256,8 +1266,9 @@ CREATE TABLE chat_thread (
     title VARCHAR(200) NOT NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
-    owner_person_id INTEGER REFERENCES people (person_id) ON DELETE SET NULL,
-    CONSTRAINT chat_thread_pkey PRIMARY KEY (thread_id)
+    owner_person_id INTEGER,
+    CONSTRAINT chat_thread_pkey PRIMARY KEY (thread_id),
+    CONSTRAINT chat_thread_owner_person_id_fkey FOREIGN KEY (owner_person_id) REFERENCES people (person_id) ON DELETE SET NULL
 );
 COMMENT ON TABLE chat_thread IS '물어보기 대화 목록';
 COMMENT ON COLUMN chat_thread.thread_id IS '대화 ID. 에이전트 checkpointer의 thread_id와 같은 값 (메시지는 checkpointer에 저장)';
@@ -1265,5 +1276,6 @@ COMMENT ON COLUMN chat_thread.user_id IS '사용자 ID. 내부 식별자만 (res
 COMMENT ON COLUMN chat_thread.title IS '제목. 첫 질문 등';
 COMMENT ON COLUMN chat_thread.created_at IS '생성 일시';
 COMMENT ON COLUMN chat_thread.updated_at IS '최근 대화 일시';
+COMMENT ON COLUMN chat_thread.owner_person_id IS '소유자 ID. 대화를 만든 로그인 사용자 (people.person_id). 사람이 지워지면 NULL, 소유자가 없는 대화는 아무도 열 수 없다';
 
 COMMIT;

@@ -76,3 +76,13 @@ def test_table_matches_orm(inspector, table_name: str) -> None:
     db_checks = {c["name"] for c in inspector.get_check_constraints(table_name)}
     orm_checks = {c.name for c in table.constraints if c.__class__.__name__ == "CheckConstraint"}
     assert db_checks == orm_checks
+
+    db_indexes = {
+        (i["name"], tuple(i["column_names"]), bool(i["unique"]))
+        for i in inspector.get_indexes(table_name)
+        if "duplicates_constraint" not in i  # UNIQUE 제약의 인덱스는 위에서 비교
+    }
+    orm_indexes = {
+        (i.name, tuple(c.name for c in i.columns), bool(i.unique)) for i in table.indexes
+    }
+    assert db_indexes == orm_indexes

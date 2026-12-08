@@ -35,8 +35,6 @@ async def _prepare(db: Database) -> None:
                 incident_id=seed.INCIDENT,
                 completion_no=COMPLETION_NO,
                 written_at=datetime(2021, 3, 2, 9),
-                final_disposition="",
-                qa_review_comment="",
                 writer_id=seed.QA,
             )
         )

@@ -18,15 +18,13 @@ class CompletionRepository:
         )
 
     async def insert_draft(self, *, incident_id: int, completion_no: str, writer_id: int) -> None:
-        """작성 전 초안. 최종 처분·QA 검토 의견은 NOT NULL이라 빈 값, 작성 완료 때 확인한다."""
+        """작성 전 초안. 최종 처분·QA 검토 의견은 NULL, 작성 완료 때 확인한다."""
         self._session.add(
             CompletionReport(
                 incident_id=incident_id,
                 completion_no=completion_no,
                 writer_id=writer_id,
                 written_at=func.localtimestamp(),
-                final_disposition="",
-                qa_review_comment="",
             )
         )
         await self._session.flush()

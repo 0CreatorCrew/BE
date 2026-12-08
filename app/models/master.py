@@ -94,13 +94,14 @@ class People(Base):
     __table_args__ = (
         PrimaryKeyConstraint("person_id", name="people_pkey"),
         UniqueConstraint("login_id"),
+        CheckConstraint("role IN ('공정 엔지니어', '품질 담당자')", name="role"),
     )
 
     person_id: Mapped[int] = mapped_column(Integer, autoincrement=False, comment="사람 ID")
     role: Mapped[str | None] = mapped_column(String(20), nullable=True, comment="역할")
     person_name: Mapped[str | None] = mapped_column(String(20), nullable=True, comment="사람 이름")
-    login_id: Mapped[str | None] = mapped_column(String(100))
-    pwd_hash: Mapped[str | None] = mapped_column(Text)
+    login_id: Mapped[str | None] = mapped_column(String(100), comment="로그인 ID")
+    pwd_hash: Mapped[str | None] = mapped_column(Text, comment="비밀번호 해시 (Argon2id)")
     department: Mapped[str | None] = mapped_column(String(50), nullable=True, comment="부서")
 
 

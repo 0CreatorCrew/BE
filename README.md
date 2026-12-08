@@ -16,7 +16,7 @@ uv sync
 # 2. 환경변수 설정 (POSTGRES_PASSWORD는 로컬용으로 아무 값이나 지정)
 cp .env.example .env
 
-# 3. 로컬 PostgreSQL 18 기동 (첫 기동 시 data/schema.sql로 테이블 46개 생성)
+# 3. 로컬 PostgreSQL 18 기동 (첫 기동 시 data/schema.sql로 테이블 48개 생성)
 docker compose up -d
 
 # 4. 개발 서버 실행
@@ -430,7 +430,7 @@ app/
 ├── services/         # [Business] 도메인 로직
 ├── agents/           # [Agent] LangGraph 레지스트리, 대화 메모리, 메시지 변환
 ├── repositories/     # [Data Access] DB 쿼리 (AsyncSession은 여기서만)
-├── models/           # ORM 모델 46개 (data/schema.sql을 따름)
+├── models/           # ORM 모델 48개 (data/schema.sql을 따름)
 ├── schemas/          # Pydantic 요청/응답 DTO
 └── db/               # Base, Database(engine / 요청 단위 세션)
 data/schema.sql         # PostgreSQL DDL 정본

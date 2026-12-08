@@ -6,6 +6,7 @@ from decimal import Decimal
 from sqlalchemy import (
     DateTime,
     ForeignKeyConstraint,
+    Index,
     Integer,
     Numeric,
     PrimaryKeyConstraint,
@@ -43,6 +44,7 @@ class Notification(Base):
             name="notification_dedup_key",
             postgresql_nulls_not_distinct=True,
         ),
+        Index("notification_recipient_id_idx", "recipient_id", "notification_id"),
     )
 
     notification_id: Mapped[int] = mapped_column(Integer, comment="알림 ID")

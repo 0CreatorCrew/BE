@@ -242,8 +242,8 @@ class CompletionService:
                 ),
                 qa_review=CompletionQaSection(
                     filled=not missing,
-                    final_disposition=report.final_disposition or None,
-                    qa_review_comment=report.qa_review_comment or None,
+                    final_disposition=report.final_disposition,
+                    qa_review_comment=report.qa_review_comment,
                     writer=PersonRef(person_id=report.writer_id, person_name=writer_name),
                     written_at=report.written_at,
                     qa_approver=(

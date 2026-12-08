@@ -12,6 +12,7 @@ from sqlalchemy import (
     DateTime,
     FetchedValue,
     ForeignKeyConstraint,
+    Index,
     Integer,
     Numeric,
     PrimaryKeyConstraint,
@@ -74,8 +75,14 @@ CAPA_EFFECTIVENESS = ("유효", "미흡", "판단 보류")
 CRITERIA_BASES = ("수율", "공정 변수", "기록·절차")
 """capa_action.criteria_basis 값 (합격기준의 성격). NULL = 이전 데이터, 수율로 본다."""
 
+CAPA_ACTION_STATUSES = ("미착수", "진행 중", "완료", "보류")
+"""capa_action.status 값."""
+
 CAPA_ACTION_DONE = "완료"
-"""capa_action.status 완료 값 (미착수·진행 중·완료·보류)."""
+"""capa_action.status 완료 값."""
+
+FINAL_DISPOSITIONS = ("출하 승인", "폐기", "재가공")
+"""completion_report.final_disposition 값. 초안은 NULL."""
 
 OVERALL_JUDGMENTS = ("효과적", "미흡", "추가 관찰")
 """capa_effectiveness_review.overall_judgment 값 (유효성 평가 종합 판정)."""
@@ -127,6 +134,7 @@ class IncidentReport(Base):
             "status IN (" + ", ".join(f"'{v}'" for v in INCIDENT_STATUSES) + ")",
             name="status",  # 규칙 적용 후 incident_report_status_check
         ),
+        Index("incident_report_order_id_idx", "order_id"),
     )
 
     incident_id: Mapped[int] = mapped_column(Integer, comment="발생보고서 ID")
@@ -244,13 +252,14 @@ class CompletionReport(Base):
         ),
         UniqueConstraint("completion_no", name="completion_report_completion_no_key"),
         UniqueConstraint("incident_id", name="completion_report_incident_id_key"),
+        CheckConstraint(_in("final_disposition", FINAL_DISPOSITIONS), name="final_disposition"),
     )
 
     completion_id: Mapped[int] = mapped_column(Integer, comment="완료보고서 ID")
     completion_no: Mapped[str] = mapped_column(String(50), comment="문서번호")
     written_at: Mapped[datetime] = mapped_column(DateTime, comment="작성 일시")
-    final_disposition: Mapped[str] = mapped_column(String(20), comment="최종 처분 상태")
-    qa_review_comment: Mapped[str] = mapped_column(Text, comment="QA 검토 의견")
+    final_disposition: Mapped[str | None] = mapped_column(String(20), comment="최종 처분 상태")
+    qa_review_comment: Mapped[str | None] = mapped_column(Text, comment="QA 검토 의견")
     qa_approved_at: Mapped[datetime | None] = mapped_column(
         DateTime, nullable=True, comment="QA 종결 승인 일시"
     )
@@ -387,6 +396,7 @@ class RcaRootCause(Base):
             ["rca_hypothesis.hypothesis_id", "rca_hypothesis.rca_id"],
             name="rca_root_cause_hypothesis_id_fkey",
         ),
+        CheckConstraint("cause_no BETWEEN 1 AND 18", name="cause_no"),
     )
 
     cause_no: Mapped[int] = mapped_column(Integer, comment="원인 번호")
@@ -523,6 +533,9 @@ class CapaAction(Base):
             ["assignee_id"], ["people.person_id"], name="capa_action_assignee_id_fkey"
         ),
         CheckConstraint(_in("criteria_basis", CRITERIA_BASES), name="criteria_basis"),
+        CheckConstraint(_in("action_type", CAPA_ACTION_TYPES), name="action_type"),
+        CheckConstraint(_in("status", CAPA_ACTION_STATUSES), name="status"),
+        CheckConstraint(_in("effectiveness", CAPA_EFFECTIVENESS), name="effectiveness"),
     )
 
     action_type: Mapped[str] = mapped_column(String(10), comment="조치 유형")
