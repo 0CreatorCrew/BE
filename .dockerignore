@@ -8,6 +8,10 @@ data/*
 !data/csv
 data/csv/*
 !data/csv/13_powder_trace.csv
+!data/powder_trace
+data/powder_trace/*
+!data/powder_trace/02_insert_851.sql
+!data/powder_trace/03_insert_852.sql
 docs
 **/__pycache__
 *.md

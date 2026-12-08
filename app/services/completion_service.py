@@ -32,7 +32,7 @@ from app.schemas.completion import (
     CompletionYieldSection,
     LinkedDocument,
 )
-from app.schemas.incident import IncidentLossItem, PersonRef
+from app.schemas.incident import IncidentLossItem, PersonRef, StepLossItem
 from app.schemas.notification import TYPE_LABELS
 from app.services import report_workflow as wf
 from app.services.incident_report_service import actual_yield, judge
@@ -144,6 +144,7 @@ class CompletionService:
         extras = await incidents.get_report_extras(incident.incident_id)
         assert row is not None and extras is not None
         losses = await incidents.list_losses(incident.incident_id)
+        step_losses = await incidents.list_step_losses(incident.incident_id)
         rca = await rca_repo.get_report(incident.incident_id)
         causes = await rca_repo.list_root_causes(rca.rca_id) if rca else []
         plan = await capa.get_plan(incident.incident_id)
@@ -208,10 +209,8 @@ class CompletionService:
                     yield_upper_limit=incident.yield_upper_limit,
                     judgment=judge(actual, incident.yield_lower_limit, incident.yield_upper_limit),
                     compare_avg_yield=incident.compare_avg_yield,
-                    losses=[
-                        IncidentLossItem(loss_type=x.loss_type, loss_mass_kg=x.loss_mass_kg)
-                        for x in losses
-                    ],
+                    losses=[IncidentLossItem.model_validate(x) for x in losses],
+                    step_losses=[StepLossItem.model_validate(x) for x in step_losses],
                 ),
                 causes=CompletionCauseSection(
                     rca_no=rca.rca_no if rca else None,

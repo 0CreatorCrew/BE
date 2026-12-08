@@ -376,6 +376,13 @@ class BrProcessCondition(Base):
     )
 
 
+STEP_TOTAL = "STEP_TOTAL"
+"""br_step_loss.scope_type: 공정 전체 합계 행."""
+CHIPPED_LOSS = "깨짐"
+"""br_step_loss.loss_type 중 치핑 손실. 유효성 평가가 일탈 배치와 비교한다."""
+# ponytail: 손실 유형 문자열 하나에 묶인다. 다른 제품·손실을 보게 되면 손실 유형을 설정으로 뺀다.
+
+
 class BrStepLoss(Base):
     """공정별 손실 실적"""
 

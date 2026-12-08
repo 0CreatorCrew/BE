@@ -291,8 +291,11 @@ async def get_rca_report_service(db: DatabaseDep, capa: CapaAgentServiceDep) -> 
 RcaReportServiceDep = Annotated[RcaReportService, Depends(get_rca_report_service)]
 
 
-async def get_capa_service(db: DatabaseDep) -> CapaService:
-    return CapaService(db)
+async def get_capa_service(db: DatabaseDep, settings: SettingsDep) -> CapaService:
+    """시연 환경(local·dev)에서는 851 사건의 CAPA 보고서 승인이 커밋되면 852를 적재한다."""
+    if settings.APP_ENV == "prod":
+        return CapaService(db)
+    return CapaService(db, on_approved=DemoService(db).load_after_capa_approval)
 
 
 CapaServiceDep = Annotated[CapaService, Depends(get_capa_service)]

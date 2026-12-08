@@ -71,6 +71,9 @@ CAPA_REVISION_STATUSES = ("검토 대기", "승인", "반려")
 CAPA_EFFECTIVENESS = ("유효", "미흡", "판단 보류")
 """capa_action_revision.effectiveness 값 (capa_action.effectiveness와 같다)."""
 
+CRITERIA_BASES = ("수율", "공정 변수", "기록·절차")
+"""capa_action.criteria_basis 값 (합격기준의 성격). NULL = 이전 데이터, 수율로 본다."""
+
 CAPA_ACTION_DONE = "완료"
 """capa_action.status 완료 값 (미착수·진행 중·완료·보류). CAPA 보고서 승인 = 모든 조치 완료."""
 
@@ -519,6 +522,7 @@ class CapaAction(Base):
         ForeignKeyConstraint(
             ["assignee_id"], ["people.person_id"], name="capa_action_assignee_id_fkey"
         ),
+        CheckConstraint(_in("criteria_basis", CRITERIA_BASES), name="criteria_basis"),
     )
 
     action_type: Mapped[str] = mapped_column(String(10), comment="조치 유형")
@@ -533,6 +537,9 @@ class CapaAction(Base):
     eval_scope: Mapped[str] = mapped_column(Text, comment="관찰 범위 / 데이터")
     eval_period: Mapped[str] = mapped_column(Text, comment="관찰기간 / 주기")
     acceptance_criteria: Mapped[str] = mapped_column(Text, comment="사전 합격기준")
+    criteria_basis: Mapped[str | None] = mapped_column(
+        String(10), nullable=True, comment="합격기준의 성격"
+    )
     status: Mapped[str] = mapped_column(
         String(10), server_default=text("'미착수'"), comment="진행 상태"
     )
@@ -637,6 +644,7 @@ class CapaActionRevision(Base):
         CheckConstraint(_in("action_type", CAPA_ACTION_TYPES), name="action_type"),
         CheckConstraint(_in("stage", CAPA_REVISION_STAGES), name="stage"),
         CheckConstraint(_in("effectiveness", CAPA_EFFECTIVENESS), name="effectiveness"),
+        CheckConstraint(_in("criteria_basis", CRITERIA_BASES), name="criteria_basis"),
         CheckConstraint(_in("status", CAPA_REVISION_STATUSES), name="status"),
         CheckConstraint("seq >= 1", name="seq"),
         CheckConstraint("revision >= 1", name="revision"),
@@ -666,6 +674,9 @@ class CapaActionRevision(Base):
     eval_period: Mapped[str | None] = mapped_column(Text, nullable=True, comment="관찰기간 / 주기")
     acceptance_criteria: Mapped[str | None] = mapped_column(
         Text, nullable=True, comment="사전 합격기준 제안"
+    )
+    criteria_basis: Mapped[str | None] = mapped_column(
+        String(10), nullable=True, comment="합격기준의 성격"
     )
     eval_result: Mapped[str | None] = mapped_column(Text, nullable=True, comment="평가 결과 / 증빙")
     effectiveness: Mapped[str | None] = mapped_column(

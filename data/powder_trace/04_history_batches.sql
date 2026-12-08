@@ -1,6 +1,6 @@
--- [선택 기능] 시연 시나리오(01~03)에는 필요 없고, 통계 분석을 보려 할 때만 실행한다.
+-- [선택 기능] 시연 시나리오에는 필요 없고, 통계 분석을 보려 할 때만 실행한다.
 -- 통계 분석용 합성 이력 배치: 제품 13은 838~849, 제품 17은 704~715(각 12개)를 만든다.
--- 01_seed_initial.sql 실행 뒤에 적재한다. 기준 배치(850·716)의 수율·타정 요약·IPC 평균에 작은 변동을 준 값이고,
+-- 1단계(docker compose run --rm seed) 뒤에 적재한다. 기준 배치(850·716)의 수율·타정 요약·IPC 평균에 작은 변동을 준 값이고,
 -- 원본 타정 로그(br_tableting_log)는 만들지 않는다. 변동은 배치 번호와 열 이름으로 정해져 다시 실행해도 같다.
 -- 이미 있는 배치 번호는 건너뛰므로 여러 번 실행해도 중복되지 않는다. 지우려면 05_remove_history_batches.sql을 실행한다.
 \set ON_ERROR_STOP on
@@ -24,7 +24,7 @@ JOIN br_tableting_summary t ON t.order_id=o.order_id AND t.step_no=3
 WHERE o.batch_no IN ('850','716') AND o.source_type='synthetic';
 DO $$ BEGIN
     IF (SELECT count(*) FROM history_base) <> 2 THEN
-        RAISE EXCEPTION '기준 배치 716·850과 타정 요약이 필요합니다. 적재하지 않았다면 01_seed_initial.sql을, 이전 버전으로 적재했다면 dump.sql -v backfill_missing=1을 먼저 실행하세요';
+        RAISE EXCEPTION '기준 배치 716·850과 타정 요약이 필요합니다. docker compose run --rm seed를 먼저 실행하세요. 이전 버전으로 적재했다면 docker compose down -v 후 다시 적재하세요';
     END IF;
 END $$;
 

@@ -839,6 +839,7 @@ CREATE TABLE capa_action (
     eval_scope TEXT NOT NULL,
     eval_period TEXT NOT NULL,
     acceptance_criteria TEXT NOT NULL,
+    criteria_basis VARCHAR(10),
     status VARCHAR(10) DEFAULT '미착수' NOT NULL,
     status_updated_date DATE,
     actual_done_date DATE,
@@ -851,7 +852,8 @@ CREATE TABLE capa_action (
     assignee_id INTEGER NOT NULL,
     CONSTRAINT capa_action_pkey PRIMARY KEY (action_type, cause_no, rca_id),
     CONSTRAINT capa_action_cause_no_fkey FOREIGN KEY (cause_no, rca_id) REFERENCES rca_root_cause (cause_no, rca_id),
-    CONSTRAINT capa_action_assignee_id_fkey FOREIGN KEY (assignee_id) REFERENCES people (person_id)
+    CONSTRAINT capa_action_assignee_id_fkey FOREIGN KEY (assignee_id) REFERENCES people (person_id),
+    CONSTRAINT capa_action_criteria_basis_check CHECK (criteria_basis IN ('수율', '공정 변수', '기록·절차'))
 );
 COMMENT ON TABLE capa_action IS 'CAPA 조치';
 COMMENT ON COLUMN capa_action.action_type IS '조치 유형. 시정조치 / 예방조치. 원인 1개당 각 1건. 조치 ID(CA-R1-01 등)는 유형+원인번호로 생성';
@@ -866,6 +868,7 @@ COMMENT ON COLUMN capa_action.eval_metric IS '평가 지표 / 방법. 유효성 
 COMMENT ON COLUMN capa_action.eval_scope IS '관찰 범위 / 데이터';
 COMMENT ON COLUMN capa_action.eval_period IS '관찰기간 / 주기';
 COMMENT ON COLUMN capa_action.acceptance_criteria IS '사전 합격기준';
+COMMENT ON COLUMN capa_action.criteria_basis IS '합격기준의 성격. 수율 / 공정 변수 / 기록·절차. 수율이면 유효성 판정 = 조치 후 배치 수율 판정, 그 밖에는 판단 보류(재발 시 미흡). NULL(이전 데이터)은 수율로 본다';
 COMMENT ON COLUMN capa_action.status IS '진행 상태. 미착수 / 진행 중 / 완료 / 보류';
 COMMENT ON COLUMN capa_action.status_updated_date IS '상태 갱신일';
 COMMENT ON COLUMN capa_action.actual_done_date IS '실제 완료일';
@@ -873,7 +876,7 @@ COMMENT ON COLUMN capa_action.execution_evidence IS '실행 증빙 참조';
 COMMENT ON COLUMN capa_action.remark IS '비고. 미완료 사항, 유효성 평가 진행 가능 여부';
 COMMENT ON COLUMN capa_action.evaluated_at IS '평가 일시';
 COMMENT ON COLUMN capa_action.eval_result IS '평가 결과 / 증빙';
-COMMENT ON COLUMN capa_action.effectiveness IS '유효성 판정. 유효 / 미흡 / 판단 보류';
+COMMENT ON COLUMN capa_action.effectiveness IS '유효성 판정. 유효 / 미흡 / 판단 보류. 합격기준 성격(criteria_basis)에 따라 서버가 정한다';
 COMMENT ON COLUMN capa_action.judgment_basis IS '판정 근거';
 COMMENT ON COLUMN capa_action.assignee_id IS '담당자 ID';
 
@@ -936,6 +939,7 @@ CREATE TABLE capa_action_revision (
     eval_scope TEXT,
     eval_period TEXT,
     acceptance_criteria TEXT,
+    criteria_basis VARCHAR(10),
     eval_result TEXT,
     effectiveness VARCHAR(10),
     judgment_basis TEXT,
@@ -952,6 +956,7 @@ CREATE TABLE capa_action_revision (
     CONSTRAINT capa_action_revision_action_type_check CHECK (action_type IN ('시정조치', '예방조치')),
     CONSTRAINT capa_action_revision_stage_check CHECK (stage IN ('초안', '평가 계획', '유효성 평가')),
     CONSTRAINT capa_action_revision_effectiveness_check CHECK (effectiveness IN ('유효', '미흡', '판단 보류')),
+    CONSTRAINT capa_action_revision_criteria_basis_check CHECK (criteria_basis IN ('수율', '공정 변수', '기록·절차')),
     CONSTRAINT capa_action_revision_status_check CHECK (status IN ('검토 대기', '승인', '반려')),
     CONSTRAINT capa_action_revision_seq_check CHECK (seq >= 1),
     CONSTRAINT capa_action_revision_revision_check CHECK (revision >= 1),
@@ -974,10 +979,11 @@ COMMENT ON COLUMN capa_action_revision.eval_metric IS '평가 지표 / 방법. �
 COMMENT ON COLUMN capa_action_revision.eval_scope IS '관찰 범위 / 데이터. 평가 계획 단계의 검토 대기 행. 확정 시 capa_action.eval_scope';
 COMMENT ON COLUMN capa_action_revision.eval_period IS '관찰기간 / 주기. 평가 계획 단계의 검토 대기 행. 확정 시 capa_action.eval_period';
 COMMENT ON COLUMN capa_action_revision.acceptance_criteria IS '사전 합격기준 제안. 평가 계획 단계의 검토 대기 행. Agent가 제안으로 채우고 승인자가 확정한 값이 capa_action.acceptance_criteria가 된다';
+COMMENT ON COLUMN capa_action_revision.criteria_basis IS '합격기준의 성격. 수율 / 공정 변수 / 기록·절차. 평가 계획 단계의 검토 대기 행. 확정 시 capa_action.criteria_basis';
 COMMENT ON COLUMN capa_action_revision.eval_result IS '평가 결과 / 증빙. 유효성 평가 단계의 검토 대기 행. 승인 시 capa_action.eval_result';
-COMMENT ON COLUMN capa_action_revision.effectiveness IS '유효성 판정. 유효 / 미흡 / 판단 보류. 서버가 조치 후 배치 수율로 정한 값 (Agent가 정하지 않는다). 승인 시 capa_action.effectiveness';
+COMMENT ON COLUMN capa_action_revision.effectiveness IS '유효성 판정. 유효 / 미흡 / 판단 보류. 서버가 조치 후 배치 수율과 합격기준 성격으로 정한 값 (Agent가 정하지 않는다). 승인 시 capa_action.effectiveness';
 COMMENT ON COLUMN capa_action_revision.judgment_basis IS '판정 근거. 유효성 평가 단계의 검토 대기 행. 승인 시 capa_action.judgment_basis';
-COMMENT ON COLUMN capa_action_revision.eval_batches IS '평가에 쓴 조치 후 배치. [{"order_id", "step_no", "batch_no", "yield_pct", "yield_lower_limit", "meets_limit"}]. 승인 시 capa_eval_batch';
+COMMENT ON COLUMN capa_action_revision.eval_batches IS '평가에 쓴 조치 후 배치. [{"order_id", "step_no", "batch_no", "yield_pct", "yield_lower_limit", "meets_limit", "chipped_pct"}]. 승인 시 capa_eval_batch';
 COMMENT ON COLUMN capa_action_revision.rationale IS '제안 이유. RCA와 검색 근거가 이 내용을 뒷받침하는 이유';
 COMMENT ON COLUMN capa_action_revision.evidence IS '근거 목록. [{"kind": "document", "label": "...", "ref": "chunk_id", "location": "PDF 111쪽"}]. 성공한 검색 호출에서 서버가 붙인 근거만';
 COMMENT ON COLUMN capa_action_revision.run_id IS '이 행을 만든 CAPA Agent 실행 ID. 사람이 결정한 승인·반려 행은 NULL';

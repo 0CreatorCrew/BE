@@ -10,7 +10,7 @@ from typing import Annotated, Self
 
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
-from app.schemas.capa_agent import ActionType, Effectiveness, EvalBatch
+from app.schemas.capa_agent import ActionType, CriteriaBasis, Effectiveness, EvalBatch
 from app.schemas.investigation import EvidenceRef
 from app.schemas.rca import RcaRun
 
@@ -44,9 +44,13 @@ class RevisionFields(BaseModel):
     acceptance_criteria: str | None = Field(
         default=None, description="사전 합격기준 제안. 확정 요청에서 사람이 정한다"
     )
+    criteria_basis: CriteriaBasis | None = Field(
+        default=None, description="합격기준의 성격 (수율 / 공정 변수 / 기록·절차)"
+    )
     eval_result: str | None = Field(default=None, description="유효성 평가 결과 / 증빙")
     effectiveness: Effectiveness | None = Field(
-        default=None, description="유효성 판정. 서버가 조치 후 배치 수율로 정한 값"
+        default=None,
+        description="유효성 판정. 서버가 조치 후 배치 수율과 합격기준 성격으로 정한 값",
     )
     judgment_basis: str | None = Field(default=None, description="판정 근거")
     eval_batches: list[EvalBatch] | None = Field(

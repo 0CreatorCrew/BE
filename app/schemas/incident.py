@@ -8,7 +8,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.core.timezone import to_naive_kst
 from app.schemas.base import CustomModel
@@ -119,8 +119,20 @@ class PersonRef(BaseModel):
 
 
 class IncidentLossItem(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     loss_type: str = Field(min_length=1, max_length=50, description="손실 유형")
     loss_mass_kg: Decimal = Field(ge=0, max_digits=10, decimal_places=2)
+
+
+class StepLossItem(BaseModel):
+    """배치 기록의 공정 손실 (`br_step_loss`, 공정 전체 합계). 읽기 전용."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    loss_type: str = Field(description="손실 유형 (깨짐, 기타 폐기 …)")
+    loss_qty: Decimal
+    loss_unit: str = Field(description="단위 (정 …)")
 
 
 class IncidentBasicSection(CustomModel):
@@ -150,7 +162,10 @@ class IncidentOccurrenceSection(BaseModel):
     field_check_result: str | None
     input_mass_kg: Decimal | None
     recovered_mass_kg: Decimal | None
-    losses: list[IncidentLossItem]
+    losses: list[IncidentLossItem] = Field(description="물질수지 손실 (kg, 사람이 입력)")
+    step_losses: list[StepLossItem] = Field(
+        description="배치 기록의 공정 손실 (수량). 투입 − 양품 = 합계"
+    )
     compare_batch_count: int
     compare_avg_yield: Decimal | None
     actual_yield_pct: Decimal | None = Field(

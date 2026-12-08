@@ -23,6 +23,9 @@ type Stage = Literal["초안", "평가 계획", "유효성 평가"]
 → 유효성 평가(조치 후 배치로 판정)."""
 type Effectiveness = Literal["유효", "미흡", "판단 보류"]
 """capa_action.effectiveness 값."""
+type CriteriaBasis = Literal["수율", "공정 변수", "기록·절차"]
+"""capa_action.criteria_basis 값: 합격기준의 성격. 수율 기준만 조치 후 배치 수율로 판정한다
+(`agents.capa.evaluation.for_action`)."""
 
 ACTION_TYPES: tuple[ActionType, ...] = ("시정조치", "예방조치")
 """화면·결과 순서 (CA → PA)."""
@@ -34,7 +37,7 @@ STAGES: tuple[Stage, ...] = (DRAFT, PLAN, EVAL)
 ACTION_CODES: dict[ActionType, Literal["CA", "PA"]] = {"시정조치": "CA", "예방조치": "PA"}
 ACTION_FIELDS = ("risk_desc", "action_desc", "scope")
 """초안의 조치 칸 (capa_action의 같은 이름 열)."""
-PLAN_FIELDS = ("eval_metric", "eval_scope", "eval_period", "acceptance_criteria")
+PLAN_FIELDS = ("eval_metric", "eval_scope", "eval_period", "acceptance_criteria", "criteria_basis")
 """평가 계획 칸 (capa_action의 같은 이름 열)."""
 
 
@@ -71,6 +74,9 @@ class EvalBatch(BaseModel):
     yield_pct: float
     yield_lower_limit: float
     meets_limit: bool = Field(description="수율 ≥ 하한")
+    chipped_pct: float | None = Field(
+        default=None, description="깨짐 수량 / 투입 (%). 깨짐 기록이 없으면 null"
+    )
 
 
 class EvalFacts(BaseModel):
@@ -79,6 +85,9 @@ class EvalFacts(BaseModel):
     focus_batch_no: str = Field(description="일탈 배치")
     focus_yield_pct: float | None
     yield_lower_limit: float = Field(description="일탈 배치의 하한")
+    focus_chipped_pct: float | None = Field(
+        default=None, description="일탈 배치의 깨짐 수량 / 투입 (%)"
+    )
     batches: list[EvalBatch] = Field(description="조치 후 배치 (만든 순)")
     mean_yield_pct: float | None = Field(description="조치 후 배치 평균 수율")
     change_pct: float | None = Field(description="조치 후 평균 − 일탈 배치 수율 (%p)")
@@ -149,13 +158,24 @@ class PlanDraft(_Draft):
     acceptance_criteria: NonEmptyText = Field(
         description="사전 합격기준 제안. 입력에 없는 기준은 제안임을 밝힌다"
     )
+    criteria_basis: CriteriaBasis = Field(
+        description=(
+            "합격기준의 성격. 수율: 조치 후 배치 수율로 판단(기준에 수율 값을 쓴다). "
+            "공정 변수: 원인 변수(배출력·수분 등)의 값으로 판단. "
+            "기록·절차: 문서·기록·교육 반영 여부로 판단"
+        )
+    )
+
+
+EVAL_RESULT_HEADERS = ("재발 확인:", "합격기준:")
+"""평가 결과(`eval_result`)에 있어야 하는 두 줄의 머리말 (`verify_evaluation`이 검사)."""
 
 
 class EvalDraft(_Draft):
     """유효성 평가 단계의 LLM 출력. 판정(유효·미흡·판단 보류)은 쓰지 않는다 (`EvalFacts`)."""
 
     eval_result: NonEmptyText = Field(
-        description="평가 결과 / 증빙. 조치 후 배치와 그 수율을 일탈 배치·하한과 비교해 서술"
+        description="평가 결과 / 증빙. '재발 확인:'·'합격기준:' 두 줄"
     )
     judgment_basis: NonEmptyText = Field(
         description="판정 근거. 주어진 판정이 승인된 조치·합격기준에 비추어 왜 그런지"
@@ -183,6 +203,9 @@ class PlanContent(BaseModel):
     eval_scope: str
     eval_period: str
     acceptance_criteria: str
+    criteria_basis: CriteriaBasis | None = Field(
+        default=None, description="합격기준의 성격. None = 이전 데이터 (수율로 본다)"
+    )
     rationale: str
     evidence: list[EvidenceRef] = Field(default_factory=list)
 

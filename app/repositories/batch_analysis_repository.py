@@ -17,6 +17,7 @@ from app.models import (
     BrMaterialUsage,
     BrStep,
     BrStepEquipment,
+    BrStepLoss,
     BrTabletingSummary,
     Equipment,
     IncidentReport,
@@ -30,6 +31,7 @@ from app.models import (
     Product,
     ProductStandard,
 )
+from app.models.batch_record import CHIPPED_LOSS, STEP_TOTAL
 
 type Row = dict[str, Any]
 
@@ -50,6 +52,20 @@ proc = Process.__table__
 pstd = ProductStandard.__table__
 prod = Product.__table__
 eq = Equipment.__table__
+bsl = BrStepLoss.__table__
+
+chipped_pct = (
+    select(func.sum(bsl.c.loss_qty) * 100 / func.nullif(bs.c.yield_basis_qty, 0))
+    .where(
+        bsl.c.order_id == bs.c.order_id,
+        bsl.c.step_no == bs.c.step_no,
+        bsl.c.loss_type == CHIPPED_LOSS,
+        bsl.c.scope_type == STEP_TOTAL,
+    )
+    .scalar_subquery()
+    .label("chipped_pct")
+)
+"""깨짐 수량 / 투입(수율 기준 수량) × 100. 깨짐 기록이 없으면 NULL."""
 
 
 class BatchAnalysisRepository:
@@ -79,6 +95,7 @@ class BatchAnalysisRepository:
                 bs.c.work_start,
                 bs.c.work_end,
                 bs.c.yield_pct,
+                chipped_pct,
             )
             .select_from(ir)
             .join(bs, and_(bs.c.step_no == ir.c.step_no, bs.c.order_id == ir.c.order_id))
@@ -214,6 +231,7 @@ class BatchAnalysisRepository:
                 bs.c.yield_pct,
                 ms.c.yield_lower_limit,
                 bs.c.work_end,
+                chipped_pct,
             )
             .select_from(bs)
             .join(ms, and_(ms.c.step_no == bs.c.step_no, ms.c.order_id == bs.c.order_id))

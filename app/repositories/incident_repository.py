@@ -14,6 +14,7 @@ from sqlalchemy.orm import aliased
 
 from app.models import (
     BrStep,
+    BrStepLoss,
     CapaAction,
     CapaPlan,
     CompletionReport,
@@ -30,6 +31,7 @@ from app.models import (
     RcaReport,
     RcaRootCause,
 )
+from app.models.batch_record import STEP_TOTAL
 from app.schemas.incident import IncidentSortKey
 
 type Row = dict[str, Any]
@@ -302,6 +304,25 @@ class IncidentRepository:
             select(IncidentLoss)
             .where(IncidentLoss.incident_id == incident_id)
             .order_by(IncidentLoss.loss_seq)
+        )
+        return list(await self._session.scalars(stmt))
+
+    async def list_step_losses(self, incident_id: int) -> list[BrStepLoss]:
+        """사건 배치·공정의 배치 기록 손실 (공정 전체 합계 행만)."""
+        stmt = (
+            select(BrStepLoss)
+            .join(
+                IncidentReport,
+                and_(
+                    IncidentReport.order_id == BrStepLoss.order_id,
+                    IncidentReport.step_no == BrStepLoss.step_no,
+                ),
+            )
+            .where(
+                IncidentReport.incident_id == incident_id,
+                BrStepLoss.scope_type == STEP_TOTAL,
+            )
+            .order_by(BrStepLoss.loss_seq)
         )
         return list(await self._session.scalars(stmt))
 

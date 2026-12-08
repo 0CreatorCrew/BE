@@ -9,6 +9,7 @@ from decimal import Decimal
 from pydantic import BaseModel, Field
 
 from app.schemas.base import CustomModel
+from app.schemas.capa_agent import CriteriaBasis
 from app.schemas.incident import PersonRef, ReportDocument, ReportUpdate
 
 
@@ -34,6 +35,10 @@ class CapaActionPlan(BaseModel):
     eval_scope: str
     eval_period: str
     acceptance_criteria: str
+    criteria_basis: CriteriaBasis | None = Field(
+        description="합격기준의 성격. 수율 기준만 조치 후 배치 수율로 유효성을 판정한다. "
+        "null = 이전 데이터 (수율로 본다)"
+    )
     assignee: PersonRef
 
 
@@ -116,6 +121,9 @@ class CapaActionUpdate(BaseModel):
     eval_scope: str | None = None
     eval_period: str | None = None
     acceptance_criteria: str | None = None
+    criteria_basis: CriteriaBasis | None = Field(
+        default=None, description="합격기준의 성격 (수율 / 공정 변수 / 기록·절차)"
+    )
     assignee_id: int | None = Field(default=None, ge=1)
 
 

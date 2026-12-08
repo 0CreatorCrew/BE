@@ -16,6 +16,7 @@ from app.schemas.incident import (
     PersonRef,
     ReportDocument,
     ReportUpdate,
+    StepLossItem,
     YieldJudgment,
 )
 
@@ -57,7 +58,10 @@ class CompletionYieldSection(BaseModel):
     yield_upper_limit: Decimal | None
     judgment: YieldJudgment
     compare_avg_yield: Decimal | None
-    losses: list[IncidentLossItem]
+    losses: list[IncidentLossItem] = Field(description="물질수지 손실 (kg, 발생보고서에서 입력)")
+    step_losses: list[StepLossItem] = Field(
+        description="배치 기록의 공정 손실 (수량). 투입 − 양품 = 합계"
+    )
 
 
 class CompletionCause(BaseModel):

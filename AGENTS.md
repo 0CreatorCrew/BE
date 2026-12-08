@@ -17,7 +17,7 @@
 uv sync                                  # 의존성 설치 (.venv 생성)
 uv run uvicorn app.main:app --reload     # 개발 서버 (http://localhost:8000)
 docker compose up -d                     # 로컬 PostgreSQL 18 (첫 기동 시 data/schema.sql 적용)
-docker compose run --rm seed 1           # 시연 데이터 적재 (1 → 2 → 3, data/dump.sql)
+docker compose run --rm seed             # 시연 기준 데이터 적재 (716·717·718·850, data/dump.sql). 851·852는 시연 API로
 uv run pytest                            # 테스트 (Docker가 켜져 있으면 DB 통합 테스트 포함)
 uv run ruff check --fix .                # 린트
 uv run ruff format .                     # 포맷
@@ -205,9 +205,9 @@ app/
     └── vector.py        # VectorDatabase 홀더 (AsyncQdrantClient) + vector_database 싱글톤
 data/
 ├── schema.sql           # PostgreSQL DDL 정본 (ERDCloud ERD261123에서 생성)
-├── dump.sql             # 시연 데이터 (1: 716·717·718·850, 2: 851, 3: 852). compose의 seed 서비스가 실행
-├── closed_incident_717.sql # 종결된 717 사건 (dump.sql이 포함)
-├── csv/                 # 시연 타정 원본
+├── dump.sql             # 1단계 적재(psql): powder_trace/01 + csv의 타정 기록·IPC. compose의 seed 서비스가 실행. 빈 DB면 schema.sql 적용, 적재했으면 건너뜀
+├── powder_trace/        # 시연 SQL — 01: 기준정보·716·717·718·850(dump.sql이 읽음), 02: 851·03: 852(시연 API가 요청 때 실행, 순수 INSERT), 04·05: 과거 배치 적재·삭제(선택)
+├── csv/                 # 시연 타정 원본 — 타정 기록·IPC의 정본 (powder_trace/에는 넣지 않는다)
 └── alter/               # 이미 데이터가 있는 DB용 ALTER 스크립트 (날짜_설명.sql)
 compose.yaml             # 로컬 postgres:18
 tests/
@@ -229,8 +229,8 @@ tests/
 ├── vector/              # 실제 Qdrant Cloud + 실제 임베딩 모델 테스트 (QDRANT_* 없으면 skip, 읽기 전용)
 └── db/                  # testcontainers postgres:18 통합 테스트 (Docker 없으면 skip)
     ├── conftest.py      # postgres_url(세션 스코프), database(get_database override + TRUNCATE)
-    ├── test_seed.py     # 시연 데이터 1 → 2 → 3단계 적재, 717 종결 보고서, 851 알림 → RCA 승인
-    ├── test_demo.py     # 시연 API — dump.sql과 값 대조, 적재·삭제 반복, 종결까지 전체 시연, 실행 중 RCA 삭제
+    ├── test_seed.py     # 1단계(dump.sql) 적재·재실행 + 시연 API로 851·852, 851 알림 → RCA 승인
+    ├── test_demo.py     # 시연 API — CSV 변환이 dump.sql과 같은지(850), 적재·삭제 반복, 종결까지 전체 시연, 실행 중 RCA 삭제
     ├── test_schema.py   # schema.sql ↔ ORM 일치 검사
     ├── test_rca.py      # RCA API — 대본 RCA 그래프로 시작·진행·저장·다시 분석
     ├── test_capa.py / test_capa_api.py # CAPA Agent — 자동 흐름·확정·유효성 평가·놓친 사건·POST /capa/{id}
@@ -591,7 +591,7 @@ START → write(초안) → review ─승인→ write(평가 계획) → review 
 | `write` 서브그래프 (`write.py`) | `research ⇄ tools`(단계별 툴만 bind, `CAPA_MAX_TOOL_CALLS_PER_ACTION`) → 구조화 출력 `*Draft` → `check`(결정적 검증). 거부되면 `feedback`을 달아 다시 (`MAX_ATTEMPTS`=3), 넘으면 실패 |
 | 툴 | 공용 `build_investigation_tools("capa_context")` + `search_regulation` |
 | `review`·`hold`·`execute` | `interrupt()`로 멈춘다. 서비스가 `Command(resume=ReviewAnswer)`로 잇는다. 자동 흐름은 검토 대기를 바로 승인한다 (`reviewer_id` NULL) |
-| 유효성 평가 (`evaluation.py`) | 판정은 결정적: 조치 후 배치(같은 제품·공정, 일탈 배치 뒤, 최대 `MAX_EVAL_BATCHES`=5) 없음 → 판단 보류, 모두 하한 이상 + 평균 수율 > 일탈 배치 → 유효, 그 밖 → 미흡. LLM은 판정을 설명만 한다 |
+| 유효성 평가 (`evaluation.py`) | 판정은 결정적. 재발 확인(`assess`): 조치 후 배치(같은 제품·공정, 일탈 배치 뒤, 최대 `MAX_EVAL_BATCHES`=5) 없음 → 판단 보류, 모두 하한 이상 + 평균 수율 > 일탈 배치 + 깨짐 비율(`br_step_loss` 깨짐 / 투입)이 모두 일탈 배치보다 낮음(기록 없는 배치는 비교 제외) → 유효, 그 밖 → 미흡. 조치별(`for_action`): 합격기준 성격(`criteria_basis`)이 `수율`(NULL 포함)이면 그대로, `공정 변수`·`기록·절차`면 유효 → 판단 보류(품질 담당자 확인), 미흡은 미흡. LLM은 판정을 설명만 한다 |
 
 - `Agent(chat=False, memory=True)`: `/agents/*`에 안 나오고, 흐름이 멈춘 곳·버전·승인 내용은 공용 checkpointer thread에 남는다.
   큰 컨텍스트(`capa_context`)는 쓰는 동안만 state에 두고 `write`가 비운다 — 서비스가 실행·재개마다 다시 넣는다.
@@ -603,6 +603,7 @@ START → write(초안) → review ─승인→ write(평가 계획) → review 
 - 수치: 입력(근거 원인·승인된 조치·인용 원문)에 없는 수치는 "Agent 제안 수치"로 표시한다 (프롬프트만으로 환각을 막을 수 없다).
   표시 문구는 `capa_action`에 복사돼도 사실이어야 하므로 상태("승인 대기")를 말하지 않는다.
 - 유효성 평가 판정은 `EvalFacts` 값을 그대로 쓴다. 틀린 인용·형식은 `DraftRejected` → `feedback`으로 다시 쓰게 한다.
+- 평가 계획의 `criteria_basis`(수율 / 공정 변수 / 기록·절차)는 LLM이 고른다. `수율`인데 합격기준에 "수율"·"하한"이 없으면 `DraftRejected`. 평가 결과(`eval_result`)에 `재발 확인:`·`합격기준:` 두 머리말이 없어도 `DraftRejected`. CAPA 보고서 `PATCH`로 사람이 바꿀 수 있고 확정 값이 우선한다.
 
 ### 실행 (자동 시작)
 ```
@@ -796,7 +797,7 @@ GET  /notifications/events      SSE (DB 폴링, Last-Event-ID → after_id → �
 | (RCA 끝남) | — | — | → `RCA 보고서 작성 중` | 기존 RCA 실행 |
 | RCA 발송 | `POST /rca/{id}/report/submit` | 공정 엔지니어 | → `RCA 보고서 검토 중` | `ended_at`, `qa_id`에게 `RCA 보고서` 알림 |
 | RCA 승인 | `POST /rca/{id}/report/approve` | 품질 담당자 (`qa_id`) | → `CAPA 보고서 작성 중` | CAPA 초안은 범위 밖 (없으면 CAPA API 404) |
-| CAPA 작성 완료 | `POST /capa/{id}/approve` | 품질 담당자 | → `CAPA 진행 중` | `capa_plan.approver_id`·`approved_date` |
+| CAPA 작성 완료 | `POST /capa/{id}/approve` | 품질 담당자 | → `CAPA 진행 중` | `capa_plan.approver_id`·`approved_date`. local·dev에서 851 사건이면 커밋 뒤 852 적재 (`DemoService.load_after_capa_approval`, 실패는 로그만) |
 | (조치 수행) | — | 현장 (DB에 `actual_done_date`) | `CAPA 진행 중` 그대로 | 모든 조치에 수행 기록 → CAPA Agent가 `capa_action.status = '완료'` + `CAPA 수행 완료` 알림 → 유효성 평가 시작 |
 | (유효성 평가 끝) | — | CAPA Agent | → `완료보고서 작성 중` | `capa_effectiveness_review` 완료 일시, `completion_report` 초안 (`CR-` + 사건 번호), `완료 보고서` 알림 |
 | 완료보고서 작성 완료 | `POST /completion/{id}/approve` | 품질 담당자 | → `완료` (종결) | QA 승인자·승인 일시. 이후 모든 보고서 읽기 전용 |
@@ -828,7 +829,7 @@ GET  /notifications/events      SSE (DB 폴링, Last-Event-ID → after_id → �
 - **RCA 보고서 편집**: 서술 칸(`REPORT_FIELDS`)과 `root_cause:{n}:cause_desc`만. 고친 칸은 `rca_report_field_edit`에 남고
   (`state = edited`) RCA를 다시 분석해도 덮어쓰지 않는다. 가설·5 Why·채택 근거는 `locked` (편집 시 422). RCA 실행 중이면 409.
 - **조치 ID**: `CA-R{n}-01`(시정)·`PA-R{n}-01`(예방) — 원인 1개당 유형별 1건 (`wf.action_code`).
-- **유효성 평가**: 읽기 전용(`GET /capa/{id}/effectiveness`). CAPA 보고서 승인 뒤 조치 수행 기록이 모두 들어오면 CAPA Agent가 쓰고
+- **유효성 평가**: 읽기 전용(`GET /capa/{id}/effectiveness`). 조치(시정·예방)마다 `criteria_basis`·판정, 공통 `recurrence`(재발 확인, 평가 때와 같은 행으로 `evaluation.assess` 재계산). CAPA 보고서 승인 뒤 조치 수행 기록이 모두 들어오면 CAPA Agent가 쓰고
   바로 완료보고서로 넘긴다 (사람의 평가 승인 단계 없음). 작성 중이면 응답 `capa_running=true`. 자동 시작이 실패하면 `POST /capa/{id}`. 지표 카드는 채택 원인(R*)과 연결된 `rca_data_source` 변수를
   `InvestigationContext`(평가 배치 포함)에서 일탈 배치 값 → 조치 후 배치 값으로 보여 준다. 합격기준 충족(`met`)은 자동 판정하지 않는다(null).
 - 응답의 `documents`(보고서 5종 상태 문구·문서 번호)는 `wf.report_documents(row)` 하나로 만든다.
@@ -846,14 +847,18 @@ GET  /notifications/events      SSE (DB 폴링, Last-Event-ID → after_id → �
 
 `POST /demo/batches/{batch_no}`가 시연 배치(851·852)를 넣고 `DELETE`가 파생 데이터까지 지운다. 로그인 필요, `APP_ENV`가
 local·dev일 때만 라우터를 등록한다 (`app/main.py`).
+852는 직접 부르지 않아도 851 사건의 CAPA 보고서 승인(`POST /capa/{id}/approve`)이 커밋된 뒤 자동으로 적재된다
+(`get_capa_service`의 `on_approved`, prod 제외). 이미 있으면 건너뛰고, 실패해도 승인 응답은 그대로다.
 
-- **값의 정본은 `data/dump.sql`과 같은 CSV**다. `dump.sql`의 배치 기록 규칙을 바꾸면 `demo_source.py`·`demo_service.py`도 같이 바꾼다
-  (`test_loaded_batches_equal_dump_sql`이 어긋남을 잡는다). 제품·담당자·설비·로트·공정은 배치 850에서 복사한다.
+- **값의 출처**: 배치 기록(제조지시·공정 단계·원료 로트·손실·타정 요약)은 `data/powder_trace/02_insert_851.sql`·`03_insert_852.sql`을
+  요청 때 그대로 실행한다(`DemoRepository.run_sql`, 순수 INSERT, ID는 배치 번호로 찾는다). 타정 기록·IPC는 `data/csv/13_powder_trace.csv`
+  (`demo_source.read_trace`). 1단계 `data/dump.sql`이 같은 CSV를 SQL로 바꾸는 규칙과 같아야 한다 (`test_loaded_batches_follow_sql_and_csv`가 850으로 대조).
+  수율 판정·초안·알림은 이 배치의 `mo_step` 하한·상한(SQL 값)으로, 설비·담당자·비교 수율은 배치 850에서 가져온다.
 - **한 트랜잭션**: 배치 기록 → 수율 판정(`judge`, 하한·상한) → 벗어나면 발생보고서 초안 → 알림(`notify_yield`). 초안을 알림보다 먼저
   만들어 첫 SSE부터 `target.incident_id`가 있다. 초안은 5개 구역을 모두 채우고, 원인이나 현장 확인 사실을 지어내지 않는다.
 - **삭제**: 사건을 `FOR UPDATE`로 잠그고 `manufacturing_order`에서 FK로 이어지는 모든 표를 자식부터 지운다 (표 목록을 코드에 적지 않는다).
   커밋 뒤 이 워커의 RCA·CAPA 실행을 취소한다. 다른 워커의 실행은 결과 저장 때 사건이 없어 버려진다. 851을 지우면 852도 지운다.
-- 배포 이미지에는 `data/csv/13_powder_trace.csv`만 들어간다 (`Dockerfile`, `.dockerignore`).
+- 배포 이미지에는 `data/csv/13_powder_trace.csv`와 `data/powder_trace/02_insert_851.sql`·`03_insert_852.sql`만 들어간다 (`Dockerfile`, `.dockerignore`).
 
 ## SSE — `app/api/sse.py`
 

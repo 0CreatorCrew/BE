@@ -1051,13 +1051,14 @@ async def _close_evaluation(
 
 def _eval_batch_row(row: dict[str, Any]) -> dict[str, Any]:
     """조치 후 배치 조회 행 → 흐름 state 값 (checkpoint에 남으므로 JSON 값만)."""
-    limit = row["yield_lower_limit"]
+    limit, chipped = row["yield_lower_limit"], row["chipped_pct"]
     return {
         "order_id": row["order_id"],
         "step_no": row["step_no"],
         "batch_no": row["batch_no"],
         "yield_pct": float(row["yield_pct"]),
         "yield_lower_limit": float(limit) if limit is not None else None,
+        "chipped_pct": float(chipped) if chipped is not None else None,
     }
 
 

@@ -82,7 +82,8 @@ def plan(key: TaskKey, _messages: list[BaseMessage], **kw: Any) -> PlanDraft:
         "eval_metric": "후속 배치의 치핑 폐기량 비교",
         "eval_scope": "후속 배치 기록",
         "eval_period": "후속 배치",
-        "acceptance_criteria": "제안: 치핑 폐기량이 줄었는지 확인",
+        "acceptance_criteria": "제안: 조치 후 수율이 하한 이상이고 치핑 폐기량이 줄었는지 확인",
+        "criteria_basis": "수율",
         "chunk_ids": [],
     }
     return PlanDraft(**base | kw)
@@ -93,7 +94,7 @@ def evaluate(key: TaskKey, _messages: list[BaseMessage], **kw: Any) -> EvalDraft
         "cause_no": key[0],
         "action_type": key[1],
         "rationale": "조치 후 배치 수율로 확인",
-        "eval_result": "조치 후 배치가 모두 하한 이상이다",
+        "eval_result": "재발 확인: 조치 후 배치가 모두 하한 이상이다\n합격기준: 충족",
         "judgment_basis": "밀폐 대기 뒤 수율이 회복됐다",
         "chunk_ids": [],
     }
@@ -218,6 +219,7 @@ async def test_plan_stage_uses_statistics_tools_and_approved_action_numbers(kgmp
                 m,
                 eval_metric="대기 20분 준수 여부와 치핑 폐기량",
                 acceptance_criteria="대상 품목 100%에서 치핑 폐기 없음",
+                criteria_basis="공정 변수",
             )
         }
     )

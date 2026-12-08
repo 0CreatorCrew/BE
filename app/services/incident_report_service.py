@@ -33,6 +33,7 @@ from app.schemas.incident import (
     IncidentReportUpdate,
     IncidentYieldBasisSection,
     PersonRef,
+    StepLossItem,
     YieldJudgment,
 )
 from app.schemas.notification import TYPE_LABELS
@@ -271,6 +272,7 @@ async def _response(
     if extras is None:  # 배치·공정 기록이 없는 사건 (FK로 막히지만 방어)
         raise ReportNotFoundError(incident.incident_id, "배치 기록")
     losses = await repo.list_losses(incident.incident_id)
+    step_losses = await repo.list_step_losses(incident.incident_id)
     assignees = {"engineer_id": incident.engineer_id, "qa_id": incident.qa_id}
     row = await repo.get_row(incident.incident_id)
     assert row is not None
@@ -317,10 +319,8 @@ async def _response(
                 field_check_result=incident.field_check_result,
                 input_mass_kg=incident.input_mass_kg,
                 recovered_mass_kg=incident.recovered_mass_kg,
-                losses=[
-                    IncidentLossItem(loss_type=x.loss_type, loss_mass_kg=x.loss_mass_kg)
-                    for x in losses
-                ],
+                losses=[IncidentLossItem.model_validate(x) for x in losses],
+                step_losses=[StepLossItem.model_validate(x) for x in step_losses],
                 compare_batch_count=incident.compare_batch_count,
                 compare_avg_yield=incident.compare_avg_yield,
                 actual_yield_pct=actual,

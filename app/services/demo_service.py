@@ -1,32 +1,23 @@
 """라이브 시연 배치 적재·삭제 (`POST`·`DELETE /demo/batches/{batch_no}`).
 
-`data/dump.sql` 2·3단계(851·852)를 psql 없이 API로 넣는다. 타정 기록은 같은 CSV에서 읽고,
-제품·캠페인·담당자·설비·원료 로트·공정 목록은 먼저 적재된 배치 850의 것을 그대로 쓴다.
+1단계(`data/dump.sql`, 716·717·718·850) 뒤에 요청에 따라 2단계(851)·3단계(852)를 넣는다.
+배치 기록은 `data/powder_trace/02_insert_851.sql`·`03_insert_852.sql`을 그대로 실행하고,
+타정 기록·IPC는 `data/csv/13_powder_trace.csv`에서 읽는다.
+담당자·설비·수율 상한은 배치 850의 것을 쓴다.
 수율이 하한·상한을 벗어나면 발생보고서 초안을 쓰고 담당 공정 엔지니어·품질 담당자에게 알린다.
 한 번의 호출이 트랜잭션 하나라, 실패하면 아무것도 남지 않는다.
 """
 
 import logging
 from dataclasses import dataclass
-from datetime import timedelta
 from decimal import Decimal
-from typing import Any
 
 import anyio
 from sqlalchemy import func
 
 from app.core.exceptions import DemoBatchNotFoundError, DemoConflictError, NotFoundError
 from app.db import Database
-from app.models import (
-    BrIpcResult,
-    BrMaterialUsage,
-    BrStep,
-    BrStepEquipment,
-    BrStepLoss,
-    BrTabletingLog,
-    ManufacturingOrder,
-    MoStep,
-)
+from app.models import BrIpcResult, BrTabletingLog, ManufacturingOrder
 from app.repositories.demo_repository import DemoRepository
 from app.repositories.notification_repository import NotificationRepository
 from app.schemas.demo import DemoBatchDeleted, DemoBatchLoaded
@@ -34,7 +25,7 @@ from app.schemas.incident import YieldJudgment
 from app.schemas.notification import DEVIATION, YieldEventRequest
 from app.services import report_workflow as wf
 from app.services.capa_agent_service import capa_runs
-from app.services.demo_source import SOURCE_REF, DemoTrace, read_trace
+from app.services.demo_source import DemoTrace, read_batch_sql, read_trace
 from app.services.incident_draft import DEVIATED, DraftFacts, EjectionWindow, draft_texts
 from app.services.incident_report_service import judge
 from app.services.notification_service import notify_yield
@@ -45,11 +36,11 @@ logger = logging.getLogger(__name__)
 BASELINE_BATCH = "850"
 """제품·담당자 등을 가져오는 배치이자 수율을 비교하는 정상 배치."""
 INCIDENT_BATCH = "851"
-PREVIOUS_BATCH = {INCIDENT_BATCH: BASELINE_BATCH, "852": INCIDENT_BATCH}
+RECOVERY_BATCH = "852"
+"""조치 후 배치. 851 사건의 CAPA 보고서 작성 완료(승인)가 커밋되면 자동으로 적재한다."""
+PREVIOUS_BATCH = {INCIDENT_BATCH: BASELINE_BATCH, RECOVERY_BATCH: INCIDENT_BATCH}
 """시연 배치 → 먼저 적재돼 있어야 하는 배치. 여기 있는 배치만 적재·삭제할 수 있다."""
 TABLETING = "타정"
-EARLIER_STEP_HOURS = {1: (6, 5), 2: (4, 1)}
-"""타정 전에 끝난 공정(칭량·혼합)의 시작·종료가 타정 시작 몇 시간 전인지."""
 
 
 class DemoService:
@@ -61,6 +52,7 @@ class DemoService:
         trace = await anyio.to_thread.run_sync(
             lambda: read_trace(batch_no, with_trial=batch_no == INCIDENT_BATCH)
         )
+        statements = await anyio.to_thread.run_sync(read_batch_sql, batch_no)
         async with self._database.transaction() as session:
             repo = DemoRepository(session)
             await repo.lock()
@@ -72,14 +64,18 @@ class DemoService:
             if await repo.get_order(previous) is None:
                 raise DemoConflictError(f"배치 {previous}을 먼저 적재해 주세요.")
             base = await _get_baseline(repo)
-            order_id = await _insert_batch(repo, batch_no, trace, base)
-            judgment = judge(trace.yield_pct, trace.lower_limit, base.yield_upper_limit)
+            order_id = await _insert_batch(repo, batch_no, statements, trace, base)
+            # 수율 기준은 배치 기록 SQL이 넣은 이 배치의 mo_step 값 (알림 문구와 같은 값)
+            lower, upper = await repo.get_limits(order_id, base.step_no)
+            if lower is None:
+                raise DemoConflictError(f"배치 {batch_no}의 배치 기록 SQL에 수율 하한이 없습니다.")
+            judgment = judge(trace.yield_pct, lower, upper)
             incident_id: int | None = None
             notified: list[int] = []
             if judgment in DEVIATED:
                 # 발생보고서를 먼저 만들어 알림의 target.incident_id가 처음부터 있게 한다
                 incident_id = await _insert_incident(
-                    repo, batch_no, order_id, trace, base, judgment
+                    repo, batch_no, order_id, trace, base, judgment, (lower, upper)
                 )
                 result = await notify_yield(
                     NotificationRepository(session),
@@ -97,12 +93,28 @@ class DemoService:
             order_id=order_id,
             process_name=TABLETING,
             yield_pct=trace.yield_pct,
-            yield_lower_limit=trace.lower_limit,
-            yield_upper_limit=base.yield_upper_limit,
+            yield_lower_limit=lower,
+            yield_upper_limit=upper,
             judgment=judgment,
             incident_id=incident_id,
             notified=notified,
         )
+
+    async def load_after_capa_approval(self, order_id: int) -> None:
+        """851 사건의 CAPA 보고서가 승인되면 조치 후 배치 852를 넣는다.
+
+        승인 응답을 깨지 않도록 실패는 로그만 남긴다. 이미 있으면(다시 시연·직접 적재) 건너뛴다.
+        """
+        async with self._database.transaction() as session:
+            incident_order = await DemoRepository(session).get_order(INCIDENT_BATCH)
+        if incident_order is None or incident_order.order_id != order_id:
+            return
+        try:
+            await self.load(RECOVERY_BATCH)
+        except DemoConflictError:
+            logger.info("demo batch skipped", extra={"batch_no": RECOVERY_BATCH})
+        except Exception:
+            logger.exception("demo batch load failed", extra={"batch_no": RECOVERY_BATCH})
 
     async def delete(self, batch_no: str) -> DemoBatchDeleted:
         """배치와 그 배치에서 생긴 알림·보고서를 모두 지운다. 뒤 배치도 함께 지운다."""
@@ -142,10 +154,8 @@ class Baseline:
     """비교 배치 850. 시연 배치의 제품·담당자·설비·공정도 여기서 가져온다."""
 
     order: ManufacturingOrder
-    steps: list[dict[str, Any]]
     step_no: int
     """타정 공정 순서."""
-    yield_upper_limit: Decimal | None
     equipment_id: int
     yield_pct: Decimal
     ejection_max: Decimal
@@ -170,9 +180,7 @@ async def _get_baseline(repo: DemoRepository) -> Baseline:
         raise missing
     return Baseline(
         order=order,
-        steps=steps,
         step_no=step["step_no"],
-        yield_upper_limit=step["yield_upper_limit"],
         equipment_id=equipment_id,
         yield_pct=yield_pct,
         ejection_max=ejection_max,
@@ -186,9 +194,11 @@ async def _insert_incident(
     trace: DemoTrace,
     base: Baseline,
     judgment: YieldJudgment,
+    limits: tuple[Decimal, Decimal | None],
 ) -> int:
     """발생보고서 초안. 필수 칸까지 모두 채워 담당 공정 엔지니어가 바로 승인할 수 있다."""
     order = base.order
+    lower, upper = limits
     window = None
     over = [x["observed_at"] for x in trace.logs if (x["ejection"] or 0) > base.ejection_max]
     if over:
@@ -198,8 +208,8 @@ async def _insert_incident(
         process_name=TABLETING,
         judgment=judgment,
         yield_pct=trace.yield_pct,
-        lower=trace.lower_limit,
-        upper=base.yield_upper_limit,
+        lower=lower,
+        upper=upper,
         batch_size=trace.batch_size,
         good_qty=trace.good_qty,
         chipped=trace.chipped,
@@ -230,8 +240,8 @@ async def _insert_incident(
             "reported_at": now,
             "initial_action_from": now,
             "yield_calc_basis": "COUNT",
-            "yield_lower_limit": trace.lower_limit,
-            "yield_upper_limit": base.yield_upper_limit,
+            "yield_lower_limit": lower,
+            "yield_upper_limit": upper,
             "compare_batch_count": 1,
             "compare_avg_yield": base.yield_pct,
         }
@@ -239,107 +249,39 @@ async def _insert_incident(
 
 
 async def _insert_batch(
-    repo: DemoRepository, batch_no: str, trace: DemoTrace, baseline: Baseline
+    repo: DemoRepository,
+    batch_no: str,
+    statements: list[str],
+    trace: DemoTrace,
+    baseline: Baseline,
 ) -> int:
-    """제조지시부터 타정 요약까지 배치 기록 전부. 제조 ID를 돌려준다."""
-    base, steps = baseline.order, baseline.steps
-    step_no, equipment_id = baseline.step_no, baseline.equipment_id
+    """배치 기록 SQL을 실행하고 CSV의 타정 기록·IPC를 넣는다. 제조 ID를 돌려준다."""
     item_ids = await repo.ipc_item_ids()
     unknown = {r["item_code"] for r in trace.ipc} - item_ids.keys()
     if unknown:
         raise DemoConflictError("시연 IPC 항목이 없습니다. 1단계 시연 데이터를 먼저 적재해 주세요.")
-
-    order_id = await repo.insert_order(
-        {
-            "batch_no": batch_no,
-            "campaign_id": base.campaign_id,
-            "ps_id": base.ps_id,
-            "batch_size": trace.batch_size,
-            "batch_size_unit": base.batch_size_unit,
-            "source_type": base.source_type,
-            "instructor_id": base.instructor_id,
-            "instructed_date": trace.first_at.date() - timedelta(days=1),
-            "engineer_id": base.engineer_id,
-            "qa_id": base.qa_id,
-        }
+    await repo.run_sql(statements)
+    order = await repo.get_order(batch_no)
+    if order is None:
+        raise DemoConflictError(f"배치 {batch_no}의 배치 기록 SQL에 제조지시가 없습니다.")
+    await insert_csv_records(
+        repo, order.order_id, baseline.step_no, baseline.equipment_id, trace, item_ids
     )
+    return order.order_id
+
+
+async def insert_csv_records(
+    repo: DemoRepository,
+    order_id: int,
+    step_no: int,
+    equipment_id: int,
+    trace: DemoTrace,
+    item_ids: dict[str, int],
+) -> None:
+    """CSV의 타정 기록·IPC. `data/dump.sql`이 1단계 배치에 하는 변환과 같은 값이다."""
     step = {"order_id": order_id, "step_no": step_no}
     await repo.insert(
-        MoStep,
-        [
-            {
-                "order_id": order_id,
-                "step_no": s["step_no"],
-                "process_id": s["process_id"],
-                "yield_lower_limit": trace.lower_limit,
-                "yield_upper_limit": s["yield_upper_limit"],
-            }
-            for s in steps
-        ],
-    )
-    record_id = await repo.insert_record(
-        {
-            "order_id": order_id,
-            "recorder_id": base.engineer_id,
-            "mfg_date": trace.last_at.date(),
-            "batch_yield": trace.yield_pct,
-        }
-    )
-    lots = await repo.list_lots(base.order_id)
-    await repo.insert(BrMaterialUsage, [{**lot, "record_id": record_id} for lot in lots])
-
-    people = {"operator_id": base.engineer_id, "verifier_id": base.qa_id}
-    below = trace.yield_pct < trace.lower_limit
-    await repo.insert(
-        BrStep,
-        [
-            {
-                **step,
-                **people,
-                "work_desc": "타정 및 깨짐 선별",
-                "actual_output": trace.good_qty,
-                "yield_pct": trace.yield_pct,
-                "work_start": trace.first_at,
-                "work_end": trace.last_at,
-                "yield_basis_qty": trace.batch_size,
-                "yield_basis_unit": base.batch_size_unit,
-                "yield_basis_type": "제조지시 수량",
-                "yield_out_reason": "깨짐 선별 후 수율 하한 미달" if below else None,
-            }
-        ],
-    )
-    await repo.insert(
-        BrStep,
-        [
-            {
-                **people,
-                "order_id": order_id,
-                "step_no": s["step_no"],
-                "work_desc": s["process_name"],
-                "work_start": trace.first_at - timedelta(hours=EARLIER_STEP_HOURS[s["step_no"]][0]),
-                "work_end": trace.first_at - timedelta(hours=EARLIER_STEP_HOURS[s["step_no"]][1]),
-            }
-            for s in steps
-            if s["step_no"] in EARLIER_STEP_HOURS
-        ],
-    )
-    await repo.insert(BrStepEquipment, [{**step, "equipment_id": equipment_id}])
-    await repo.insert(
-        BrTabletingLog, [{**step, "equipment_id": equipment_id, **log} for log in trace.logs]
-    )
-    await repo.insert(
-        BrStepLoss,
-        [
-            {
-                **step,
-                "loss_seq": 1,
-                "loss_type": "깨짐",
-                "loss_qty": trace.chipped,
-                "loss_unit": base.batch_size_unit,
-                "scope_type": "STEP_TOTAL",
-                "source_ref": SOURCE_REF,
-            }
-        ],
+        BrTabletingLog, [{**step, "equipment_id": equipment_id, **x} for x in trace.logs]
     )
     await repo.insert(
         BrIpcResult,
@@ -352,5 +294,3 @@ async def _insert_batch(
             for r in trace.ipc
         ],
     )
-    await repo.insert_tableting_summary(order_id, step_no, weekend_run=trace.weekend_run)
-    return order_id

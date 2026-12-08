@@ -66,6 +66,9 @@ class FocusBatch(BaseModel):
     )
     batch_size: Decimal
     batch_size_unit: str
+    chipped_pct: Decimal | None = Field(
+        default=None, description="깨짐 수량 / 투입 (%). 깨짐 기록이 없으면 null"
+    )
     material_lots: list[str] = Field(default=[], description="주성분 로트 번호")
 
 

@@ -10,7 +10,7 @@
 """
 
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from sqlalchemy import func
@@ -70,8 +70,11 @@ class CapaService:
         incident_repository: Factory[IncidentRepository] = IncidentRepository,
         capa_repository: Factory[CapaRepository] = CapaRepository,
         rca_repository: Factory[RcaRepository] = RcaRepository,
+        on_approved: Callable[[int], Awaitable[None]] | None = None,
     ) -> None:
+        """`on_approved(order_id)`: 작성 완료가 커밋된 뒤 부른다 (시연: 다음 배치 적재)."""
         self._database = database
+        self._on_approved = on_approved
         self._incidents = incident_repository
         self._capa = capa_repository
         self._rca = rca_repository
@@ -178,7 +181,11 @@ class CapaService:
                 "capa report approved",
                 extra={"incident_id": incident_id, "status": _APPROVE.next_status},
             )
-            return await self._response(session, incident, plan, profile)
+            response = await self._response(session, incident, plan, profile)
+            order_id = incident.order_id
+        if self._on_approved is not None:
+            await self._on_approved(order_id)
+        return response
 
     # ── 조치 이행 기록 ───────────────────────────────────────────────────────
 
@@ -322,6 +329,7 @@ class CapaService:
                             eval_scope=a.eval_scope,
                             eval_period=a.eval_period,
                             acceptance_criteria=a.acceptance_criteria,
+                            criteria_basis=a.criteria_basis,
                             assignee=PersonRef(
                                 person_id=a.assignee_id, person_name=r["assignee_name"]
                             ),

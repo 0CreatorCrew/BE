@@ -122,6 +122,23 @@ async def test_evaluation_without_later_batches_is_on_hold(kgmp) -> None:
     assert evaluation.content.evaluation.effectiveness == "판단 보류"
 
 
+async def test_record_criteria_are_not_judged_by_yield(kgmp) -> None:
+    # 합격기준이 기록·절차면 조치 후 수율이 회복돼도 유효가 아니다 (사람이 확인)
+    kgmp(["KGMP-1"])
+    flow = Flow(model())
+    await flow.start()
+    await flow.answer("승인", 1)
+    await flow.answer("승인", 1)
+    after = [{"order_id": 9, "step_no": 3, "batch_no": "901", "yield_pct": 98.4}]
+    # CAPA 보고서에서 사람이 기준의 성격을 바꾼 값(확정)이 원안(수율)보다 우선한다
+    evaluation = await flow.answer(
+        "조치 완료", eval_batches=after, confirmed={"criteria_basis": "기록·절차"}
+    )
+    content = evaluation.content.evaluation
+    assert content.effectiveness == "판단 보류"
+    assert [b.batch_no for b in content.eval_batches] == ["901"]
+
+
 async def test_big_context_is_not_kept_in_the_checkpoint(kgmp) -> None:
     kgmp(["KGMP-1"])
     flow = Flow(model())

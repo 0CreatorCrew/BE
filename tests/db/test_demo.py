@@ -1,4 +1,7 @@
-"""라이브 시연 API — 1단계 시연 데이터가 들어 있는 DB에 851·852를 적재한다."""
+"""라이브 시연 API — 1단계(data/dump.sql)가 들어 있는 DB에 851·852를 적재한다.
+
+배치 기록은 data/powder_trace/02·03 SQL, 타정 기록·IPC는 CSV에서 온다.
+"""
 
 import asyncio
 from collections.abc import Iterator
@@ -12,10 +15,14 @@ from app.api.deps import build_capa_agent_service, get_agent_registry
 from app.core.config import Settings, get_settings
 from app.db import Database
 from app.main import app
+from app.repositories.demo_repository import DemoRepository
 from app.schemas.capa_agent import ActionDraft, EvalDraft, PlanDraft
+from app.services import demo_service
 from app.services import report_workflow as wf
 from app.services.agent_service import AgentService
 from app.services.capa_agent_service import capa_runs
+from app.services.demo_service import insert_csv_records
+from app.services.demo_source import read_trace
 from app.services.rca_service import rca_runs
 from tests.agents.capa.fake_model import ScriptedCapaModel, capa_registry
 from tests.db.test_capa import _action, _evaluate, _no_search, _plan
@@ -24,7 +31,14 @@ from tests.db.test_rca import (
     _paused_rca_graph,
     rca_registry,  # noqa: F401 (fixture)
 )
-from tests.db.test_seed import SeedDb, _login, _ok, seed_database, seed_db  # noqa: F401 (fixture)
+from tests.db.test_seed import (  # noqa: F401 (fixture)
+    SeedDb,
+    _load,
+    _login,
+    _ok,
+    seed_database,
+    seed_db,
+)
 
 pytestmark = pytest.mark.anyio
 
@@ -62,38 +76,43 @@ def _batch_records(db: SeedDb, batch_no: str) -> dict[str, list[list[str]]]:
     return tables
 
 
-async def _load(client: AsyncClient, batch_no: str = "851") -> dict:
-    response = await client.post(f"{URL}/{batch_no}")
-    assert response.status_code == 201, response.text
-    return response.json()
-
-
-async def test_loaded_batches_equal_dump_sql(
+async def test_loaded_batches_follow_sql_and_csv(
     client: AsyncClient,
     seed_db: SeedDb,  # noqa: F811
     seed_database: Database,  # noqa: F811
 ) -> None:
-    """API로 넣은 851·852의 배치 기록이 dump.sql로 넣은 것과 한 칸도 다르지 않다."""
-    seed_db.load(1, 2, 3)
-    expected = {b: _batch_records(seed_db, b) for b in ("851", "852")}
-    assert all(rows for tables in expected.values() for rows in tables.values())
+    """API의 CSV 변환(demo_source)은 1단계 dump.sql의 CSV 변환과 같은 값이다 — 850으로 대조한다."""
+    seed_db.load()
+    expected = _batch_records(seed_db, "850")
+    seed_db.rows(
+        "DELETE FROM br_ipc_result WHERE order_id = 4;"
+        " DELETE FROM br_tableting_log WHERE order_id = 4"
+    )
+    trace = read_trace("850", with_trial=False)
+    async with seed_database.transaction() as session:
+        repo = DemoRepository(session)
+        order = await repo.get_order("850")
+        assert order is not None and order.order_id == 4
+        equipment_id = await repo.get_equipment_id(order.order_id, 3)
+        assert equipment_id is not None
+        item_ids = await repo.ipc_item_ids()
+        await insert_csv_records(repo, order.order_id, 3, equipment_id, trace, item_ids)
+    assert _batch_records(seed_db, "850") == expected
 
-    seed_db.rows("DROP SCHEMA public CASCADE; CREATE SCHEMA public")
-    await seed_database.disconnect()
-    seed_database.connect(seed_db.url)
-    seed_db.load(1)
     await _login(client, "pro")
     body = await _load(client)
-    assert (body["yield_pct"], body["yield_lower_limit"]) == ("94.002", "95.0")
+    assert (body["yield_pct"], body["yield_lower_limit"]) == ("94.002", "95.000")
     assert (body["judgment"], body["notified"]) == ("하한 미달", [7, 8])
     normal = await _load(client, "852")
     assert (normal["judgment"], normal["notified"]) == ("범위 내", [])
     assert normal["incident_id"] is None
-    for batch_no, tables in expected.items():
-        actual = _batch_records(seed_db, batch_no)
-        for table, rows in tables.items():
-            assert actual[table] == rows, (batch_no, table)
-    seed_db.load(2, 3)  # dump.sql의 대조 검사도 통과한다
+    assert seed_db.rows(
+        "SELECT o.batch_no,"
+        " (SELECT count(*) FROM br_tableting_log l WHERE l.order_id = o.order_id),"
+        " (SELECT count(*) FROM br_ipc_result r WHERE r.order_id = o.order_id),"
+        " (SELECT count(*) FROM br_step s WHERE s.order_id = o.order_id)"
+        " FROM manufacturing_order o WHERE o.batch_no IN ('851', '852') ORDER BY 1"
+    ) == [["851", "2359", "3556", "3"], ["852", "2127", "3192", "3"]]
 
 
 async def test_851_notifies_engineer_and_qa(
@@ -101,7 +120,7 @@ async def test_851_notifies_engineer_and_qa(
     seed_db: SeedDb,  # noqa: F811
     seed_database: Database,  # noqa: F811
 ) -> None:
-    seed_db.load(1)
+    seed_db.load()
     await _login(client, "pro")
     await _load(client)
     for login_id in ("pro", "qa"):
@@ -120,7 +139,7 @@ async def test_851_draft_is_complete_and_approvable(
     seed_database: Database,  # noqa: F811
     rca_registry: None,  # noqa: F811
 ) -> None:
-    seed_db.load(1)
+    seed_db.load()
     await _login(client, "pro")
     incident_id = (await _load(client))["incident_id"]
     alert = (await client.get("/api/v1/notifications")).json()["items"][0]
@@ -137,6 +156,9 @@ async def test_851_draft_is_complete_and_approvable(
     assert basic["equipment_name"]
     assert sections["yield_basis"]["judgment"] == "하한 미달"
     assert sections["occurrence"]["compare_batch_count"] == 1
+    # 배치 기록 손실로 수율 대사가 맞는다: 투입 100,000 = 양품 94,002 + 깨짐 4,998 + 기타 폐기 1,000
+    step_losses = {x["loss_type"]: x["loss_qty"] for x in sections["occurrence"]["step_losses"]}
+    assert step_losses == {"깨짐": "4998", "기타 폐기": "1000"}
 
     await _ok(client, "POST", f"/incidents/{incident_id}/approve")
     await rca_runs.wait(incident_id)
@@ -161,7 +183,7 @@ async def test_load_and_delete_repeatedly(
     seed_database: Database,  # noqa: F811
 ) -> None:
     """몇 번을 적재하고 지워도 DB 내용이 적재 전과 한 줄도 다르지 않다."""
-    seed_db.load(1)
+    seed_db.load()
     await _login(client, "pro")
     before = _all_rows(seed_db)
     incident_ids = set()
@@ -183,7 +205,7 @@ async def test_delete_only_852(
     seed_db: SeedDb,  # noqa: F811
     seed_database: Database,  # noqa: F811
 ) -> None:
-    seed_db.load(1)
+    seed_db.load()
     await _login(client, "pro")
     await _load(client)
     before = _all_rows(seed_db)
@@ -197,7 +219,7 @@ async def test_delete_rejections(
     seed_db: SeedDb,  # noqa: F811
     seed_database: Database,  # noqa: F811
 ) -> None:
-    seed_db.load(1)
+    seed_db.load()
     assert (await client.delete(f"{URL}/851")).status_code == 401
     await _login(client, "qa")
     before = _all_rows(seed_db)
@@ -210,15 +232,18 @@ async def test_yield_above_upper_limit_is_deviation(
     client: AsyncClient,
     seed_db: SeedDb,  # noqa: F811
     seed_database: Database,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """852(98.3%)의 상한을 98%로 낮추면 상한 초과 일탈이다."""
-    seed_db.load(1)
+    """852(98.3%)의 배치 기록 SQL에서 상한을 98%로 낮추면 상한 초과 일탈이다."""
+    seed_db.load()
     await _login(client, "pro")
     await _load(client)
-    seed_db.rows(
-        "UPDATE mo_step SET yield_upper_limit = 98 WHERE order_id ="
-        " (SELECT order_id FROM manufacturing_order WHERE batch_no = '850')"
+    original = demo_service.read_batch_sql
+    lowered = (
+        "UPDATE mo_step SET yield_upper_limit = 98 WHERE step_no = 3 AND order_id ="
+        " (SELECT order_id FROM manufacturing_order WHERE batch_no = '852')"
     )
+    monkeypatch.setattr(demo_service, "read_batch_sql", lambda b: [*original(b), lowered])
     body = await _load(client, "852")
     assert (body["judgment"], body["notified"]) == ("상한 초과", [7, 8])
     alert = (await client.get("/api/v1/notifications")).json()["items"][0]
@@ -230,7 +255,7 @@ async def test_load_rejections(
     seed_db: SeedDb,  # noqa: F811
     seed_database: Database,  # noqa: F811
 ) -> None:
-    seed_db.load(1)
+    seed_db.load()
     assert (await client.post(f"{URL}/851")).status_code == 401
     await _login(client, "qa")
     for batch_no in ("850", "717", "999"):
@@ -276,7 +301,8 @@ async def _close_851(
     await capa_runs.wait(int(rca_id))
     assert (await _ok(client, "POST", f"{capa}/approve"))["status"] == wf.CAPA_RUNNING
 
-    await _load(client, "852")  # 조치 후 배치
+    # 조치 후 배치 852는 CAPA 보고서 승인이 자동으로 넣는다
+    assert (await client.post(f"{URL}/852")).status_code == 409
     db.rows(f"UPDATE capa_action SET actual_done_date = CURRENT_DATE WHERE rca_id = {rca_id}")
     settings = get_settings()
     watcher = build_capa_agent_service(database, AgentService(registry, settings), settings)
@@ -286,10 +312,21 @@ async def _close_851(
     review = await _ok(client, "GET", f"{capa}/effectiveness")
     after = [p["batch_no"] for p in review["yield_chart"] if p["phase"] == "조치 후"]
     assert after == ["852"]
+    # 수율 판정은 깨짐 비율(깨짐 / 투입)도 본다: 851 4998/100000, 852 700/100000
+    chipped = db.rows(
+        "SELECT DISTINCT eval_batches -> 0 ->> 'chipped_pct' FROM capa_action_revision "
+        f"WHERE rca_id = {rca_id} AND eval_batches IS NOT NULL"
+    )
+    assert chipped == [["0.7"]]
     completion = f"/completion/{incident_id}"
     await _ok(client, "PATCH", completion, {
         "final_disposition": "출하 승인", "qa_review_comment": "CAPA 유효"
     })  # fmt: skip
+    closing = await _ok(client, "GET", completion)
+    assert [x["loss_type"] for x in closing["sections"]["yield_detail"]["step_losses"]] == [
+        "깨짐",
+        "기타 폐기",
+    ]
     assert (await _ok(client, "POST", f"{completion}/approve"))["status"] == wf.CLOSED
 
 
@@ -299,8 +336,8 @@ async def test_rehearse_whole_scenario_twice(
     seed_database: Database,  # noqa: F811
     demo_registry: AgentRegistry,
 ) -> None:
-    """적재 → 종결 → 삭제를 두 번. 지우면 종결된 717 사건까지 포함해 적재 전과 같다."""
-    seed_db.load(1)
+    """적재 → 종결 → 삭제를 두 번. 지우면 적재 전과 같다."""
+    seed_db.load()
     before = _all_rows(seed_db)
     for _ in range(2):
         await _close_851(client, seed_db, seed_database, demo_registry)
@@ -324,7 +361,7 @@ async def test_delete_stops_running_rca(
     seed_db: SeedDb,  # noqa: F811
     seed_database: Database,  # noqa: F811
 ) -> None:
-    seed_db.load(1)
+    seed_db.load()
     before = _all_rows(seed_db)
     registry = AgentRegistry()
     registry.register(
@@ -358,7 +395,7 @@ async def test_result_finished_on_another_worker_is_not_saved(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """다른 파드에서 도는 RCA는 취소하지 못하지만, 끝나도 결과가 되살아나지 않는다."""
-    seed_db.load(1)
+    seed_db.load()
     before = _all_rows(seed_db)
     gates = [asyncio.Event(), asyncio.Event()]
     registry = AgentRegistry()

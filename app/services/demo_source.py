@@ -1,19 +1,27 @@
-"""시연 배치 원본(`data/csv/13_powder_trace.csv`) 읽기. 순수 계산 (DB 없음).
+"""시연 배치 원본 읽기. 순수 계산 (DB 없음).
 
-`data/dump.sql`이 같은 파일로 만드는 배치 기록과 값이 같다 (`tests/db/test_demo.py`가 대조한다).
+- 배치 기록(제조지시·공정 단계·타정 요약 등):
+  `data/powder_trace/02_insert_851.sql`·`03_insert_852.sql` (SQL 그대로 실행)
+- 타정 기록·IPC: `data/csv/13_powder_trace.csv`.
+  1단계(`data/dump.sql`)가 같은 CSV를 SQL로 바꾸는 규칙과 같다 (`tests/db/test_demo.py`가 대조한다).
 """
 
 import csv
 import json
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any
 
-TRACE_FILE = Path(__file__).resolve().parents[2] / "data" / "csv" / "13_powder_trace.csv"
-SOURCE_REF = "data/csv/13_powder_trace.csv · chipping_reject_qty_interval"
+DATA = Path(__file__).resolve().parents[2] / "data"
+TRACE_FILE = DATA / "csv" / "13_powder_trace.csv"
+BATCH_SQL = {
+    "851": DATA / "powder_trace" / "02_insert_851.sql",
+    "852": DATA / "powder_trace" / "03_insert_852.sql",
+}
+"""시연 배치 → 배치 기록 SQL (API 요청 때 실행)."""
 
 type Row = dict[str, str | None]
 
@@ -57,7 +65,6 @@ NUMERIC_COLUMNS = frozenset(
 class DemoTrace:
     """배치 하나의 타정 원본."""
 
-    lower_limit: Decimal
     first_at: datetime
     last_at: datetime
     batch_size: int
@@ -82,10 +89,12 @@ class DemoTrace:
             if r["item_code"] == CHIPPED_ITEM and start <= r["tested_at"] <= end
         )
 
-    @property
-    def weekend_run(self) -> bool:
-        """작업 기간에 토·일요일이 걸치는지."""
-        return any(d.isoweekday() >= 6 for d in _days(self.first_at.date(), self.last_at.date()))
+
+def read_batch_sql(batch_no: str) -> list[str]:
+    """배치 기록 SQL을 문장 단위로. 파일은 `;`로 끝나는 INSERT만 담는다."""
+    text = BATCH_SQL[batch_no].read_text(encoding="utf-8")
+    body = "\n".join(line for line in text.splitlines() if not line.startswith("--"))
+    return [s.strip().rstrip(";") for s in body.split(";\n") if s.strip()]
 
 
 def read_trace(batch_no: str, *, with_trial: bool, path: Path = TRACE_FILE) -> DemoTrace:
@@ -117,7 +126,6 @@ def read_trace(batch_no: str, *, with_trial: bool, path: Path = TRACE_FILE) -> D
     if with_trial:
         ipc += _trial_ipc([t for t in trials if (t["code"], t["campaign"]) == _product(production)])
     return DemoTrace(
-        lower_limit=Decimal(production["approved_yield_lower_pct"] or 0),
         first_at=min(r["observed_at"] for r in logs),
         last_at=max(r["observed_at"] for r in logs),
         batch_size=produced + waste,
@@ -136,11 +144,6 @@ def _rows(path: Path) -> Iterator[Row]:
 
 def _product(row: Row) -> tuple[str | None, str | None]:
     return row["code"], row["campaign"]
-
-
-def _days(start: date, end: date) -> Iterator[date]:
-    for offset in range((end - start).days + 1):
-        yield start + timedelta(days=offset)
 
 
 def _at(value: str | None) -> datetime:

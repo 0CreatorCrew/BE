@@ -115,7 +115,10 @@ def _task(state: CapaFlowState) -> CapaTask:
             approved_action = _overlay(approved_action, confirmed, ACTION_FIELDS)
             approved_plan = _overlay(approved_plan, confirmed, PLAN_FIELDS)
         focus = state[CONTEXT_KEY].focus
-        facts = evaluation.assess(focus, state.get("eval_batches") or [])
+        facts = evaluation.for_action(
+            evaluation.assess(focus, state.get("eval_batches") or []),
+            approved_plan.get("criteria_basis"),
+        )
     rejected = state.get("rejected")
     return CapaTask(
         cause_no=state["cause"]["cause_no"],

@@ -78,7 +78,7 @@ Docker만 있으면 어느 컴퓨터에서나 같은 수율 일탈 시나리오�
 
 ```bash
 docker compose up -d
-docker compose run --rm seed 1   # 716·717·718·850 (717은 종결된 일탈 사건)
+docker compose run --rm seed     # 716·717·718·850 (851·852는 아래 시연에서 API로 넣는다)
 # 비교용 과거 배치 24개 (제품 13은 838~849, 제품 17은 704~715) — RCA 통계 분석용
 docker compose run --rm --entrypoint psql seed -X -v ON_ERROR_STOP=1 -f powder_trace/04_history_batches.sql
 uv run uvicorn app.main:app      # 서버 실행
@@ -98,22 +98,22 @@ uv run uvicorn app.main:app      # 서버 실행
 | 4 | `pro` | 발생보고서 승인 | `POST /api/v1/incidents/{id}/approve` | — | 202, `RCA 진행 중`, RCA 자동 시작 |
 | 5 | `pro` | RCA 진행 보기 (최대 15분) | `GET /api/v1/rca/{id}/events` (SSE) | — | 6단계 진행 → `RCA 보고서 작성 중`, `pro`·`qa`에게 `RCA 완료` 알림 |
 | 6 | `pro` | RCA 결과·보고서 확인 (고칠 칸만 PATCH) | `GET /api/v1/rca/{id}`, `GET /api/v1/rca/{id}/report` | 예: `PATCH /api/v1/rca/{id}/report` `{"limitations": "외기 온도 기록 없음"}` | 필수 칸(`department`·`investigation_scope`·`observed_problem`)은 Agent가 채움 |
-| 7 | `pro` | 과거 사례 묻기 | `POST /api/v1/chat/threads` `{}` → `POST /api/v1/chat/threads/{thread_id}/messages` | `{"message": "717 사건의 근본원인과 실제로 수행한 CAPA는?"}` | 717의 R1(용기 개방 대기 흡습)·조치·수행일·유효성 판정 |
-| 8 | `pro` | RCA 보고서 작성 완료 | `POST /api/v1/rca/{id}/report/submit` | — | `RCA 보고서 검토 중`, `qa`에게 `RCA 보고서` 알림 |
-| 9 | `qa` | 로그인 → RCA 승인 | `POST /api/v1/auth/login` → `POST /api/v1/rca/{id}/report/approve` | `{"login_id": "qa", "password": "<공유된 비밀번호>"}` | `CAPA 보고서 작성 중`, CAPA Agent 자동 시작 |
-| 10 | `qa` | CAPA 알림 → 보고서 확인 | `GET /api/v1/capa/{id}` | 고칠 때만 `PATCH /api/v1/capa/{id}` | 원인마다 `CA-R1-01`·`PA-R1-01` …, 담당 = `pro`, 기한 = 오늘 + 30일 |
-| 11 | `qa` | CAPA 보고서 승인 | `POST /api/v1/capa/{id}/approve` | — | `CAPA 진행 중` (조치 수행 대기) |
-| 12 | `qa` | 다음 배치 적재 + 조치 수행 기록 | `POST /api/v1/demo/batches/852` + 아래 SQL | `actual_done_date` = 오늘 | 852 수율 98.3%로 회복. 30초 안에 조치 `완료` + `qa`에게 `CAPA 수행 완료` 알림 → 유효성 평가 자동 시작 |
-| 13 | `qa` | 평가 끝 알림 → 유효성 평가 확인 | `GET /api/v1/capa/{id}/effectiveness` | — | 852가 하한 95% 이상이고 평균이 94.002%보다 높아 `유효`, 사건 `완료보고서 작성 중`, `qa`에게 `완료 보고서` 알림 |
-| 14 | `qa` | 완료보고서 확인 | `GET /api/v1/completion/{id}` | — | 유효성 평가 결과가 들어간 초안 (`CR-…`). 빈 필수 칸은 `missing_fields`(`final_disposition`·`qa_review_comment`), `can_approve` = false |
-| 15 | `qa` | 완료보고서 저장 | `PATCH /api/v1/completion/{id}` | `{"final_disposition": "출하 승인", "qa_review_comment": "조치 후 852 수율 98.3% 회복 확인"}` | `missing_fields` = `[]`, `can_approve` = true. `final_disposition`은 `출하 승인`·`폐기`·`재가공` 중 하나 |
-| 16 | `qa` | 완료보고서 승인 | `POST /api/v1/completion/{id}/approve` | — | `완료` (종결). 필수 칸이 비어 있으면 422 `missing_fields` |
+| 7 | `pro` | RCA 보고서 작성 완료 | `POST /api/v1/rca/{id}/report/submit` | — | `RCA 보고서 검토 중`, `qa`에게 `RCA 보고서` 알림 |
+| 8 | `qa` | 로그인 → RCA 승인 | `POST /api/v1/auth/login` → `POST /api/v1/rca/{id}/report/approve` | `{"login_id": "qa", "password": "<공유된 비밀번호>"}` | `CAPA 보고서 작성 중`, CAPA Agent 자동 시작 |
+| 9 | `qa` | CAPA 알림 → 보고서 확인 | `GET /api/v1/capa/{id}` | 고칠 때만 `PATCH /api/v1/capa/{id}` | 원인마다 `CA-R1-01`·`PA-R1-01` …, 담당 = `pro`, 기한 = 오늘 + 30일 |
+| 10 | `qa` | CAPA 보고서 승인 | `POST /api/v1/capa/{id}/approve` | — | `CAPA 진행 중` (조치 수행 대기). 조치 후 배치 852가 자동으로 적재됨 (수율 98.3%, 범위 내라 알림 없음) |
+| 11 | `qa` | 조치 수행 기록 | 아래 SQL | `actual_done_date` = 오늘 | 30초 안에 조치 `완료` + `qa`에게 `CAPA 수행 완료` 알림 → 유효성 평가 자동 시작 |
+| 12 | `qa` | 평가 끝 알림 → 유효성 평가 확인 | `GET /api/v1/capa/{id}/effectiveness` | — | 852가 하한 95% 이상이고 평균이 94.002%보다 높아 재발 없음. 합격기준 성격(`criteria_basis`)이 `수율`인 조치는 `유효`, `기록·절차`·`공정 변수`인 조치는 `판단 보류`(종합 `추가 관찰`), 사건 `완료보고서 작성 중`, `qa`에게 `완료 보고서` 알림 |
+| 13 | `qa` | 완료보고서 확인 | `GET /api/v1/completion/{id}` | — | 유효성 평가 결과가 들어간 초안 (`CR-…`). 빈 필수 칸은 `missing_fields`(`final_disposition`·`qa_review_comment`), `can_approve` = false |
+| 14 | `qa` | 완료보고서 저장 | `PATCH /api/v1/completion/{id}` | `{"final_disposition": "출하 승인", "qa_review_comment": "조치 후 852 수율 98.3% 회복 확인"}` | `missing_fields` = `[]`, `can_approve` = true. `final_disposition`은 `출하 승인`·`폐기`·`재가공` 중 하나 |
+| 15 | `qa` | 완료보고서 승인 | `POST /api/v1/completion/{id}/approve` | — | `완료` (종결). 필수 칸이 비어 있으면 422 `missing_fields` |
+| 16 | `qa` | 과거 사례 묻기 | `POST /api/v1/chat/threads` `{}` → `POST /api/v1/chat/threads/{thread_id}/messages` | `{"message": "851 사건의 근본원인과 실제로 수행한 CAPA는?"}` | 851의 근본원인(R*)·조치 내용·수행일·유효성 판정 |
 
 **처음부터 다시 시연하기**: `DELETE /api/v1/demo/batches/851`. 851·852와 그 배치에서 생긴 알림·보고서를 모두 지우고
 실행 중인 RCA·CAPA도 멈춥니다. 1단계 데이터(716·717·718·850)와 과거 배치는 남습니다. 이어서 2번부터 다시 합니다.
 
-시연 API는 `APP_ENV`가 `local`·`dev`일 때만 있고 로그인이 필요합니다. 터미널에서 넣으려면 `docker compose run --rm seed 2`(851)·`seed 3`(852)을
-써도 됩니다. 배치 기록은 같지만 발생보고서 초안 문장은 API가 더 자세하고, `현장 점검 결과` 칸은 API만 채웁니다.
+시연 API는 `APP_ENV`가 `local`·`dev`일 때만 있고 로그인이 필요합니다. 851·852의 배치 기록은 `data/powder_trace/02_insert_851.sql`·`03_insert_852.sql`을
+요청 때 실행해서 넣고, 타정 기록·IPC는 `data/csv/13_powder_trace.csv`에서 읽습니다. 발생보고서 초안과 알림은 수율 판정 결과로 API가 만듭니다.
 
 조치 수행 기록 (설비 담당자 입력 대신). 851 사건의 모든 조치에 `actual_done_date`가 들어가면 수행 완료로 봅니다.
 
@@ -125,12 +125,15 @@ FROM rca_report r WHERE a.rca_id = r.rca_id AND r.incident_id = (SELECT i.incide
   JOIN manufacturing_order o USING (order_id) WHERE o.batch_no = '\''851'\'');"'
 ```
 
-같은 단계를 다시 실행해도 데이터가 늘지 않습니다. 과거 배치는 `powder_trace/05_remove_history_batches.sql`로 지웁니다. 스키마가 바뀌었다는 안내가 나오면 `docker compose down -v`(**데이터 삭제**) 후 처음부터 실행합니다. `data/alter`의 SQL은 RDS용이므로 실행하지 않습니다.
+`seed`는 `data/dump.sql`이 `data/powder_trace/01_seed_initial.sql`(기준정보·배치 기록)과 `data/csv`(타정 기록·IPC)를 넣는 것입니다.
+Docker 없이 다른 DB에 넣을 때는 `data/` 폴더를 그대로 주고 저장소 루트나 `data` 폴더에서
+`SEED_ENGINEER_PWD_HASH=… SEED_QA_PWD_HASH=… psql -X -f data/dump.sql`로 실행합니다. 빈 DB면 `schema.sql`도 함께 적용됩니다.
+같은 단계를 다시 실행하면 건너뛰므로 데이터가 늘지 않습니다. 과거 배치는 `docker compose run --rm --entrypoint psql seed -X -v ON_ERROR_STOP=1 -f powder_trace/05_remove_history_batches.sql`로 지웁니다. 스키마가 바뀌었다는 안내가 나오면 `docker compose down -v`(**데이터 삭제**) 후 처음부터 실행합니다. `data/alter`의 SQL은 RDS용이므로 실행하지 않습니다.
 
 | 로그인 ID | 역할 | 시연에서 하는 일 |
 |---|---|---|
-| `pro` | 공정 엔지니어 | 851 일탈 알림 확인 → 발생보고서 승인 → RCA 확인·과거 사례 질문 → RCA 보고서 작성 완료 |
-| `qa` | 품질 담당자 | RCA 승인 → CAPA 보고서 승인 → 유효성 평가 확인 → 완료보고서 저장·승인 |
+| `pro` | 공정 엔지니어 | 851 일탈 알림 확인 → 발생보고서 승인 → RCA 확인 → RCA 보고서 작성 완료 |
+| `qa` | 품질 담당자 | RCA 승인 → CAPA 보고서 승인 → 유효성 평가 확인 → 완료보고서 저장·승인 → 과거 사례 질문 |
 
 비밀번호를 직접 정하려면 해시를 만들어 두 키에 넣습니다.
 
@@ -235,7 +238,7 @@ data: {"type":"done","content":{"answer":"...","intent":"compare","session":{"fo
 - 스트림은 `done` 또는 `error` 한 건으로 끝납니다 (`[DONE]` 줄 없음). `done`을 받고 연결을 닫아도 서버는 그 턴을 끝까지 저장합니다.
 - 한 대화 안에서 배치 질문과 규정 질문("수율 일탈은 규정상 어떻게 조사해?")을 섞어도 보던 배치가 유지되고,
   "지금까지 본 배치 모두 비교해 줘"처럼 여러 배치(다른 제품 포함)를 다룰 수 있습니다.
-- RCA 보고서에 나온 과거 사례는 "717 사건의 근본원인과 실제로 수행한 CAPA는?"처럼 물으면 지난 사건(RCA 승인 뒤)의
+- RCA 보고서에 나온 과거 사례는 "851 사건의 근본원인과 실제로 수행한 CAPA는?"처럼 물으면 지난 사건(RCA 승인 뒤)의
   근본원인·조치 내용·수행일·유효성 판정으로 답합니다.
 - 대화가 길어지면(`CHAT_MEMORY_MAX_TOKENS`) 최근 `CHAT_MEMORY_KEEP_TURNS`턴만 남기고 이전 대화를 자동으로 요약합니다.
 - 재시작 뒤에도 대화를 이어 가려면 `AGENT_MEMORY_BACKEND=postgres`로 띄웁니다.

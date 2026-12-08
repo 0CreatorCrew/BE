@@ -1,4 +1,4 @@
-"""시연 배치 적재·삭제. 값은 서비스가 만들고 여기서는 넣고 지우기만 한다."""
+"""시연 배치 적재·삭제. 값은 서비스가 만들거나 SQL 파일에서 읽고, 여기서는 넣고 지우기만 한다."""
 
 from collections.abc import Sequence
 from decimal import Decimal
@@ -6,13 +6,10 @@ from typing import Any
 
 from sqlalchemy import (
     ColumnElement,
-    Numeric,
     Table,
-    cast,
     delete,
     func,
     insert,
-    literal,
     or_,
     select,
     text,
@@ -22,12 +19,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.base import Base
 from app.models import (
-    BatchRecord,
-    BrMaterialUsage,
     BrStep,
     BrStepEquipment,
     BrTabletingLog,
-    BrTabletingSummary,
     IncidentReport,
     IpcItem,
     ManufacturingOrder,
@@ -81,6 +75,19 @@ class DemoRepository:
         )
         return [dict(r) for r in (await self._session.execute(stmt)).mappings()]
 
+    async def get_limits(
+        self, order_id: int, step_no: int
+    ) -> tuple[Decimal | None, Decimal | None]:
+        """배치 공정의 수율 하한·상한."""
+        row = (
+            await self._session.execute(
+                select(MoStep.yield_lower_limit, MoStep.yield_upper_limit).where(
+                    MoStep.order_id == order_id, MoStep.step_no == step_no
+                )
+            )
+        ).one_or_none()
+        return (row[0], row[1]) if row else (None, None)
+
     async def get_equipment_id(self, order_id: int, step_no: int) -> int | None:
         return await self._session.scalar(
             select(BrStepEquipment.equipment_id)
@@ -105,72 +112,24 @@ class DemoRepository:
             select(People.department).where(People.person_id == person_id)
         )
 
-    async def list_lots(self, order_id: int) -> list[Row]:
-        """배치가 쓴 원료 로트."""
-        stmt = (
-            select(BrMaterialUsage.material_lot_no, BrMaterialUsage.material_id)
-            .join(BatchRecord, BatchRecord.record_id == BrMaterialUsage.record_id)
-            .where(BatchRecord.order_id == order_id)
-        )
-        return [dict(r) for r in (await self._session.execute(stmt)).mappings()]
-
     async def ipc_item_ids(self) -> dict[str, int]:
         rows = await self._session.execute(select(IpcItem.item_code, IpcItem.ipc_item_id))
         return {code: item_id for code, item_id in rows}
+
+    async def run_sql(self, statements: Sequence[str]) -> None:
+        """배치 기록 SQL 파일의 문장들. 바인드 변수 해석 없이 드라이버로 그대로 보낸다."""
+        connection = await self._session.connection()
+        for statement in statements:
+            await connection.exec_driver_sql(statement)
 
     async def insert(self, model: type, rows: Sequence[Row]) -> None:
         """같은 열을 가진 행들을 넣는다."""
         if rows:
             await self._session.execute(insert(model), list(rows))
 
-    async def insert_order(self, values: Row) -> int:
-        stmt = insert(ManufacturingOrder).values(values).returning(ManufacturingOrder.order_id)
-        return await self._session.scalar(stmt)
-
-    async def insert_record(self, values: Row) -> int:
-        stmt = insert(BatchRecord).values(values).returning(BatchRecord.record_id)
-        return await self._session.scalar(stmt)
-
     async def insert_incident(self, values: Row) -> int:
         stmt = insert(IncidentReport).values(values).returning(IncidentReport.incident_id)
         return await self._session.scalar(stmt)
-
-    async def insert_tableting_summary(
-        self, order_id: int, step_no: int, *, weekend_run: bool
-    ) -> None:
-        """본생산(타정 속도 > 0) 구간의 타정 기록 → 타정 요약. 소수 넷째 자리까지."""
-        log = BrTabletingLog
-
-        def rounded(value: Any) -> Any:
-            return func.round(cast(value, Numeric), 4)
-
-        values = {
-            "order_id": literal(order_id),
-            "step_no": literal(step_no),
-            "tbl_speed_mean": rounded(func.avg(log.tbl_speed)),
-            "fom_mean": rounded(func.avg(log.fom)),
-            "main_comp_force_mean": rounded(func.avg(log.main_comp)),
-            "main_comp_force_sd": rounded(func.stddev_samp(log.main_comp)),
-            "main_comp_force_median": rounded(
-                func.percentile_cont(0.5).within_group(log.main_comp)
-            ),
-            "pre_comp_force_mean": rounded(func.avg(log.pre_comp)),
-            "tbl_fill_mean": rounded(func.avg(log.tbl_fill)),
-            "tbl_fill_sd": rounded(func.stddev_samp(log.tbl_fill)),
-            "stiffness_mean": rounded(func.avg(log.stiffness)),
-            "stiffness_max": func.max(log.stiffness),
-            "stiffness_min": func.min(log.stiffness),
-            "ejection_mean": rounded(func.avg(log.ejection)),
-            "ejection_max": func.max(log.ejection),
-            "ejection_min": func.min(log.ejection),
-            "srel_production_mean": rounded(func.avg(log.srel)),
-            "srel_production_max": func.max(log.srel),
-            "weekend_run": literal(weekend_run),
-        }
-        summary = select(*values.values()).where(
-            log.order_id == order_id, log.step_no == step_no, log.tbl_speed > 0
-        )
-        await self._session.execute(insert(BrTabletingSummary).from_select(list(values), summary))
 
     # ── 삭제 ─────────────────────────────────────────────────────────────────
 
