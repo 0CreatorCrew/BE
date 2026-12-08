@@ -29,7 +29,7 @@ router = APIRouter(
         },
         status.HTTP_409_CONFLICT: {
             "model": ErrorResponse,
-            "description": "지금 할 수 없음 (상태가 다름, 이미 실행 중, 할 일 없음)",
+            "description": "지금 할 수 없음 (상태가 다름, 이미 실행 중, 조치 미완료, 할 일 없음)",
         },
         status.HTTP_422_UNPROCESSABLE_CONTENT: {
             "model": ErrorResponse,
@@ -51,7 +51,8 @@ router = APIRouter(
         "`CAPA 보고서 작성 중`: 남은 초안·평가 계획을 쓰고 CAPA 보고서"
         "(`capa_plan`·`capa_action`)를 만든다. 담당자 = 공정 엔지니어, 부서 = 발생보고서 부서, "
         "기한 = 오늘 + 30일, 합격기준 = Agent 제안이며 `PATCH /capa/{incident_id}`로 고친다. "
-        "`CAPA 진행 중`: 조치가 모두 완료됐으면 유효성 평가를 쓴다. 작성은 백그라운드라 "
+        "`CAPA 진행 중`: 조치가 모두 완료됐으면 유효성 평가 초안을 쓴다 (남은 조치가 있으면 "
+        "409 `capa_actions_pending`). 작성은 백그라운드라 "
         "결과는 `GET /capa/{incident_id}`·`…/effectiveness`로 본다. "
         "쓸 안 없이 보고서만 만들었으면 `run`은 null."
     ),

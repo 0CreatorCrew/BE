@@ -138,10 +138,16 @@ async def _batch(
             await session.flush()
 
 
-async def _get(client: AsyncClient, product_code: str = "13") -> dict[str, Any]:
-    response = await client.get(URL, params={"product_code": product_code})
+async def _get(
+    client: AsyncClient, product_code: str = "13", url: str = URL, **params: Any
+) -> dict[str, Any]:
+    response = await client.get(url, params={"product_code": product_code, **params})
     assert response.status_code == 200, response.text
     return response.json()
+
+
+def _numbers(body: dict[str, Any]) -> list[tuple[str, list[str]]]:
+    return [(c["campaign_no"], [b["batch_no"] for b in c["batches"]]) for c in body["campaigns"]]
 
 
 async def test_active_campaign_graph(client: AsyncClient, database: Database) -> None:
@@ -202,14 +208,9 @@ async def test_only_active_campaigns_of_the_product(
     await _batch(database, 12, campaign_id=3, day=0, yield_pct=98)
     await _batch(database, 13, campaign_id=1, ps_id=2, day=0, yield_pct=98)
 
-    def numbers(body: dict[str, Any]) -> list[tuple[str, list[str]]]:
-        return [
-            (c["campaign_no"], [b["batch_no"] for b in c["batches"]]) for c in body["campaigns"]
-        ]
-
-    assert numbers(await _get(client)) == [("C-1", ["10"]), ("C-3", ["12"])]
+    assert _numbers(await _get(client)) == [("C-1", ["10"]), ("C-3", ["12"])]
     # 같은 캠페인이라도 요청한 제품의 배치만
-    assert numbers(await _get(client, "17")) == [("C-1", ["13"])]
+    assert _numbers(await _get(client, "17")) == [("C-1", ["13"])]
 
 
 async def test_all_batches_are_returned(client: AsyncClient, database: Database) -> None:
@@ -266,3 +267,120 @@ async def test_errors(client: AsyncClient, database: Database) -> None:
     assert missing.json()["detail"] == "제품을 찾을 수 없습니다 (제품 코드 99)"
     assert (await client.get(URL)).status_code == 422
     assert (await client.get(URL, params={"product_code": ""})).status_code == 422
+
+
+HISTORY_URL = "/api/v1/campaigns/history"
+
+
+async def _history(client: AsyncClient, **params: Any) -> dict[str, Any]:
+    return await _get(client, url=HISTORY_URL, **params)
+
+
+async def test_history_finished_batches_of_all_campaigns(
+    client: AsyncClient, database: Database
+) -> None:
+    await _prepare(database, client, {1: "운영 중", 2: "종료", 3: "종료"})
+    await _batch(database, 10, campaign_id=1, day=0, yield_pct=98)  # 운영 중도 완료 배치는 나옴
+    await _batch(database, 11, campaign_id=1, day=1)  # 진행 중 → 빠짐
+    await _batch(database, 12, campaign_id=1)  # 예정 → 빠짐
+    await _batch(database, 20, campaign_id=2, day=-30, yield_pct=98)
+    await _batch(database, 21, campaign_id=2, day=-29, yield_pct=94)
+    await _batch(database, 22, campaign_id=2, day=-28)  # 완료 전 → 빠짐
+    await _batch(database, 30, campaign_id=3, day=-10, yield_pct=99)
+    await _batch(database, 40, campaign_id=3, ps_id=2, day=-10, yield_pct=99)  # 다른 제품
+
+    body = await _history(client)
+
+    # 최근 캠페인부터, 기간은 가장 최근 완료일(배치 10, 운영 중 캠페인)부터 91일
+    assert _numbers(body) == [("C-1", ["10"]), ("C-3", ["30"]), ("C-2", ["20", "21"])]
+    assert (body["date_from"], body["date_to"], body["batch_count"]) == (
+        "2026-08-25",
+        "2026-11-24",
+        4,
+    )
+    assert [c["status"] for c in body["campaigns"]] == ["운영 중", "종료", "종료"]
+    # 카드에는 하한선 하나, 배치에는 번호·완료일·그때 수율만
+    closed = body["campaigns"][2]
+    assert closed == {
+        "campaign_id": 2,
+        "campaign_no": "C-2",
+        "status": "종료",
+        "yield_lower_limit": "95.000",
+        "batch_count": 2,
+        "batches": [
+            {"batch_no": "20", "work_end": "2026-10-25T14:54:00+09:00", "yield_pct": "98.000"},
+            {"batch_no": "21", "work_end": "2026-10-26T14:54:00+09:00", "yield_pct": "94.000"},
+        ],
+    }
+
+
+async def test_history_period_counts_back_from_latest_batch(
+    client: AsyncClient, database: Database
+) -> None:
+    await _prepare(database, client, {1: "종료", 2: "종료"})
+    # T0 = 2026-11-24. 오늘이 아니라 마지막 완료일(T0 - 2000일)이 기준이다
+    for order_id, campaign_id, day in (
+        (1, 1, -2000 - 400),
+        (2, 1, -2000 - 120),
+        (3, 2, -2000 - 10),
+        (4, 2, -2000),
+    ):
+        await _batch(database, order_id, campaign_id=campaign_id, day=day, yield_pct=98)
+
+    assert _numbers(await _history(client, period="3m")) == [("C-2", ["3", "4"])]
+    # 배치 2만 6달 안이어도 캠페인 C-1은 배치 1까지 전부 나온다
+    both = [("C-2", ["3", "4"]), ("C-1", ["1", "2"])]
+    assert _numbers(six := await _history(client, period="6m")) == both
+    assert six["batch_count"] == 4
+    assert _numbers(await _history(client, period="1y")) == both
+    everything = await _history(client, period="all")
+    assert _numbers(everything) == both
+    assert (everything["date_from"], everything["date_to"]) == (None, None)
+
+
+async def test_history_custom_range_overrides_period(
+    client: AsyncClient, database: Database
+) -> None:
+    await _prepare(database, client, {1: "종료", 2: "종료"})
+    # 끝 = 시작 + 6시간, 같은 날. C-1 = 배치 1·2 (하한 95 → 97), C-2 = 배치 3
+    for order_id, campaign_id, day, lower in ((1, 1, -400, 95), (2, 1, -100, 97), (3, 2, -10, 95)):
+        await _batch(
+            database, order_id, campaign_id=campaign_id, day=day, yield_pct=98, lower=lower
+        )
+
+    body = await _history(client, period="3m", date_from="2025-10-20", date_to="2025-10-20")
+    assert _numbers(body) == [("C-1", ["1", "2"])]  # 배치 1만 걸쳐도 캠페인 전체, 양끝 포함
+    assert (body["date_from"], body["date_to"], body["batch_count"]) == (
+        "2025-10-20",
+        "2025-10-20",
+        2,
+    )
+    # 하한선은 범위와 관계없이 캠페인의 가장 최근 배치 기준
+    assert body["campaigns"][0]["yield_lower_limit"] == "97.000"
+    # 한쪽만 주면 다른 쪽은 열려 있다
+    assert _numbers(await _history(client, date_to="2026-08-16")) == [("C-1", ["1", "2"])]
+    assert _numbers(await _history(client, date_from="2026-08-16")) == [
+        ("C-2", ["3"]),
+        ("C-1", ["1", "2"]),
+    ]
+    assert _numbers(await _history(client, date_from="2026-08-17")) == [("C-2", ["3"])]
+
+
+async def test_history_empty_and_errors(client: AsyncClient, database: Database) -> None:
+    assert (await client.get(HISTORY_URL, params={"product_code": "13"})).status_code == 401
+
+    await _prepare(database, client, {1: "운영 중"})
+    await _batch(database, 1, day=0)  # 완료 배치 없음
+    empty = await _history(client)
+    assert (empty["campaigns"], empty["batch_count"], empty["date_from"]) == ([], 0, None)
+
+    missing = await client.get(HISTORY_URL, params={"product_code": "99"})
+    assert missing.status_code == 404
+    reversed_range = await client.get(
+        HISTORY_URL,
+        params={"product_code": "13", "date_from": "2026-02-01", "date_to": "2026-01-01"},
+    )
+    assert reversed_range.status_code == 422
+    assert reversed_range.json()["detail"] == "시작일이 종료일보다 늦습니다"
+    bad_period = await client.get(HISTORY_URL, params={"product_code": "13", "period": "2y"})
+    assert bad_period.status_code == 422

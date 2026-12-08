@@ -99,11 +99,11 @@ app/
 │       ├── rca.py       # RCA 시작(202)·진행·결과·근거 자료, RCA 보고서 편집·발송·승인 (/rca/{id}/report)
 │       ├── incidents.py # 보고서 목록·처리 대기 카드·라이프사이클, 발생보고서 상세·편집·승인(→ RCA 자동 시작)
 │       ├── batches.py   # 수율 대시보드 배치 카드: 공정 진행 상태·수율·양품 수·같은 주성분 로트 평균
-│       ├── campaigns.py # 수율 대시보드 상단 그래프: 제품 코드별 운영 중인 캠페인·배치 수율
+│       ├── campaigns.py # 수율 대시보드 상단 그래프(운영 중인 캠페인), 과거 이력 조회(타정 완료 배치, 3m·6m·1y·all·날짜 범위)
 │       ├── capa.py      # CAPA 보고서 편집·승인, 조치 이행 기록, 유효성 평가 (/capa/{id}…)
 │       ├── completion.py # 완료보고서 편집·작성 완료(사건 종결)
 │       ├── chat.py      # 물어보기 대화 만들기·다시 열기, 질문 POST /chat/threads/{id}/messages (SSE)
-│       ├── demo.py      # 라이브 시연: 배치 851·852 적재·삭제 (local·dev에서만 등록)
+│       ├── demo.py      # 라이브 시연: 배치 851·852 적재·삭제, CAPA 조치 수행 (local·dev에서만 등록)
 │       ├── notifications.py # 알림: 감지 결과 → 수신자별 알림, 목록·미읽음 배지·읽음, 실시간 SSE
 │       └── {domain}.py  # 도메인 라우터
 ├── services/            # [Business] 도메인 로직
@@ -111,7 +111,7 @@ app/
 │   ├── investigation_context_service.py # 발생보고서·배치 번호 → InvestigationContext (RCA·CAPA·Chat 입력)
 │   ├── chat_service.py  # 물어보기: 대화(소유·제목), 세션 읽기·컨텍스트 적재(prepare) → 턴 태스크(ChatTurnRegistry) → 이벤트 스트림
 │   ├── rca_service.py   # RCA 백그라운드 실행(rca_runs)·진행 접기·결과 저장/재구성
-│   ├── capa_agent_service.py # CAPA Agent 자동 흐름(capa_runs)·확정(capa_plan)·유효성 평가 저장, 놓친 사건 감시
+│   ├── capa_agent_service.py # CAPA Agent 자동 흐름(capa_runs)·확정(capa_plan)·유효성 평가 초안, 놓친 사건 감시
 │   ├── background.py    # RCA·CAPA 공용: RunManager·실행 기록(steps) 저장·진행 구독
 │   ├── notification_service.py # 알림 공통 모듈: 수율 감지 결과·RCA 보고서 발송 → 수신자별 알림(중복 무시), 목록·읽음, DB 폴링 구독
 │   ├── report_workflow.py # 보고서 상태 전이·역할·담당자 규칙, 문서 상태 문구 (순수 모듈, I/O 없음)
@@ -119,13 +119,13 @@ app/
 │   ├── incident_service.py # 보고서 목록·카드·라이프사이클 (요청 단위 세션)
 │   ├── incident_report_service.py # 발생보고서 상세·편집·승인 → 커밋 뒤 RcaService.start
 │   ├── rca_report_service.py # RCA 보고서 편집(편집 기록)·품질 담당자 발송(알림)·승인
-│   ├── demo_service.py  # 라이브 시연: CSV → 배치 기록, 일탈 판정·초안·알림(한 트랜잭션), 파생 데이터 전체 삭제
+│   ├── demo_service.py  # 라이브 시연: CSV → 배치 기록, 일탈 판정·초안·알림(한 트랜잭션), CAPA 조치 수행, 파생 데이터 전체 삭제
 │   ├── demo_source.py   # 시연 CSV 해석 (순수 계산)
 │   ├── incident_draft.py # 발생보고서 초안 문장 (순수 함수)
 │   ├── batch_service.py # 배치 카드: 공정 상태·지금 볼 공정·양품 수(순수 함수), 로트 평균 비교
 │   ├── campaign_service.py # 운영 중인 캠페인 묶기·집계, 배치 상태 판정(batch_state)
 │   ├── capa_service.py  # CAPA 보고서 편집·승인, 조치 이행 기록
-│   ├── effectiveness_service.py # 유효성 평가 조회·임시 저장·완료(→ 완료보고서 초안)
+│   ├── effectiveness_service.py # 유효성 평가 조회·임시 저장·승인(→ 완료보고서 초안)
 │   ├── completion_service.py # 완료보고서 편집·작성 완료(사건 종결)
 │   └── {domain}_service.py
 ├── agents/              # [Agent] LangGraph 그래프와 실행 인프라
@@ -192,7 +192,7 @@ app/
 │   ├── notification.py  # 알림 DTO (YieldEventRequest, NotificationItem·YieldDetail·NotificationTarget, SSE NotificationStreamEvent)
 │   ├── incident.py      # 보고서 목록·카드·라이프사이클, 발생보고서, 공용 ReportUpdate(저장 요청)
 │   ├── rca_report.py    # RCA 보고서 (ReportField: editable | edited | locked)
-│   ├── demo.py          # 시연 배치 적재·삭제 응답
+│   ├── demo.py          # 시연 배치 적재·삭제·조치 수행 응답
 │   ├── batch.py         # 배치 카드 (BatchStep, CurrentStep, LotComparison)
 │   ├── campaign.py      # 운영 중인 캠페인 (CampaignBatch, ActiveCampaign)
 │   ├── capa.py          # CAPA 보고서·조치 이행 기록
@@ -236,7 +236,7 @@ tests/
     ├── test_capa.py / test_capa_api.py # CAPA Agent — 자동 흐름·확정·유효성 평가·놓친 사건·POST /capa/{id}
     ├── test_agent_memory.py # Postgres checkpointer — 새 풀에서도 이어지는 thread, agent_memory 스키마
     ├── test_batches.py  # 배치 카드 API — 공정 상태·보류·양품 수, 로트 평균 대상·결측, 401·404
-    ├── test_campaigns.py # 운영 중인 캠페인 API — 종료·다른 제품 제외, 배치 전부·순서·상태
+    ├── test_campaigns.py # 운영 중인 캠페인 API — 종료·다른 제품 제외, 배치 전부·순서·상태 / 과거 이력 — 완료 배치만(운영 중·종료), 걸친 캠페인은 전부, 최근 완료일 기준 기간, 날짜 범위, 422
     ├── test_notifications.py # 알림 API — 부족분·ID 일치, 이상 추세+일탈 2건·재감지 무시, 읽음 1번, 수신자 분리·재연결
     ├── test_chat.py     # 물어보기 API — 대화 소유·409·제목, SSE 순서·종료, seed 값 비교, 후속 질문, 재시작 뒤 맥락
     ├── report_seed.py   # 보고서 테스트 공용 시드 (담당 엔지니어·QA, RCA·CAPA·평가 배치)
@@ -529,9 +529,8 @@ POST /api/v1/rca/{incident_id}  → RcaService.start  [tx] incident FOR UPDATE, 
   rca_runs.spawn(_execute)       [tx] build_context → AgentService.run_state("rca", {rca_context: ctx})
                                    └ emit_step 이벤트마다 [tx] rca_agent_run.steps에 append
                                  [tx] 결과 저장 + run done + incident 'RCA 보고서 작성 중'
-GET  /rca/{id}/progress → steps를 접어 stage·6M 칸·5 Why done/total
-GET  /rca/{id}/events   → 같은 스냅샷을 SSE로 (연결 직후 1번 + 바뀔 때마다, 끝나면 [DONE])
-GET  /rca/{id}          → 저장된 결과 + 컨텍스트로 인자 차트 재구성
+GET  /rca/{id}/events   → steps를 접은 스냅샷(stage·6M 칸·5 Why done/total)을 SSE로 (연결 직후 1번 + 바뀔 때마다, 끝나면 [DONE])
+GET  /rca/{id}          → 저장된 결과 + 컨텍스트로 인자 차트 재구성 + 한 일 목록(steps)
 GET  /rca/{id}/evidence?category_6m=방법
 ```
 - `rca`는 `Agent(chat=False)`로 등록한다. `/agents` 목록에 안 나오고 `/agents/rca/invoke|stream`은 404
@@ -576,8 +575,8 @@ GET  /rca/{id}/evidence?category_6m=방법
 ## CAPA Agent — `app/agents/capa/`, `app/services/capa_agent_service.py`, `app/api/v1/capa_agent.py`
 
 RCA 채택 원인(R*)마다 시정조치(CA)·예방조치(PA) 초안과 유효성 평가 계획을 쓰고, CAPA 보고서 승인 뒤 조치 수행 기록이
-모두 들어오면 조치 후 배치로 유효성 평가를 쓴다. **사람의 단계별 검토 없이 자동으로 끝까지 돈다.** 사람은 보고서 단위로만
-판단한다 (CAPA 보고서 `PATCH /capa/{id}`·승인, 완료보고서 승인). 유효성 평가 보고서는 읽기 전용이다.
+모두 들어오면 조치 후 배치로 유효성 평가 **초안**을 쓴다. **사람의 단계별 검토 없이 자동으로 돈다.** 사람은 보고서 단위로만
+판단한다 (CAPA 보고서 `PATCH /capa/{id}`·승인, 유효성 평가 편집·승인, 완료보고서 승인).
 
 ### 흐름 (안 하나 = 원인 × 조치 유형 = thread 하나)
 ```
@@ -611,12 +610,17 @@ START → write(초안) → review ─승인→ write(평가 계획) → review 
    부서 = 발생보고서 부서(없으면 RCA 보고서 부서), 기한 = 오늘 + 30일, 합격기준 = Agent 제안) + `CAPA 보고서` 알림
 [CAPA 보고서 승인] → CAPA 진행 중 (조치 수행 대기 — 현장이 capa_action.actual_done_date 등을 넣는다)
 [watch_capa_actions: 모든 조치에 actual_done_date(또는 status '완료')] → evaluate_done_actions
+   (시연 조치 API는 기다리지 않고 커밋 뒤 start_evaluation을 바로 부른다)
    조치 status '완료' + `CAPA 수행 완료` 알림(품질 담당자) → start_auto
-   유효성 평가 → capa_action 평가 결과·판정 + capa_eval_batch → capa_effectiveness_review(종합 판정·근거 요약, 완료 일시)
-   + completion_report 초안 → 완료보고서 작성 중 + `완료 보고서` 알림(품질 담당자)   (유효성 평가 승인 단계 없음)
+   유효성 평가 → capa_action 평가 결과·판정 + capa_eval_batch → capa_effectiveness_review 초안(종합 판정·근거 요약)
+   + `유효성 평가` 알림(품질 담당자). 사건은 CAPA 진행 중 그대로
+[유효성 평가 승인 (EffectivenessService.approve)] → 완료보고서 작성 중
 ```
-- 사람이 승인하는 전이(RCA 승인, CAPA 보고서 승인, 완료보고서 승인)는 보고서 서비스가 한다. CAPA Agent 서비스는
-  수행 기록이 모두 들어온 조치를 `완료`로 바꾸는 것(`_mark_executed`)과 유효성 평가 끝 → `완료보고서 작성 중`(`_close_evaluation`)만 한다.
+- 사건 상태는 보고서 서비스(사람의 승인)만 바꾼다. CAPA Agent 서비스는 수행 기록이 모두 들어온 조치를 `완료`로 바꾸고
+  (`_mark_executed`) 평가 초안을 쓸 뿐이다 (`_draft_evaluation`). 초안은 **빈 칸만** 채운다 — 품질 담당자가 먼저 저장한 값은 덮어쓰지 않고,
+  평가 의견(`review_opinion`)은 쓰지 않는다.
+- **모든 조치가 `완료`일 때만 유효성 평가를 시작한다.** 검사는 `_begin` 한 곳이라 `POST /capa/{id}`·감시·자동 반복이 모두 지난다
+  (409 `capa_actions_pending`). 이미 평가한 안은 다시 쓰지 않는다.
 - `start_auto`는 `AUTO_ROUNDS`(4)번까지 쓰기 → 자동 승인 → 다음 단계를 반복한다 (실패한 안 재작성 1번 포함). 그래도 실패하면 멈추고 `POST /capa/{id}`.
 - `start_after_approval`의 실패는 로그만 남긴다 (승인 응답을 깨지 않는다). 놓친 사건은 lifespan 태스크
   `watch_capa_actions`가 `ACTION_POLL_SECONDS`(30초)마다 다시 찾는다:
@@ -635,7 +639,8 @@ START → write(초안) → review ─승인→ write(평가 계획) → review 
 | POST | `/api/v1/capa/{incident_id}` | 자동 흐름 다시 시작 (202). 이 배치의 품질 담당자만. 쓸 안 없이 확정만 했으면 `run`은 null |
 
 - 409 `code`(`CapaConflictError`): `capa_invalid_status`(사건 상태), `capa_running`(작성 중), `capa_nothing_to_write`(할 일 없음 —
-  CAPA 보고서가 이미 있거나 모두 처리됨).
+  CAPA 보고서가 이미 있거나 모두 처리됨), `capa_actions_pending`(끝나지 않은 조치가 있음). `capa_running`·`capa_actions_pending`은
+  유효성 평가 승인에서도 난다.
   `capa_not_waiting`·`capa_stale_revision`·`capa_flow_mismatch`·`capa_not_approved`·`capa_finalized`는 HTTP로 열지 않은 사람 검토·확정 메서드에서만 난다.
 - 같은 prefix(`/capa`)의 보고서 조회·저장·승인은 `app/api/v1/capa.py` (메서드가 달라 겹치지 않는다).
 
@@ -758,7 +763,7 @@ GET  /notifications/events      SSE (DB 폴링, Last-Event-ID → after_id → �
 ```
 | 규칙 | 내용 |
 |---|---|
-| 생성 | 수율 알림(`수율 일탈`·`수율 이상`)은 **수율 감지 결과로만** 만든다. 수신자는 감지 모듈이 정하고(`recipient_ids`), 생략하면 그 배치의 담당 공정 엔지니어·품질 담당자(`manufacturing_order.engineer_id`·`qa_id`, 엔지니어가 없으면 422)다. 진행 알림은 5종 — `RCA 완료`(RCA Agent 분석 끝, 공정 엔지니어·품질 담당자), `RCA 보고서`(`RcaReportService.submit`이 발송과 같은 트랜잭션에서 품질 담당자에게), `CAPA 보고서`(CAPA Agent가 capa_plan을 확정할 때 품질 담당자에게), `CAPA 수행 완료`(모든 조치에 수행 기록이 들어옴, 품질 담당자), `완료 보고서`(CAPA Agent 유효성 평가 끝, 품질 담당자). 모두 `notify_report`, 응답 `target.report`가 열 보고서. 그 밖의 서비스(재실행 포함)는 알림을 만들거나 지우지 않는다 |
+| 생성 | 수율 알림(`수율 일탈`·`수율 이상`)은 **수율 감지 결과로만** 만든다. 수신자는 감지 모듈이 정하고(`recipient_ids`), 생략하면 그 배치의 담당 공정 엔지니어·품질 담당자(`manufacturing_order.engineer_id`·`qa_id`, 엔지니어가 없으면 422)다. 진행 알림은 6종 — `RCA 완료`(RCA Agent 분석 끝, 공정 엔지니어·품질 담당자), `RCA 보고서`(`RcaReportService.submit`이 발송과 같은 트랜잭션에서 품질 담당자에게), `CAPA 보고서`(CAPA Agent가 capa_plan을 확정할 때 품질 담당자에게), `CAPA 수행 완료`(모든 조치에 수행 기록이 들어옴, 품질 담당자), `유효성 평가`(CAPA Agent가 평가 초안을 씀, 품질 담당자), `완료 보고서`(품질 담당자가 유효성 평가를 승인, 품질 담당자). 모두 `notify_report`, 응답 `target.report`가 열 보고서. 그 밖의 서비스(재실행 포함)는 알림을 만들거나 지우지 않는다 |
 | 중복 | `notification_dedup_key` = (수신자, 배치, 공정, 유형) UNIQUE NULLS NOT DISTINCT. 같은 감지 결과 재전송·RCA 재실행 → 건수·읽음 그대로. 이상 추세 → 수율 일탈은 2건 |
 | 스냅샷 | `step_no`·`yield_pct`·`yield_lower_limit`는 **감지 당시 값**. 하한을 생략하면 mo_step 하한. 공정 이름·배치 번호는 조인 |
 | 부족분 | `yield_detail.shortfall` = 적용 하한 − 실제 수율 (Decimal, 단위 `%p`). 하한에 못 미친 수율 일탈만, 이상 추세·상한 초과는 null |
@@ -797,8 +802,8 @@ GET  /notifications/events      SSE (DB 폴링, Last-Event-ID → after_id → �
 | RCA 발송 | `POST /rca/{id}/report/submit` | 공정 엔지니어 | → `RCA 보고서 검토 중` | `ended_at`, `qa_id`에게 `RCA 보고서` 알림 |
 | RCA 승인 | `POST /rca/{id}/report/approve` | 품질 담당자 (`qa_id`) | → `CAPA 보고서 작성 중` | CAPA 초안은 범위 밖 (없으면 CAPA API 404) |
 | CAPA 작성 완료 | `POST /capa/{id}/approve` | 품질 담당자 | → `CAPA 진행 중` | `capa_plan.approver_id`·`approved_date` |
-| (조치 수행) | — | 현장 (DB에 `actual_done_date`) | `CAPA 진행 중` 그대로 | 모든 조치에 수행 기록 → CAPA Agent가 `capa_action.status = '완료'` + `CAPA 수행 완료` 알림 → 유효성 평가 시작 |
-| (유효성 평가 끝) | — | CAPA Agent | → `완료보고서 작성 중` | `capa_effectiveness_review` 완료 일시, `completion_report` 초안 (`CR-` + 사건 번호), `완료 보고서` 알림 |
+| (조치 수행) | 시연: `POST /demo/batches/{batch_no}/actions/{CA\|PA}` | 현장 (DB에 `actual_done_date`) | `CAPA 진행 중` 그대로 | 모든 조치에 수행 기록 → CAPA Agent가 `capa_action.status = '완료'` + `CAPA 수행 완료` 알림 → 유효성 평가 초안 + `유효성 평가` 알림 |
+| 유효성 평가 승인 | `POST /capa/{id}/effectiveness/approve` | 품질 담당자 | → `완료보고서 작성 중` | `capa_effectiveness_review` 검토자·승인 일시, `completion_report` 초안 (`CR-` + 사건 번호), `완료 보고서` 알림 |
 | 완료보고서 작성 완료 | `POST /completion/{id}/approve` | 품질 담당자 | → `완료` (종결) | QA 승인자·승인 일시. 이후 모든 보고서 읽기 전용 |
 
 - 규칙의 정본은 `report_workflow.EDIT_STEPS`·`APPROVE_STEPS`(역할·가능 상태·다음 상태), `SUMMARY_CARDS`(역할별 처리 대기 카드)다.
@@ -828,8 +833,10 @@ GET  /notifications/events      SSE (DB 폴링, Last-Event-ID → after_id → �
 - **RCA 보고서 편집**: 서술 칸(`REPORT_FIELDS`)과 `root_cause:{n}:cause_desc`만. 고친 칸은 `rca_report_field_edit`에 남고
   (`state = edited`) RCA를 다시 분석해도 덮어쓰지 않는다. 가설·5 Why·채택 근거는 `locked` (편집 시 422). RCA 실행 중이면 409.
 - **조치 ID**: `CA-R{n}-01`(시정)·`PA-R{n}-01`(예방) — 원인 1개당 유형별 1건 (`wf.action_code`).
-- **유효성 평가**: 읽기 전용(`GET /capa/{id}/effectiveness`). CAPA 보고서 승인 뒤 조치 수행 기록이 모두 들어오면 CAPA Agent가 쓰고
-  바로 완료보고서로 넘긴다 (사람의 평가 승인 단계 없음). 작성 중이면 응답 `capa_running=true`. 자동 시작이 실패하면 `POST /capa/{id}`. 지표 카드는 채택 원인(R*)과 연결된 `rca_data_source` 변수를
+- **유효성 평가**: 조치가 모두 끝나면 CAPA Agent가 근거 요약·종합 판정 초안을 쓰고, 평가 의견은 품질 담당자가 쓴다.
+  저장은 `CAPA 진행 중`이면 언제나, 승인은 모든 조치 완료(409 `capa_actions_pending`) → Agent 작성 중 아님(409 `capa_running`) →
+  평가 의견·종합 판정(422) 순서로 검사한다. 응답 `actions_done`·`pending_actions`·`capa_running`으로 버튼을 미리 막는다.
+  자동 시작이 실패하면 `POST /capa/{id}`. 지표 카드는 채택 원인(R*)과 연결된 `rca_data_source` 변수를
   `InvestigationContext`(평가 배치 포함)에서 일탈 배치 값 → 조치 후 배치 값으로 보여 준다. 합격기준 충족(`met`)은 자동 판정하지 않는다(null).
 - 응답의 `documents`(보고서 5종 상태 문구·문서 번호)는 `wf.report_documents(row)` 하나로 만든다.
 - 오류: `PermissionDeniedError` 403, `ReportNotFoundError` 404, `ReportConflictError` 409, `ReportIncompleteError`·`ReportInputError` 422.
@@ -853,6 +860,9 @@ local·dev일 때만 라우터를 등록한다 (`app/main.py`).
   만들어 첫 SSE부터 `target.incident_id`가 있다. 초안은 5개 구역을 모두 채우고, 원인이나 현장 확인 사실을 지어내지 않는다.
 - **삭제**: 사건을 `FOR UPDATE`로 잠그고 `manufacturing_order`에서 FK로 이어지는 모든 표를 자식부터 지운다 (표 목록을 코드에 적지 않는다).
   커밋 뒤 이 워커의 RCA·CAPA 실행을 취소한다. 다른 워커의 실행은 결과 저장 때 사건이 없어 버려진다. 851을 지우면 852도 지운다.
+- **조치 수행**: `POST /demo/batches/{batch_no}/actions/{action_type}`이 그 유형(CA·PA)의 남은 조치에 수행일·증빙·`완료`를 쓴다.
+  CA·PA가 모두 끝나면 커밋한 뒤 `CapaAgentService.start_evaluation` (같은 트랜잭션이면 사건 잠금을 기다려 교착).
+  `CAPA 진행 중`이 아니거나 이미 수행했으면 409, CAPA 보고서가 없으면 404.
 - 배포 이미지에는 `data/csv/13_powder_trace.csv`만 들어간다 (`Dockerfile`, `.dockerignore`).
 
 ## SSE — `app/api/sse.py`
@@ -1461,7 +1471,7 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | RCA·CAPA 에이전트 입력 데이터            | `InvestigationContextService.build_context(incident_id)` |
 | 에이전트에 조회·통계·규정 검색 툴 붙이기   | `build_investigation_tools(context_key)` + `search_regulation` |
 | 에이전트 진행 단계 화면 갱신              | `emit_step(stage, text, **data)` (`app/agents/progress.py`) |
-| RCA 분석 시작·진행·결과                   | `POST /api/v1/rca/{id}` → `GET …/events`(SSE) 또는 `…/progress` → `GET /api/v1/rca/{id}` |
+| RCA 분석 시작·진행·결과                   | `POST /api/v1/rca/{id}` → `GET …/events`(SSE) → `GET /api/v1/rca/{id}` |
 | 입력 state로 에이전트 끝까지 실행          | `AgentService.run_state(agent_id, state, on_custom=...)` |
 | 입력 state로 에이전트 실행하며 토큰·진행 받기 | `AgentService.prepare_state(...)` → `stream_state(run)` |
 | 배치 번호로 분석 컨텍스트                  | `InvestigationContextService.build_batch_context(batch_nos)` (제품·공정별: `build_batch_contexts`) |
@@ -1471,8 +1481,11 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | 알림 목록·배지·읽음·실시간                   | `GET /api/v1/notifications` · `…/unread-count` · `POST …/{id}/read` · `GET …/events`(SSE) |
 | SSE 응답 만들기                            | `app.api.sse` (`sse_response`, `event`, `data`) |
 | 수율 대시보드 상단 그래프                   | `GET /api/v1/campaigns/active?product_code=` (수율 상하한은 `mo_step`, 운영 여부는 `campaign.status`) |
+| 과거 이력 조회 | `GET /api/v1/campaigns/history?product_code=&period=3m\|6m\|1y\|all` (또는 `date_from`·`date_to`). 기간 안에 완료 배치가 하나라도 있는 캠페인(운영 중·종료)의 완료 배치 전부, 기간은 가장 최근 완료일 기준 |
 | 수율 대시보드 배치 카드 | `GET /api/v1/batches/{batch_no}/card` (공정 상태는 `mo_step` + `br_step` + 열린 사건, 비교는 같은 주성분 로트 배치 평균) |
 | 라이브 시연 배치 적재·초기화 | `POST` · `DELETE /api/v1/demo/batches/851` |
+| 라이브 시연 CAPA 조치 수행 | `POST /api/v1/demo/batches/851/actions/CA` · `…/PA` |
+| 유효성 평가 저장·승인 | `PATCH /api/v1/capa/{id}/effectiveness` · `POST …/effectiveness/approve` |
 | 보고서 목록·처리 대기 카드                   | `GET /api/v1/incidents` · `…/summary` · `…/{id}/lifecycle` |
 | 보고서 저장·승인 권한·상태 검사               | `report_access.lock_for(...)` (역할 + 배치 담당자 + 진행 상태) |
 | 보고서 상태 전이 규칙                        | `report_workflow.EDIT_STEPS` / `APPROVE_STEPS` |

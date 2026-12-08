@@ -1230,7 +1230,7 @@ CREATE TABLE notification (
 );
 COMMENT ON TABLE notification IS '알림';
 COMMENT ON COLUMN notification.notification_id IS '알림 ID';
-COMMENT ON COLUMN notification.notification_type IS '알림 유형. 수율 감지: incident_report.incident_type과 같은 값 (수율 이상 / 수율 일탈, → 공정 엔지니어·품질 담당자). 진행: RCA 완료 (→ 공정 엔지니어·품질 담당자) / RCA 보고서 (작성 완료 → 품질 담당자) / CAPA 보고서 (CAPA Agent 작성 완료 → 품질 담당자) / CAPA 수행 완료 (→ 품질 담당자) / 완료 보고서 (유효성 평가 끝 → 품질 담당자). 화면 이름은 API에서 바꿈';
+COMMENT ON COLUMN notification.notification_type IS '알림 유형. 수율 감지: incident_report.incident_type과 같은 값 (수율 이상 / 수율 일탈, → 공정 엔지니어·품질 담당자). 진행: RCA 완료 (→ 공정 엔지니어·품질 담당자) / RCA 보고서 (작성 완료 → 품질 담당자) / CAPA 보고서 (CAPA Agent 작성 완료 → 품질 담당자) / CAPA 수행 완료 (→ 품질 담당자) / 유효성 평가 (CAPA Agent 평가 초안 → 품질 담당자) / 완료 보고서 (유효성 평가 승인 → 품질 담당자). 화면 이름은 API에서 바꿈';
 COMMENT ON COLUMN notification.title IS '제목';
 COMMENT ON COLUMN notification.summary IS '한 줄 설명';
 COMMENT ON COLUMN notification.created_at IS '생성 일시';

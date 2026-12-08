@@ -66,7 +66,7 @@ class CapaActionTracking(BaseModel):
 
 
 class CapaTrackingSection(BaseModel):
-    """2 실행 추적 및 이행 확인 (CAPA 보고서 승인 때 모든 조치 완료, 읽기 전용)."""
+    """2 실행 추적 및 이행 확인 (조치 수행 기록, 읽기 전용)."""
 
     done_count: int
     total: int
