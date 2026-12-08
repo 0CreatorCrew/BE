@@ -17,7 +17,7 @@
 uv sync                                  # 의존성 설치 (.venv 생성)
 uv run uvicorn app.main:app --reload     # 개발 서버 (http://localhost:8000)
 docker compose up -d                     # 로컬 PostgreSQL 18 (첫 기동 시 data/schema.sql 적용)
-docker compose run --rm seed 1           # 시연 데이터 적재 (1 → 2 → 3, data/dump.sql)
+docker compose run --rm seed             # 시연 데이터 적재 (data/dump.sql). 851·852는 시연 API로
 uv run pytest                            # 테스트 (Docker가 켜져 있으면 DB 통합 테스트 포함)
 uv run ruff check --fix .                # 린트
 uv run ruff format .                     # 포맷
@@ -206,10 +206,8 @@ app/
     └── vector.py        # VectorDatabase 홀더 (AsyncQdrantClient) + vector_database 싱글톤
 data/
 ├── schema.sql           # PostgreSQL DDL 정본 (ERDCloud ERD261123에서 생성)
-├── dump.sql             # 시연 데이터 (1: 716·717·718·850, 2: 851, 3: 852). compose의 seed 서비스가 실행
-├── closed_incident_717.sql # 종결된 717 사건 (dump.sql이 포함)
-├── csv/                 # 시연 타정 원본
-└── alter/               # 이미 데이터가 있는 DB용 ALTER 스크립트 (날짜_설명.sql)
+├── dump.sql             # 시연 데이터: 716·717(종결)·718·850 + 과거 배치 24개. schema.sql 다음에 한 번, compose의 seed 서비스가 실행
+└── csv/                 # 시연 타정 원본 (dump.sql과 시연 API가 같이 읽는다)
 compose.yaml             # 로컬 postgres:18
 tests/
 ├── conftest.py          # anyio_backend, client, fake_registry(echo 에이전트) fixture
@@ -230,8 +228,8 @@ tests/
 ├── vector/              # 실제 Qdrant Cloud + 실제 임베딩 모델 테스트 (QDRANT_* 없으면 skip, 읽기 전용)
 └── db/                  # testcontainers postgres:18 통합 테스트 (Docker 없으면 skip)
     ├── conftest.py      # postgres_url(세션 스코프), database(get_database override + TRUNCATE)
-    ├── test_seed.py     # 시연 데이터 1 → 2 → 3단계 적재, 717 종결 보고서, 851 알림 → RCA 승인
-    ├── test_demo.py     # 시연 API — dump.sql과 값 대조, 적재·삭제 반복, 종결까지 전체 시연, 실행 중 RCA 삭제
+    ├── test_seed.py     # 시연 데이터(dump.sql) 적재·재실행·오류, 717 종결 보고서, 851 알림 → RCA 승인
+    ├── test_demo.py     # 시연 API — dump.sql과 값 대조, CSV 값 보존, 적재·삭제 반복, 종결까지 전체 시연, 실행 중 RCA 삭제
     ├── test_schema.py   # schema.sql ↔ ORM 일치 검사
     ├── test_rca.py      # RCA API — 대본 RCA 그래프로 시작·진행·저장·다시 분석
     ├── test_capa.py / test_capa_api.py # CAPA Agent — 자동 흐름·확정·유효성 평가·놓친 사건·POST /capa/{id}
@@ -872,7 +870,9 @@ GET  /notifications/events      SSE (DB 폴링, Last-Event-ID → after_id → �
 local·dev일 때만 라우터를 등록한다 (`app/main.py`).
 
 - **값의 정본은 `data/dump.sql`과 같은 CSV**다. `dump.sql`의 배치 기록 규칙을 바꾸면 `demo_source.py`·`demo_service.py`도 같이 바꾼다
-  (`test_loaded_batches_equal_dump_sql`이 어긋남을 잡는다). 제품·담당자·설비·로트·공정은 배치 850에서 복사한다.
+  (`test_api_and_dump_sql_make_the_same_records`가 어긋남을 잡는다). 제품·담당자·설비·로트·공정은 배치 850에서 복사한다.
+- **CSV의 값은 버리지 않는다.** 숫자 칸이 없는 열도 IPC 상세(`br_ipc_result.result_text`)에 CSV 행 전체로 남긴다
+  (`test_every_csv_value_is_stored`). 셋업·정지 값은 60행(10분) 이상 이어진 첫 가동 구간을 본생산 시작으로 보고 계산한다.
 - **한 트랜잭션**: 배치 기록 → 수율 판정(`judge`, 하한·상한) → 벗어나면 발생보고서 초안 → 알림(`notify_yield`). 초안을 알림보다 먼저
   만들어 첫 SSE부터 `target.incident_id`가 있다. 초안은 5개 구역을 모두 채우고, 원인이나 현장 확인 사실을 지어내지 않는다.
 - **삭제**: 사건을 `FOR UPDATE`로 잠그고 `manufacturing_order`에서 FK로 이어지는 모든 표를 자식부터 지운다 (표 목록을 코드에 적지 않는다).
@@ -1179,7 +1179,7 @@ def decode_token(token: str) -> dict:
 
 ### 스키마 변경 절차 (Alembic 도입 전)
 1. ERDCloud 수정 → 2. `data/schema.sql` 수정 → 3. `app/models/` 수정 → 4. `uv run pytest tests/db` 통과
-5. 이미 데이터가 있는 RDS에는 `ALTER TABLE` 스크립트를 별도로 작성해 적용한다 (`schema.sql`은 빈 DB용)
+5. `ALTER` 스크립트는 두지 않는다. DB를 비우고 `schema.sql` → `dump.sql`로 다시 만든다 (RDS 절차는 README "RDS 만들기")
 
 ### 연결
 - 드라이버: **psycopg v3** 하나만 (`postgresql+psycopg`). LangGraph Postgres checkpointer와 같은 드라이버. `asyncpg` 추가 금지.
@@ -1312,7 +1312,7 @@ def _override_settings():
 
 ## Migrations — Alembic (도입 예정)
 
-현재는 `data/schema.sql` + 수동 `ALTER` 스크립트로 관리한다. Alembic 도입 시 첫 리비전은 `schema.sql`과 동일한 상태를 기준(baseline)으로 `stamp`한다.
+현재는 `data/schema.sql`로 관리하고, 바뀌면 DB를 다시 만든다. Alembic 도입 시 첫 리비전은 `schema.sql`과 동일한 상태를 기준(baseline)으로 `stamp`한다.
 
 - 마이그레이션은 정적이고 되돌릴 수 있어야 한다 (`downgrade` 필수).
 - async 템플릿 사용: `uv run alembic init -t async migrations` (레포 루트 `migrations/`)

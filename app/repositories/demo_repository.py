@@ -136,9 +136,9 @@ class DemoRepository:
         return await self._session.scalar(stmt)
 
     async def insert_tableting_summary(
-        self, order_id: int, step_no: int, *, weekend_run: bool
+        self, order_id: int, step_no: int, *, weekend_run: bool, setup: Row
     ) -> None:
-        """본생산(타정 속도 > 0) 구간의 타정 기록 → 타정 요약. 소수 넷째 자리까지."""
+        """타정 속도 > 0인 타정 기록 → 타정 요약 (소수 넷째 자리까지). 셋업·정지 값은 `setup`."""
         log = BrTabletingLog
 
         def rounded(value: Any) -> Any:
@@ -157,6 +157,7 @@ class DemoRepository:
             "pre_comp_force_mean": rounded(func.avg(log.pre_comp)),
             "tbl_fill_mean": rounded(func.avg(log.tbl_fill)),
             "tbl_fill_sd": rounded(func.stddev_samp(log.tbl_fill)),
+            "cyl_height_mean": rounded(func.avg(log.main_cyl_height)),
             "stiffness_mean": rounded(func.avg(log.stiffness)),
             "stiffness_max": func.max(log.stiffness),
             "stiffness_min": func.min(log.stiffness),
@@ -166,6 +167,10 @@ class DemoRepository:
             "srel_production_mean": rounded(func.avg(log.srel)),
             "srel_production_max": func.max(log.srel),
             "weekend_run": literal(weekend_run),
+            **{
+                name: literal(value, BrTabletingSummary.__table__.c[name].type)
+                for name, value in setup.items()
+            },
         }
         summary = select(*values.values()).where(
             log.order_id == order_id, log.step_no == step_no, log.tbl_speed > 0
