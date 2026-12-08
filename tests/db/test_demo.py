@@ -17,6 +17,7 @@ from app.services import report_workflow as wf
 from app.services.capa_agent_service import capa_runs
 from app.services.rca_service import rca_runs
 from tests.agents.capa.fake_model import ScriptedCapaModel, capa_registry
+from tests.db import report_seed as seed
 from tests.db.test_capa import _action, _evaluate, _no_search, _plan
 from tests.db.test_rca import (
     _fake_rca_graph,
@@ -312,11 +313,23 @@ async def test_rehearse_whole_scenario_twice(
     seed_database: Database,  # noqa: F811
     demo_registry: AgentRegistry,
 ) -> None:
-    """적재 → 종결 → 삭제를 두 번. 지우면 종결된 717 사건까지 포함해 적재 전과 같다."""
+    """적재 → 종결 → 삭제를 두 번. 지우면 종결된 717 사건까지 포함해 적재 전과 같다.
+
+    종결까지 공정 엔지니어는 알림 8건, 품질 담당자는 4건을 정해진 순서로 받는다.
+    """
     seed_db.load(1)
     before = _all_rows(seed_db)
     for _ in range(2):
         await _close_851(client, seed_db)
+        for login_id, expected in (("pro", seed.ENGINEER_ALERTS), ("qa", seed.QA_ALERTS)):
+            await _login(client, login_id)
+            items = (await _ok(client, "GET", "/notifications"))["items"]  # 최신순
+            alerts = [
+                (n["type_label"], n["target"]["report"])
+                for n in reversed(items)
+                if n["target"]["batch_no"] == "851"
+            ]
+            assert alerts == expected
         response = await client.delete(f"{URL}/851")
         assert response.status_code == 200, response.text
         assert {
