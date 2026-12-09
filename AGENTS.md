@@ -610,7 +610,7 @@ START → write(초안) → review ─승인→ write(평가 계획) → review 
 | 부분 | 방식 |
 |---|---|
 | `write` 서브그래프 (`write.py`) | `research ⇄ tools`(단계별 툴만 bind, `CAPA_MAX_TOOL_CALLS_PER_ACTION`) → 구조화 출력 `*Draft` → `check`(결정적 검증). 거부되면 `feedback`을 달아 다시 (`MAX_ATTEMPTS`=3), 넘으면 실패 |
-| 툴 | 공용 `build_investigation_tools("capa_context")` + `search_regulation` |
+| 툴 | 공용 `build_investigation_tools("capa_context")` + `search_regulation` + `search_sop` (초안·평가 계획 단계) |
 | `review`·`hold`·`execute` | `interrupt()`로 멈춘다. 서비스가 `Command(resume=ReviewAnswer)`로 잇는다. 자동 흐름은 검토 대기를 바로 승인한다 (`reviewer_id` NULL) |
 | 유효성 평가 (`evaluation.py`) | 판정은 결정적: 조치 후 배치(같은 제품·공정, 일탈 배치 뒤, 최대 `MAX_EVAL_BATCHES`=5) 없음 → 판단 보류, 모두 하한 이상 + 평균 수율 > 일탈 배치 → 유효, 그 밖 → 미흡. LLM은 판정을 설명만 한다 |
 
@@ -619,8 +619,11 @@ START → write(초안) → review ─승인→ write(평가 계획) → review 
 - 흐름 위치는 thread가, 결정은 검토 이력(`capa_action_revision`)이 정본이다. 어긋나면(워커가 중간에 죽음) 다음 시작이 `plan_flow`로 맞춘다.
 
 ### 검증 규칙 (`verify.py`, 결정적)
-- 문서 근거: 인용한 `chunk_id`가 **이번 실행에서 성공한 `search_regulation` 결과**에 있을 때만 인정 (RCA `verify_chain`과 같은 원리).
-  라벨·위치는 서버가 붙인다. `warning` 구절은 인용 불가, 예방조치 참고 사례(`reference`)는 시정조치에 못 쓴다.
+- 문서 근거: 인용한 `chunk_id`가 **이번 실행에서 성공한 문서 검색(`search_regulation`·`search_sop`) 결과**에 있을 때만 인정
+  (RCA `verify_chain`과 같은 원리). 라벨·위치는 서버가 붙인다. `warning` 구절은 인용 불가.
+- SOP 사례 구역(`section: "사례"`, 지난 일탈 851·717의 원인·CA·PA)은 직접 근거(`chunk_ids`)로 쓸 수 없고(`DraftRejected`)
+  참고 사례(`reference_chunk_ids`, 라벨 `(참고 사례)`)로만 쓴다. 참고 사례는 시정조치·예방조치 모두 쓸 수 있다.
+  인용한 SOP 절차의 수치(예: 개방 3분 이내)는 근거 있는 값이라 "Agent 제안 수치"로 표시하지 않는다.
 - 수치: 입력(근거 원인·승인된 조치·인용 원문)에 없는 수치는 "Agent 제안 수치"로 표시한다 (프롬프트만으로 환각을 막을 수 없다).
   표시 문구는 `capa_action`에 복사돼도 사실이어야 하므로 상태("승인 대기")를 말하지 않는다.
 - 유효성 평가 판정은 `EvalFacts` 값을 그대로 쓴다. 틀린 인용·형식은 `DraftRejected` → `feedback`으로 다시 쓰게 한다.

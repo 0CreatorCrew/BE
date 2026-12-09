@@ -15,7 +15,13 @@ TASK_MARKER = "[작업 {cause_no} {action_type} {stage}]"
 """첫 사용자 메시지의 머리표. 로그·테스트에서 어떤 안을 쓰는 중인지 알아볼 때 쓴다."""
 EXCERPT_CHARS = 240
 
-DRAFT_TOOLS = ("search_regulation", "get_focus_batch", "list_variables", "compare_to_usual")
+DRAFT_TOOLS = (
+    "search_sop",
+    "search_regulation",
+    "get_focus_batch",
+    "list_variables",
+    "compare_to_usual",
+)
 PLAN_TOOLS = (*DRAFT_TOOLS, "get_batch_values", "compare_groups")
 EVAL_TOOLS = ("get_focus_batch", "list_variables", "get_batch_values", "compare_batches")
 
@@ -33,7 +39,7 @@ _CORRECTIVE = (
     "- action_desc: 조치 내용\n"
     "- scope: 어디까지 적용하는지\n"
     "- containment_proposal: 영향 범위를 확인할 구체적인 즉시조치를 제안 (배치 보류 등)\n"
-    "- reference_chunk_ids: 시정조치에서는 비운다"
+    "- reference_chunk_ids: 참고 사례로 쓰는 검색 결과의 chunk_id (없으면 빈 목록)"
 )
 _PREVENTIVE = (
     "같은 문제가 생길 수 있는 다른 대상을 예방하는 **예방조치(PA)** 한 건을 쓰세요. 대상, 실행 "

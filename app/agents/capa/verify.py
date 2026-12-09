@@ -1,10 +1,12 @@
 """CAPA 초안·평가 계획·유효성 평가의 결정적 검증. LLM 출력을 그대로 믿지 않는다
 (순수 함수, I/O 없음).
 
-- 문서 근거: LLM이 인용한 `chunk_id`가 **이번 실행에서 성공한 `search_regulation` 호출의 결과**에
-  있을 때만 인정한다 (RCA `verify_chain`의 tool_call_id 규칙과 같은 원리). 라벨·위치는 검색 결과에서
-  서버가 붙인다. `warning`이 달린 구절은 인용에서 제외하고, 예방조치의 참고 사례(`reference`)는
-  시정조치에 쓸 수 없다.
+- 문서 근거: LLM이 인용한 `chunk_id`가 **이번 실행에서 성공한 문서 검색(`search_regulation`·
+  `search_sop`) 결과**에 있을 때만 인정한다 (RCA `verify_chain`의 tool_call_id 규칙과 같은 원리).
+  라벨·위치는 검색 결과에서 서버가 붙인다. `warning`이 달린 구절은 인용에서 제외한다.
+- 참고 사례: SOP의 사례 구역(`section: "사례"` — 지난 일탈의 원인·CA·PA)은 이 배치의 사실이 아니라
+  직접 근거(`chunk_ids`)로 쓸 수 없고 참고 사례(`reference_chunk_ids`, 라벨 `(참고 사례)`)로만 쓴다.
+  참고 사례는 시정조치·예방조치 모두 쓸 수 있다.
 - 수치: 입력(근거 원인·승인된 조치·인용 원문)에 없는 수치는 "Agent 제안 수치"로 표시한다.
   프롬프트만으로 "지어내지 말라"를 보장할 수 없어서(예: 입력에 없는 "개방 시간 10분 이내")
   서버가 한 번 더 본다. 표시 문구는 승인 뒤 `capa_action`에 그대로 복사돼도 사실이어야 하므로
@@ -35,7 +37,10 @@ from app.schemas.capa_agent import (
 )
 from app.schemas.investigation import EvidenceRef
 
-SEARCH_TOOL = "search_regulation"
+SEARCH_TOOLS = frozenset({"search_regulation", "search_sop"})
+"""인용할 수 있는 결과를 내는 문서 검색 툴 (KGMP 고시, 사내 SOP)."""
+CASE_SECTION = "사례"
+"""SOP 검색 결과의 `section` 값 중 지난 일탈 사례. 참고 사례로만 인용한다."""
 REFERENCE_SUFFIX = " (참고 사례)"
 PROPOSAL_NOTE = "(※ Agent 제안 수치: {numbers} — 입력·근거에 없는 값)"
 
@@ -55,7 +60,7 @@ _PROPOSAL = re.compile(rf"{re.escape(_NOTE_PREFIX)}(.*?){re.escape(_NOTE_SUFFIX)
 
 @dataclass(frozen=True)
 class Sources:
-    """이번 실행에서 `search_regulation`이 돌려준 구절. chunk_id로 찾는다."""
+    """이번 실행에서 문서 검색(`SEARCH_TOOLS`)이 돌려준 구절. chunk_id로 찾는다."""
 
     cited: dict[str, dict[str, Any]] = field(default_factory=dict)
     """인용할 수 있는 구절 (chunk_id → 검색 결과 항목)."""
@@ -66,12 +71,12 @@ class Sources:
 
 
 def collect_sources(messages: Sequence[AnyMessage]) -> Sources:
-    """툴 루프 메시지에서 성공한 `search_regulation` 결과를 모은다."""
+    """툴 루프 메시지에서 성공한 문서 검색(KGMP·SOP) 결과를 모은다."""
     cited: dict[str, dict[str, Any]] = {}
     excluded: dict[str, str] = {}
     failed = False
     for call in tool_call_log(messages).values():
-        if call["name"] != SEARCH_TOOL:
+        if call["name"] not in SEARCH_TOOLS:
             continue
         if call["error"]:
             failed = True
@@ -143,6 +148,10 @@ def _evidence(chunk_ids: Sequence[str], sources: Sources, *, reference: bool) ->
     return refs
 
 
+def _is_case(sources: Sources, chunk_id: str) -> bool:
+    return sources.cited.get(chunk_id, {}).get("section") == CASE_SECTION
+
+
 def _check_citations(
     task: CapaTask, field_name: str, chunk_ids: Sequence[str], sources: Sources
 ) -> None:
@@ -178,7 +187,7 @@ def tool_data_texts(messages: Sequence[AnyMessage]) -> list[str]:
     """
     texts: list[str] = []
     for call in tool_call_log(messages).values():
-        if call["name"] == SEARCH_TOOL or call["error"] or not isinstance(call["content"], str):
+        if call["name"] in SEARCH_TOOLS or call["error"] or not isinstance(call["content"], str):
             continue
         try:
             data = json.loads(call["content"])
@@ -246,6 +255,20 @@ def _allowed_values(
 # ── 초안·평가 계획 검증 ───────────────────────────────────────────────────────
 
 
+def _check_no_case_as_direct(task: CapaTask, chunk_ids: Sequence[str], sources: Sources) -> None:
+    """SOP 사례 구역을 직접 근거로 쓰지 않았는지. 사례는 지난 일탈이라 이 배치의 근거가 아니다."""
+    cases = [c for c in dict.fromkeys(chunk_ids) if _is_case(sources, c)]
+    if cases:
+        raise DraftRejected(
+            task,
+            "chunk_ids",
+            cases,
+            "SOP 사례 구역은 지난 일탈의 기록이라 직접 근거로 쓸 수 없습니다. "
+            "참고 사례라면 reference_chunk_ids에 넣고, 직접 근거는 SOP 절차나 KGMP 조항을 쓰세요.",
+            allowed=[c for c in sources.cited if not _is_case(sources, c)],
+        )
+
+
 def _check_echo(task: CapaTask, cause_no: int, action_type: str) -> None:
     if cause_no != task.cause_no:
         raise DraftRejected(task, "cause_no", [str(cause_no)], "요청한 원인 번호와 다릅니다.")
@@ -264,15 +287,9 @@ def verify_action(
     if task.stage != "초안":
         raise ValueError(f"verify_action은 초안 단계용입니다: {task.stage}")
     _check_echo(task, draft.cause_no, draft.action_type)
-    if draft.reference_chunk_ids and task.action_type != "예방조치":
-        raise DraftRejected(
-            task,
-            "reference_chunk_ids",
-            draft.reference_chunk_ids,
-            "참고 사례는 예방조치에서만 쓸 수 있습니다. 시정조치에서는 비우세요.",
-        )
     _check_citations(task, "chunk_ids", draft.chunk_ids, sources)
     _check_citations(task, "reference_chunk_ids", draft.reference_chunk_ids, sources)
+    _check_no_case_as_direct(task, draft.chunk_ids, sources)
 
     cited = [*draft.chunk_ids, *draft.reference_chunk_ids]
     allowed = _allowed_values(cause, sources, cited, context)
@@ -306,6 +323,7 @@ def verify_plan(
         raise ValueError(f"verify_plan은 평가 계획 단계용입니다: {task.stage}")
     _check_echo(task, draft.cause_no, draft.action_type)
     _check_citations(task, "chunk_ids", draft.chunk_ids, sources)
+    _check_no_case_as_direct(task, draft.chunk_ids, sources)
 
     allowed = _allowed_values(cause, sources, draft.chunk_ids, context, task.approved_action)
     return PlanContent(
@@ -332,6 +350,7 @@ def verify_evaluation(
         raise ValueError(f"verify_evaluation은 유효성 평가 단계용입니다: {task.stage}")
     _check_echo(task, draft.cause_no, draft.action_type)
     _check_citations(task, "chunk_ids", draft.chunk_ids, sources)
+    _check_no_case_as_direct(task, draft.chunk_ids, sources)
 
     approved = {**(task.approved_action or {}), **(task.approved_plan or {})}
     allowed = _allowed_values(cause, sources, draft.chunk_ids, context, approved)

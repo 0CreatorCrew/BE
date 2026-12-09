@@ -116,7 +116,8 @@ class _Draft(BaseModel):
     rationale: NonEmptyText = Field(description="RCA와 검색 원문이 이 안을 뒷받침하는 이유")
     chunk_ids: list[str] = Field(
         default_factory=list,
-        description="직접 근거로 인용하는 검색 결과의 chunk_id. 없으면 빈 목록",
+        description="직접 근거로 인용하는 검색 결과(KGMP 조항, SOP 절차)의 chunk_id. "
+        "SOP 사례는 넣지 않는다. 없으면 빈 목록",
     )
 
 
@@ -136,7 +137,8 @@ class ActionDraft(_Draft):
     )
     reference_chunk_ids: list[str] = Field(
         default_factory=list,
-        description="예방조치의 참고 사례로만 쓰는 chunk_id. 시정조치에서는 비운다",
+        description="참고 사례로만 쓰는 chunk_id (SOP 사례 구역 등 — "
+        "이 배치의 사실이 아닌 지난 사례). 없으면 빈 목록",
     )
 
 
