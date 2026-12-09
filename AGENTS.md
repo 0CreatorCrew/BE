@@ -922,6 +922,9 @@ local·dev일 때만 라우터를 등록한다 (`app/main.py`).
   CA·PA가 모두 끝나면 커밋한 뒤 `CapaAgentService.start_evaluation` (같은 트랜잭션이면 사건 잠금을 기다려 교착).
   `CAPA 진행 중`이 아니거나 이미 수행했으면 409, CAPA 보고서가 없으면 404.
 - 배포 이미지에는 `data/csv/13_powder_trace.csv`만 들어간다 (`Dockerfile`, `.dockerignore`).
+- **전체 시연 검증**: `DEMO_PRO_PASSWORD=… DEMO_QA_PASSWORD=… uv run python scripts/demo_scenario.py` — 실행 중인 로컬 서버에
+  851 적재부터 종결까지 API로 실행(실제 LLM)하고 응답을 `scripts/out/<시각>/`에 남긴 뒤 프롬프트 목표(유보 문구·비교시험 값 인용·
+  유효성 판정·알림 수)를 PASS/FAIL로 출력한다. 프롬프트를 바꾼 뒤 다시 돌려 비교한다.
 
 ## SSE — `app/api/sse.py`
 
