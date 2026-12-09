@@ -68,7 +68,8 @@ class ChatIssue(BaseModel):
 
 
 class ChatSource(BaseModel):
-    """문헌 출처. 이번 답에서 성공한 규정 검색 결과 그대로."""
+    """문헌 출처. 이번 답에서 성공한 문서 검색(KGMP 규정·사내 SOP) 결과 그대로.
+    SOP는 `document`가 SOP 제목, `location`이 절 경로다."""
 
     document: str
     heading: str | None = None

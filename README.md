@@ -102,11 +102,11 @@ docker compose run --rm seed     # data/dump.sql
 uv run uvicorn app.main:app      # 서버 실행
 ```
 
-| 들어가는 배치 | 내용 |
-|---|---|
-| 716·717·718 (제품 17) | 717은 발생부터 종결까지 끝난 일탈 사건 |
-| 850 (제품 13) | 시연 배치 851·852의 비교 기준 |
-| 704~715 (제품 17), 838~849 (제품 13) | RCA 통계 비교용 과거 배치 24개 (합성) |
+| 들어가는 배치 | 캠페인 | 내용 |
+|---|---|---|
+| 716·717·718 (제품 17) | 144 (종료) | 717은 발생부터 종결까지 끝난 일탈 사건 |
+| 850 (제품 13) | 920013 (운영 중) | 시연 배치 851·852의 비교 기준. 851·852도 이 캠페인에 들어간다 |
+| 704~715 (제품 17), 838~849 (제품 13) | 143, 920012 (종료) | RCA 통계 비교용 과거 배치 24개 (합성) |
 
 3. 시연은 Swagger(<http://localhost:8000/docs>)에서 아래 순서로 진행합니다.
    알림의 `target.incident_id`·`target.report`(`incident`·`rca`·`capa`·`effectiveness`·`completion`)로 열 보고서 화면을 정합니다.
@@ -128,8 +128,8 @@ uv run uvicorn app.main:app      # 서버 실행
 | 10 | `qa` | CAPA 알림 → 보고서 확인 | `GET /api/v1/capa/{id}` | 고칠 때만 `PATCH /api/v1/capa/{id}` | CAPA Agent가 끝나면 `pro`·`qa`에게 `CAPA 분석 완료` 알림. 원인마다 `CA-R1-01`·`PA-R1-01` …, 담당 = `pro`, 기한 = 오늘 + 30일 |
 | 11 | `qa` | CAPA 분석 승인 (조치 시작) | `POST /api/v1/capa/{id}/approve` | — | `CAPA 진행 중` (조치 수행 대기), `pro`에게 `CAPA 분석 승인 완료` 알림 |
 | 12 | `qa` | 다음 배치 적재 (조치 후 배치) | `POST /api/v1/demo/batches/852` | — | 852 수율 98.3%로 회복 |
-| 13 | `qa` | 시정조치·예방조치 수행 | `POST /api/v1/demo/batches/851/actions/CA` → `…/actions/PA` | — | 조치마다 수행일·증빙·`완료`. PA까지 끝나면 `pending_actions` = `[]`, 유효성 평가 초안 자동 시작 |
-| 14 | `qa` | 유효성 평가 알림 → 초안 확인 | `GET /api/v1/capa/{id}/effectiveness` | — | `pro`·`qa`에게 `조치 후 유효성 평가 완료` 알림. 852가 하한 95% 이상이고 평균이 94.002%보다 높아 종합 판정 초안 `효과적`. 사건은 `CAPA 진행 중` |
+| 13 | `qa` | 시정조치·예방조치 수행 | `POST /api/v1/demo/capa/{id}/actions` | — | 사건의 CA·PA 전부에 수행일·증빙·`완료`를 한 번에 기록. `evaluation_started` = `true`, 유효성 평가 초안 자동 시작 |
+| 14 | `qa` | 유효성 평가 알림 → 초안 확인 | `GET /api/v1/capa/{id}/effectiveness` | — | `pro`·`qa`에게 `조치 수행·유효성 평가 완료` 알림 (조치 수행과 평가 완료를 함께 알림). 852가 하한 95% 이상이고 평균이 94.002%보다 높아 종합 판정 초안 `효과적`. 사건은 `CAPA 진행 중` |
 | 15 | `qa` | 유효성 평가 저장·승인 | `PATCH /api/v1/capa/{id}/effectiveness` → `POST …/effectiveness/approve` | `{"review_opinion": "조치 후 852 수율 98.3% 회복, 재발 없음"}` | 사건 `완료보고서 작성 중`. 평가 의견·종합 판정이 비면 422 `missing_fields` |
 | 16 | `qa` | CAPA 보고서 승인 | `POST /api/v1/capa/{id}/report/approve` | — | `pro`에게 `CAPA 보고서 승인 완료` 알림. 사건은 `완료보고서 작성 중` 그대로, 완료보고서 `can_approve` = true |
 | 17 | `qa` | 완료보고서 확인 | `GET /api/v1/completion/{id}` | — | 유효성 평가 결과가 들어간 초안 (`CR-…`). 빈 필수 칸은 `missing_fields`(`final_disposition`·`qa_review_comment`) |
@@ -303,7 +303,7 @@ data: {"type":"notification","content":{"notification_id":3,"recipient_id":7,"ty
 | `RCA 승인` | RCA 보고서 승인 완료 | 공정 엔지니어 | 품질 담당자가 RCA 보고서를 승인 | `rca` |
 | `CAPA 완료` | CAPA 분석 완료 | 공정 엔지니어·품질 담당자 | CAPA Agent가 CAPA 보고서를 다 씀 | `capa` |
 | `CAPA 승인` | CAPA 분석 승인 완료 | 공정 엔지니어 | 품질 담당자가 CAPA를 승인 (조치 시작) | `capa` |
-| `유효성 평가` | 조치 후 유효성 평가 완료 | 공정 엔지니어·품질 담당자 | CAPA Agent가 유효성 평가 초안을 다 씀 | `effectiveness` |
+| `유효성 평가` | 조치 수행·유효성 평가 완료 | 공정 엔지니어·품질 담당자 | 조치가 모두 수행된 뒤 CAPA Agent가 유효성 평가 초안을 다 씀 | `effectiveness` |
 | `CAPA 보고서 승인` | CAPA 보고서 승인 완료 | 공정 엔지니어 | 유효성 평가 뒤 품질 담당자가 CAPA 보고서를 승인 | `capa` |
 | `완료보고서 승인` | 완료보고서 승인 완료 | 공정 엔지니어 | 품질 담당자가 완료보고서를 승인 (종결) | `completion` |
 
@@ -323,7 +323,7 @@ data: {"type":"notification","content":{"notification_id":3,"recipient_id":7,"ty
   "product_name": "...",
   "campaigns": [
     {
-      "campaign_id": 1, "campaign_no": "920013", "status": "운영 중",
+      "campaign_id": 4, "campaign_no": "920013", "status": "운영 중",
       "started_at": "2026-11-24T08:54:00+09:00",
       "yield_lower_limit": "95.000", "yield_upper_limit": "100.000",
       "batch_count": 2, "measured_count": 2, "below_limit_count": 1, "needs_action": true,

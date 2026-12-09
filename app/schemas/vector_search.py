@@ -75,3 +75,37 @@ class ReasonSearchHit(BaseModel):
     point_id: int | str
     score: float
     chunk: ReasonChunk
+
+
+SOP_CASE_MARKER = "사례"
+"""SOP `location`에 이 말이 있으면 지난 일탈의 사례 구역(4·5장)이다. 절차가 아니라 참고 사례."""
+
+
+class SopChunk(BaseModel):
+    """사내 SOP(capa_sop) 청크.
+
+    payload의 `kind`에는 **SOP 제목**이 들어 있다 (논문 컬렉션과 같은 방식). `location`은 절 경로
+    (예: "3. 작업 절차 > 3.6 CA·PA 작성 기준"). `document_id`는 없다.
+    """
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    chunk_id: str = Field(alias="id", description="청크 ID (예: SOP-SOP-8)")
+    title: str = Field(alias="kind", description="SOP 제목")
+    location: str = Field(description="절 경로")
+    heading: str = ""
+    scope: str = ""
+    source: str = Field(default="", description="원본 문서 경로 (적재 쪽)")
+    text: str
+    warning: str = ""
+
+    @property
+    def is_case(self) -> bool:
+        """지난 일탈 사례 구역인가 (절차·기준이 아님)."""
+        return SOP_CASE_MARKER in self.location
+
+
+class SopSearchHit(BaseModel):
+    point_id: int | str
+    score: float
+    chunk: SopChunk

@@ -101,6 +101,10 @@ class Settings(BaseSettings):
     QDRANT_COLLECTION_REASON: str = "capa_reason"
     # 논문 검색 최소 점수(코사인). 비우면 거르지 않는다. 점수가 0.9대에 몰려 KGMP 값과 따로 둔다.
     REASON_SEARCH_MIN_SCORE: float | None = Field(default=None, ge=0, le=1)
+    # 사내 SOP(타정 수율 일탈 대응 표준작업절차서) 청크 컬렉션의 alias. 같은 임베딩 모델.
+    QDRANT_COLLECTION_SOP: str = "capa_sop"
+    # SOP 검색 최소 점수(코사인). 비우면 거르지 않는다.
+    SOP_SEARCH_MIN_SCORE: float | None = Field(default=None, ge=0, le=1)
 
     # 쿼리 임베딩 (onnxruntime CPU). 컬렉션 적재에 쓴 모델과 반드시 같아야 한다.
     EMBEDDING_MODEL: str = "intfloat/multilingual-e5-small"

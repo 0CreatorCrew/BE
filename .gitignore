@@ -230,3 +230,5 @@ __marimo__/
 
 CLAUDE.md
 scripts/seed_local.py
+# 시연 시나리오 실행 결과 (scripts/demo_scenario.py)
+scripts/out/

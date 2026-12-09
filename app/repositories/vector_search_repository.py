@@ -1,7 +1,7 @@
 """Qdrant 벡터 검색 (읽기 전용). 에이전트 Tool과 서비스가 공용으로 쓴다.
 
 - 컬렉션(alias): KGMP 고시 `capa_kgmp`(`search_kgmp`),
-  수율 일탈 원인 논문 `capa_reason`(`search_reason`).
+  수율 일탈 원인 논문 `capa_reason`(`search_reason`), 사내 SOP `capa_sop`(`search_sop`).
 - 검색어 임베딩은 `Embedder`(e5 "query: " 접두사 포함)가,
   검색은 `AsyncQdrantClient.query_points`가 한다.
 - 로그에는 검색어·payload를 남기지 않는다 (컬렉션, limit, 결과 수, 소요 시간만).
@@ -24,6 +24,8 @@ from app.schemas.vector_search import (
     KgmpSearchHit,
     ReasonChunk,
     ReasonSearchHit,
+    SopChunk,
+    SopSearchHit,
 )
 
 logger = logging.getLogger(__name__)
@@ -41,11 +43,13 @@ class VectorSearchRepository:
         *,
         kgmp_collection: str,
         reason_collection: str = "capa_reason",
+        sop_collection: str = "capa_sop",
     ) -> None:
         self._client = client
         self._embedder = embedder
         self._kgmp_collection = kgmp_collection
         self._reason_collection = reason_collection
+        self._sop_collection = sop_collection
 
     async def search(
         self,
@@ -159,6 +163,26 @@ class VectorSearchRepository:
             for p in points
         ]
 
+    async def search_sop(
+        self,
+        query: str,
+        *,
+        limit: int = 5,
+        score_threshold: float | None = None,
+    ) -> list[SopSearchHit]:
+        """사내 SOP 검색. 필터 없이 전체 절에서 찾는다 (인덱스는 `source`뿐)."""
+        points = await self.search(
+            self._sop_collection, query, limit=limit, score_threshold=score_threshold
+        )
+        return [
+            SopSearchHit(
+                point_id=p.id,
+                score=p.score,
+                chunk=SopChunk.model_validate(p.payload or {}),
+            )
+            for p in points
+        ]
+
 
 def get_vector_search_repository(settings: Settings) -> VectorSearchRepository:
     """lifespan이 만든 공용 클라이언트·임베더로 repository를 조립한다.
@@ -170,4 +194,5 @@ def get_vector_search_repository(settings: Settings) -> VectorSearchRepository:
         get_embedder(),
         kgmp_collection=settings.QDRANT_COLLECTION_KGMP,
         reason_collection=settings.QDRANT_COLLECTION_REASON,
+        sop_collection=settings.QDRANT_COLLECTION_SOP,
     )

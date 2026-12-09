@@ -6,7 +6,9 @@
 - 6M 배정은 화면 예시를 따른다: 셋업·시운전 = 방법, 정지·압축력·배출력 = 설비,
   중량 편차·SREL = 측정, 주성분 로트 시험 = 자재, 작업 시작 시각·주말 운전 = 인력.
   IPC는 측정이고, 작업실 온습도·외기 습도(`ENVIRONMENT_IPC_ITEMS`)는 환경,
-  용기 개방·대기 시간(`METHOD_IPC_ITEMS`)은 방법이다.
+  용기 개방·대기 시간(`METHOD_IPC_ITEMS`)과 개방/밀폐 대기 비교시험(`TRIAL_IPC_PREFIX`)은 방법,
+  혼합분말 투입 수분(`MATERIAL_IPC_ITEMS`)은 자재다
+(분말 자체의 상태값이라 측정 관리 문제가 아니다).
 """
 
 from app.schemas.investigation import VariableInfo
@@ -97,11 +99,24 @@ METHOD_IPC_ITEMS = frozenset({"powder_container_open", "powder_container_wait"})
 """IPC로 적재된 작업 방법 기록 (용기 개방 시간·대기 시간). 6M = 방법."""
 
 
+TRIAL_IPC_PREFIX = "powder_trial_"
+"""같은 분말을 개방/밀폐로 대기시켜 수분·배출력을 견준 비교시험 (예: powder_trial_open_moisture).
+작업 방법(개방 대기)의 효과를 이 배치에서 직접 잰 값이라 6M = 방법.
+일탈 배치에만 있어 평소 값은 없다."""
+
+
+MATERIAL_IPC_ITEMS = frozenset({"powder_container_moisture"})
+"""IPC로 적재된 혼합분말 상태값 (용기 투입 시 수분). 6M = 자재.
+흡습한 분말이라는 자재 상태이지 측정·채취 방법의 문제가 아니다."""
+
+
 def ipc_variable(item_code: str, item_name: str, unit: str | None) -> VariableInfo:
-    """공정 중 시험(IPC) 항목 (예: 질량편차). 환경·작업 방법 기록은 6M 환경·방법."""
+    """공정 중 시험(IPC) 항목 (예: 질량편차). 환경·작업 방법·분말 상태 기록은 6M 환경·방법·자재."""
     category = "측정"
     if item_code in ENVIRONMENT_IPC_ITEMS:
         category = "환경"
-    elif item_code in METHOD_IPC_ITEMS:
+    elif item_code in METHOD_IPC_ITEMS or item_code.startswith(TRIAL_IPC_PREFIX):
         category = "방법"
+    elif item_code in MATERIAL_IPC_ITEMS:
+        category = "자재"
     return _v(f"{IPC_PREFIX}{item_code}", item_name, unit, category, "LIMS")

@@ -5,7 +5,7 @@ START → research ⇄ tools → write → check → END
                              ↑        │ 검증 거부 (MAX_ATTEMPTS까지)
                              └────────┘
 ```
-- research: 단계별 툴만 묶은 모델이 근거를 모은다 (KGMP 검색, 배치 기록). 툴 호출 한도를 넘거나
+- research: 단계별 툴만 묶은 모델이 근거를 모은다 (SOP·KGMP 검색, 배치 기록). 툴 호출 한도를 넘거나
   툴을 안 부르면 write.
 - write: 지금까지의 대화(툴 결과 포함)로 `ActionDraft`/`PlanDraft`/`EvalDraft`를 구조화 출력.
   인용 가능한 chunk_id 목록과 직전 거부 내용을 함께 준다.
@@ -35,7 +35,12 @@ from app.agents.capa.verify import (
     verify_plan,
 )
 from app.agents.messages import answered_messages
-from app.agents.tools import build_investigation_tools, search_regulation, tool_error_message
+from app.agents.tools import (
+    build_investigation_tools,
+    search_regulation,
+    search_sop,
+    tool_error_message,
+)
 from app.schemas.capa_agent import (
     DRAFT,
     EVAL,
@@ -71,7 +76,7 @@ def max_tool_calls(config: RunnableConfig) -> int:
 
 
 def build_write_graph(model_factory: ModelFactory):
-    tools = [*build_investigation_tools(CONTEXT_KEY), search_regulation]
+    tools = [*build_investigation_tools(CONTEXT_KEY), search_regulation, search_sop]
     tools_by_name = {t.name: t for t in tools}
 
     async def research(state: WriteState, config: RunnableConfig) -> dict:

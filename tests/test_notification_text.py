@@ -110,7 +110,7 @@ PROGRESS = {
     "RCA 승인": ("RCA 보고서 승인 완료", "rca"),
     "CAPA 완료": ("CAPA 분석 완료", "capa"),
     "CAPA 승인": ("CAPA 분석 승인 완료", "capa"),
-    "유효성 평가": ("조치 후 유효성 평가 완료", "effectiveness"),
+    "유효성 평가": ("조치 수행·유효성 평가 완료", "effectiveness"),
     "CAPA 보고서 승인": ("CAPA 보고서 승인 완료", "capa"),
     "완료보고서 승인": ("완료보고서 승인 완료", "completion"),
 }

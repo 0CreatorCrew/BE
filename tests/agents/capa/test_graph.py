@@ -144,6 +144,9 @@ async def test_drafts_are_verified(kgmp) -> None:
     # 단계별 툴만 묶인다 (초안에는 통계 비교 툴이 없다)
     assert "compare_groups" not in scripted.bound_tools[(1, "시정조치", "초안")]
     assert "search_regulation" in scripted.bound_tools[(1, "시정조치", "초안")]
+    assert "search_sop" in scripted.bound_tools[(1, "시정조치", "초안")]
+    assert "search_sop" in scripted.bound_tools[(1, "예방조치", "초안")]
+    assert "get_batch_values" in scripted.bound_tools[(1, "시정조치", "초안")]
 
 
 async def test_number_not_in_the_input_is_marked_as_agent_proposal(kgmp) -> None:

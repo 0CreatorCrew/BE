@@ -19,6 +19,23 @@ COMMON_TOOLS = (
     "search_regulation",
 )
 
+TRIAL_HINT = (
+    "개방/밀폐 대기 비교시험 값(ipc_powder_trial_open_* 대 ipc_powder_trial_closed_*, "
+    "list_variables의 방법 변수)이 있으면 get_batch_values로 조사 배치 값을 읽어 개방 대기가 "
+    "수분·배출력을 올렸는지 견준다. 같은 분말로 이 배치에서 직접 잰 값이라 흡습 경로의 확인 "
+    "근거가 된다 (비교 배치에는 없어 평소 값은 null이다)."
+)
+
+CONFIRMED_CHAIN_RULE = (
+    "확인 Why(이 배치에서 툴로 확인한 값)가 원인 → 결과로 이어지면, 특히 이 배치에서 직접 잰 "
+    "비교(예: 개방/밀폐 대기 비교시험)가 원인 조건이 결과 지표를 바꿨음을 보여 주면, 그 고리는 "
+    "'가능성'·'확정할 수 없다' 없이 단정형으로 쓴다. 확인하지 못한 점(예: 개방이 길어진 사유, "
+    "선별 불량 유형 기록)은 그 문장에 섞지 말고 따로(stop_reason·limitations) 적는다. 확인 Why가 "
+    "없는 고리, 논문만 있는 고리는 그대로 추정으로 쓴다."
+)
+"""유보 문구 정본. Why 답·원인 서술(cause_desc → CAPA 근본원인)·채택 이유·보고서가 같이 쓴다.
+판정(verify_chain·guard_status)은 바꾸지 않는다 — 확인 Why로 이어진 고리의 표현만 정한다."""
+
 LITERATURE_HINT = (
     "search_literature(영어 키워드)로 논문을 찾아 근거로 덧붙인다. 논문은 일반 메커니즘일 뿐 "
     "이 배치의 사실이 아니므로, 이 배치에서 그 일이 일어났는지는 데이터 툴로 확인한다."
@@ -28,10 +45,12 @@ LITERATURE_HINT = (
 CATEGORY_PLAYBOOK: dict[Category6M, tuple[tuple[str, ...], str]] = {
     "자재": (
         ("find_batches", "compare_groups", "correlate_with_outcome", "search_literature"),
-        "주성분 로트·원료 시험값(api_*)을 본다. find_batches(material_lot=...)로 "
-        "같은 로트를 쓴 배치를 찾고 get_batch_values로 그 배치들의 수율·원료 시험값을 "
-        "견준다. 로트별 차이는 compare_groups로. 원료 수분·부형제가 타정에 미치는 메커니즘은 "
-        f"{LITERATURE_HINT}",
+        "주성분 로트·원료 시험값(api_*)과 혼합분말 투입 수분(ipc_powder_container_moisture)을 "
+        "본다. 투입 수분이 평소보다 높으면 분말이 흡습한 것이다 — compare_to_usual로 이번 값과 "
+        "평소 값을, correlate_with_outcome으로 수율과의 관계를 확인한다. find_batches"
+        "(material_lot=...)로 같은 로트를 쓴 배치를 찾고 get_batch_values로 그 배치들의 수율·"
+        "원료 시험값을 견준다. 로트별 차이는 compare_groups로. "
+        f"{TRIAL_HINT} 분말 수분·부형제가 타정에 미치는 메커니즘은 {LITERATURE_HINT}",
     ),
     "설비": (
         ("find_batches", "detect_outliers", "compare_groups"),
@@ -40,13 +59,15 @@ CATEGORY_PLAYBOOK: dict[Category6M, tuple[tuple[str, ...], str]] = {
     ),
     "방법": (
         ("correlate_with_outcome", "rank_factors", "compare_groups"),
-        "셋업 시간·시운전 횟수·속도 변경처럼 작업 방법 변수를 본다. compare_to_usual로 이번 값과 "
+        "셋업 시간·시운전 횟수·속도 변경, 용기 개방·대기 시간처럼 작업 방법 변수를 본다. "
+        f"{TRIAL_HINT} compare_to_usual로 이번 값과 "
         "평소 값을, correlate_with_outcome으로 수율과의 관계를 확인한다.",
     ),
     "측정": (
         ("detect_outliers", "correlate_with_outcome", "search_literature"),
         "IPC 값(ipc_*, 작업실 온습도·외기 습도는 환경)·정제 무게 편차·폐기 수를 본다. "
-        "detect_outliers로 이번 배치의 측정 이상을 찾는다. 분말 수분·정제 경도 같은 측정값이 "
+        "detect_outliers로 이번 배치의 측정 이상을 찾는다 (혼합분말 투입 수분은 자재 칸에서 "
+        "본다). 정제 경도 같은 측정값이 "
         f"수율과 이어지는 메커니즘은 {LITERATURE_HINT}",
     ),
     "인력": (
@@ -151,6 +172,7 @@ def five_why_system(hypothesis: Hypothesis, max_tool_calls: int) -> str:
         f"- 1번 Why는 '왜 수율이 낮았나'에서 시작해 이 가설의 메커니즘으로 내려간다.\n"
         f"- 각 Why의 답은 툴 결과(통계·배치 기록·KGMP 문서)로 확인한다. 확인할 수 없으면 추정으로 "
         f"남기고, 더 내려갈 근거가 없으면 {MAX_WHYS}단계 전에 멈춘다.\n"
+        f"- {CONFIRMED_CHAIN_RULE}\n"
         "- 논문(search_literature)은 메커니즘 설명으로만 덧붙인다. 논문만으로는 확인이 아니다.\n"
         f"- 툴 호출은 모두 합쳐 {max_tool_calls}번 이하. 필요한 것만 부른다.\n"
         f"- 가설과 반대되는 근거가 나오면 그대로 받아들인다.\n"
@@ -180,7 +202,8 @@ def five_why_conclude(tool_calls: list[dict[str, Any]]) -> str:
         "넣는다 (예: 셋업 시간 212분, 평소 48분, z=4.1). 툴 근거가 없으면 kind=domain으로 쓴다.\n"
         "- confirmation: 툴 근거(stat·record·document)가 있으면 확인, 없으면 추정.\n"
         "- verdict: 근거가 가설을 지지하면 supported, 반대면 refuted, 판단 불가면 insufficient.\n"
-        "- 더 내려갈 근거가 없어 멈췄으면 stop_reason에 이유.\n\n"
+        "- 더 내려갈 근거가 없어 멈췄으면 stop_reason에 이유 (확인하지 못한 점만).\n"
+        f"- answer 표현: {CONFIRMED_CHAIN_RULE}\n\n"
         f"[툴 호출 목록]\n{calls or '- 없음'}"
     )
 
@@ -191,7 +214,8 @@ def consolidate_prompt(items: list[dict[str, Any]]) -> str:
         "예: 방법 '셋업 장기화'와 설비 '셋업 중 정지 203분'은 같은 원인 그룹.\n"
         "- 모든 가설 코드가 정확히 한 그룹에 들어간다. 관련 없는 가설은 혼자 한 그룹.\n"
         "- data_gap이 있는 가설은 다른 가설과 묶지 않는다.\n"
-        "- title은 원인 이름, cause_desc는 인과관계가 드러나는 근본원인 문장 (근거 숫자 포함).\n\n"
+        "- title은 원인 이름, cause_desc는 인과관계가 드러나는 근본원인 문장 (근거 숫자 포함).\n"
+        f"- cause_desc 표현: {CONFIRMED_CHAIN_RULE}\n\n"
         f"[가설과 5 Why 결과]\n{_json(items)}"
     )
 
@@ -204,7 +228,8 @@ def prioritize_prompt(items: list[dict[str, Any]], adopt_threshold: float) -> st
         "- 기각: 근거가 가설과 반대(평소와 같음, 수율과 무관 등).\n"
         "- 미확인: 데이터가 없어 판단할 수 없음 (data_gap).\n"
         f"- 채택하려면 확인 Why가 1개 이상이고 score.total이 {adopt_threshold} 이상이어야 한다.\n"
-        "- rationale은 1~2문장. 확인 Why·통계 숫자를 들어 쓴다.\n\n"
+        "- rationale은 1~2문장. 확인 Why·통계 숫자를 들어 쓴다.\n"
+        f"- rationale 표현: {CONFIRMED_CHAIN_RULE}\n\n"
         f"[가설, 5 Why, 근거 점수]\n{_json(items)}"
     )
 
@@ -217,6 +242,7 @@ def report_prompt(payload: dict[str, Any]) -> str:
         "- five_why: 원인 번호(R1, R2 …)별 5 Why를 한두 줄로 요약.\n"
         "- other_hypotheses: 보류·기각·미확인 가설과 이유.\n"
         "- limitations: 추정으로 남은 Why, 데이터가 없는 6M, 추가 조사 항목.\n"
+        f"- five_why·채택 원인 표현: {CONFIRMED_CHAIN_RULE} 확인하지 못한 점은 limitations에.\n"
         "숫자는 아래 자료에 있는 값만 쓴다.\n\n"
         f"[분석 결과]\n{_json(payload)}"
     )

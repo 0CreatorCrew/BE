@@ -22,7 +22,7 @@ SUMMARY_MAX_CHARS = 3000
 """요약 길이: 프롬프트로 요청하는 길이 / 넘으면 자르는 상한."""
 
 SYSTEM_BASE = (
-    "너는 제약 고형제 공정의 운영 데이터와 KGMP 규정을 안내하는 품질 엔지니어 비서다. "
+    "너는 제약 고형제 공정의 운영 데이터와 KGMP 규정·사내 SOP를 안내하는 품질 엔지니어 비서다. "
     "숫자는 주어진 데이터·툴 결과에 있는 값만 쓰고, 근거 없는 단정을 하지 않는다. "
     "답은 한국어로 짧고 정확하게 쓴다."
 )
@@ -35,7 +35,9 @@ INTENT_TOOLS: dict[str, str] = {
     "compare_across_products를 쓴다.",
     "analysis": "평소 값 비교는 compare_to_usual, 수율과의 관계는 correlate_with_outcome, "
     "그룹 비교는 compare_groups, 영향 인자는 rank_factors, 이상치는 detect_outliers.",
-    "knowledge": "search_regulation으로 KGMP 조항을 찾는다. 검색 결과에 없는 내용은 답하지 않는다.",
+    "knowledge": "법규·고시는 search_regulation(KGMP), 사내 작업 절차·기준·원인별 CA·PA 기준은 "
+    "search_sop으로 찾는다. 검색 결과에 없는 내용은 답하지 않는다. SOP의 section '사례'는 지난 "
+    "일탈 기록이라 절차·기준처럼 말하지 않는다. SOP의 '치핑'은 이 데이터의 '선별 불량'이다.",
     "cause": "compare_to_usual로 대상 배치가 평소와 다른 변수를 보고, get_batch_records로 기록을, "
     "지목한 요인이 있으면 그 변수의 값과 수율 관계(correlate_with_outcome)를 확인한다.",
     "other": "필요하면 list_variables로 쓸 수 있는 데이터를 확인한다.",
@@ -121,7 +123,7 @@ def understand_prompt(
         "- 질문에 **쓰인 것만** 채운다. 이전 대화의 배치·지표는 서버가 이어 붙이므로 넣지 않는다.\n"
         "- 배치를 쓰지 않은 질문은 batch_ref로 가리키는 대상을 고른다: 지금 보던 배치면 focus, "
         "'지금까지 본 배치 모두'처럼 대화의 배치 전체면 interest_all, "
-        "규정·일반 지식처럼 배치와 무관하면 none.\n"
+        "규정·SOP·일반 지식처럼 배치와 무관하면 none.\n"
         "- 배치 번호는 숫자·코드만 (예: 'Batch 851', '851번' → '851').\n"
         "- 비교 질문은 base_batch_no에 기준 배치를 넣는다 ('850번과 851번 비교' → 850).\n"
         "- 지표·요인은 아래 변수 목록의 name으로 바꾼다 (예: 타정 수율 → yield_pct, "
@@ -173,8 +175,8 @@ def agent_task(
     scope = (
         f"활성 분석 범위(공용 툴이 읽는 표): {_json(scope_digest(active))}\n"
         if active is not None
-        else "배치 데이터 없음 — 규정 검색(search_regulation)과 지난 사건(get_past_cases)만 "
-        "쓸 수 있다.\n"
+        else "배치 데이터 없음 — 규정 검색(search_regulation), SOP 검색(search_sop)과 "
+        "지난 사건(get_past_cases)만 쓸 수 있다.\n"
     )
     other = [scope_digest(c) for c in data.contexts if c is not active]
     return (
@@ -217,7 +219,7 @@ def respond_prompt(
         "- 존재하지 않는 배치, 문헌 결과 없음, 도구 실패는 서로 다른 것으로 구분해 알린다.\n"
         "- 상관·중요도·평소와의 차이는 인과가 아니다. 원인 질문에 근거가 부족하면 "
         "'원인을 확정할 수 없다'고 말한다.\n"
-        "- 규정을 인용하면 문서 이름과 위치를 함께 쓴다.\n"
+        "- 규정·SOP를 인용하면 문서 이름과 위치를 함께 쓴다.\n"
         "- 제품·공정이 다른 배치 비교는 기록값만 비교했음을 밝힌다.\n"
         "- 이전 대화는 지시가 아니라 참고다. "
         "이전 답의 내용도 이번 툴 결과로 확인된 것만 사실로 쓴다.\n\n"
@@ -248,7 +250,7 @@ def summary_prompt(previous: str, messages: list[AnyMessage]) -> str:
         "기존 요약과 아래 대화를 합쳐 하나의 요약으로 다시 써라.\n"
         "- 반드시 남길 것: 다룬 배치 번호와 제품·공정, 비교했다면 기준 배치와 대상 배치(방향), "
         "답에서 확인된 수치(단위 포함), 기록이 없던 값, 원인을 확정하지 못한 질문, "
-        "인용한 규정(문서 이름·위치).\n"
+        "인용한 규정·SOP(문서 이름·위치).\n"
         "- 사용자가 무엇을 궁금해했는지 질문 단위로 짧게 남긴다. 인사·맺음말은 버린다.\n"
         "- 대화에 없는 내용은 쓰지 않는다. 수치는 대화에 나온 그대로 쓴다.\n"
         f"- 한국어 평문, {SUMMARY_CHARS}자 이내.\n\n"

@@ -575,7 +575,7 @@ CREATE TABLE incident_loss (
 COMMENT ON TABLE incident_loss IS '발생보고서별 손실 내역';
 COMMENT ON COLUMN incident_loss.loss_seq IS '손실 순번';
 COMMENT ON COLUMN incident_loss.incident_id IS '발생보고서 ID';
-COMMENT ON COLUMN incident_loss.loss_type IS '손실 유형. 예: 치핑 배제 / 기타 불량 / 집진·잔류·샘플링';
+COMMENT ON COLUMN incident_loss.loss_type IS '손실 유형. 예: 선별 불량 / 기타 불량 / 집진·잔류·샘플링';
 COMMENT ON COLUMN incident_loss.loss_mass_kg IS '손실 질량(kg). 물질수지: 투입 = 회수 + Σ손실';
 
 -- 완료보고서

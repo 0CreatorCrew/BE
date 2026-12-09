@@ -14,7 +14,7 @@ FACTS = DraftFacts(
     upper=Decimal("100.000"),
     batch_size=100_000,
     good_qty=94_002,
-    chipped=4_998,
+    rejected=4_998,
     ejection_max=Decimal("288.0000"),
     baseline_batch="850",
     baseline_yield=Decimal("98.400"),
@@ -28,7 +28,7 @@ def test_below_lower_limit() -> None:
     assert all(texts.values())
     assert "94.002%로 하한 95%에 0.998%p 미달했다" in texts["occurrence_detail"]
     assert "288 N(비교 배치 850: 155 N)" in texts["field_check_result"]
-    assert "09:20~10:50 사이에 깨짐 4,998정 중 4,000정" in texts["field_check_result"]
+    assert "09:20~10:50 사이에 선별 불량 4,998정 중 4,000정" in texts["field_check_result"]
     assert "09:20~10:50 생산분을 우선 보류" in texts["initial_action"]
     assert len(texts["disposition"]) <= 20  # incident_report.disposition VARCHAR(20)
 

@@ -2,6 +2,7 @@
 --   docker compose up -d && docker compose run --rm seed
 --   psql로 직접: data 폴더에서 SEED_ENGINEER_PWD_HASH·SEED_QA_PWD_HASH를 환경변수로 주고 psql -X -f dump.sql
 -- 넣는 배치: 제품 17의 716·717(종결된 수율 일탈)·718, 제품 13의 850, 통계 비교용 과거 배치 704~715·838~849.
+-- 캠페인: 704~715 = 143(종료), 716~718 = 144(종료), 838~849 = 920012(종료), 850~852 = 920013(운영 중).
 -- 851·852는 시연 API(POST /api/v1/demo/batches/{배치})가 같은 CSV로 넣는다. 배치 기록 규칙을 바꾸면
 -- app/services/demo_source.py·demo_service.py도 같이 바꾼다 (tests/db/test_demo.py가 대조한다).
 -- 전체가 한 트랜잭션이라 실패하면 아무것도 남지 않고, 이미 적재한 DB에서는 아무것도 하지 않는다.
@@ -29,7 +30,7 @@ SET LOCAL TIME ZONE 'Asia/Seoul';
 SELECT pg_advisory_xact_lock(hashtextextended('powder_trace.seed', 0)) \g /dev/null
 
 SELECT count(*) > 0 AS found,
-       count(*) = 28 AND EXISTS (SELECT FROM ipc_item WHERE item_code = 'powder_container_open') AS complete
+       count(*) = 28 AND EXISTS (SELECT FROM ipc_item WHERE item_code = 'powder_tableting_raw') AS complete
 FROM manufacturing_order
 WHERE batch_no IN ('716','717','718','850')
    OR batch_no IN (SELECT g::text FROM generate_series(704, 715) g UNION ALL SELECT g::text FROM generate_series(838, 849) g)
@@ -59,10 +60,10 @@ CREATE TEMP TABLE trace_common (
     U&"\FEFFtimestamp" text, campaign text, batch text, code text, tbl_speed text, fom text,
     main_comp text, tbl_fill text, "SREL" text, pre_comp text, produced text, waste text,
     cyl_main text, cyl_pre text, stiffness text, ejection text, sample_seq text,
-    source_type text, chipping_reject_qty_interval text, record_type text, role text,
+    source_type text, reject_qty_interval text, record_type text, role text,
     handling text, temp_c text, rh_pct text, wait_min text, open_min text,
     initial_moisture_pct text, feed_moisture_pct text, trial_peak_ejection_n text,
-    trial_chipped text, trial_examined text, comparison_id text, outdoor_rh_pct text
+    comparison_id text, outdoor_rh_pct text
 ) ON COMMIT DROP;
 CREATE TEMP TABLE trace_container (
     container_id text, feed_until text, moisture_sample_at text, min_transit_run_min text,
@@ -134,7 +135,7 @@ SELECT t.batch, t.code, t.campaign, (raw->>'sample_seq')::integer AS sample_seq,
        pg_temp.num(raw->>'SREL')::numeric(12,4) AS srel,
        pg_temp.num(raw->>'produced')::integer AS produced,
        pg_temp.num(raw->>'waste')::integer AS waste,
-       pg_temp.num(raw->>'chipping_reject_qty_interval')::integer AS chipped,
+       pg_temp.num(raw->>'reject_qty_interval')::integer AS rejected,
        t.raw
 FROM trace t JOIN seed_spec USING (batch) WHERE t.record_type = 'tableting';
 
@@ -165,7 +166,7 @@ BEGIN
             WHEN no_production THEN '제품 코드·캠페인이 같은 생산 행이 없습니다'
             WHEN sample_seq <> expected_seq THEN '타정 순번이 연속되지 않습니다'
             WHEN observed_at IS NULL OR observed_at < previous_at THEN '관측 시각이 없거나 이전 순번보다 이릅니다'
-            WHEN chipped IS NULL OR chipped < 0 THEN '구간 깨짐 수량이 없거나 음수입니다'
+            WHEN rejected IS NULL OR rejected < 0 THEN '구간 선별 불량 수량이 없거나 음수입니다'
             WHEN produced IS NULL OR produced < coalesce(prior_produced, 0) THEN '누적 생산량이 없거나 줄었습니다'
             WHEN waste IS NULL OR waste < coalesce(prior_waste, 0) THEN '누적 폐기량이 없거나 줄었습니다'
             WHEN ARRAY[tbl_speed, fom, main_comp, pre_comp, tbl_fill, main_cyl_height, pre_cyl_height,
@@ -201,7 +202,7 @@ BEGIN
 END $$;
 
 -- ── CSV에서 계산하는 값 ───────────────────────────────────────────────────────
--- 구간별 깨짐은 더하고, 생산·폐기는 누적값이라 마지막 관측을 쓴다.
+-- 구간별 선별 불량은 더하고, 생산·폐기는 누적값이라 마지막 관측을 쓴다.
 -- 수율 하한은 제품 13만 CSV에 있다. 제품 17은 717 보고서의 95.0%다.
 CREATE TEMP TABLE batch ON COMMIT DROP AS
 SELECT s.*, round(100.0 * s.good_qty / s.batch_size, 3) AS yield_pct,
@@ -209,8 +210,8 @@ SELECT s.*, round(100.0 * s.good_qty / s.batch_size, 3) AS yield_pct,
        p.raw->>'source_type' AS source_type, NULL::integer AS order_id
 FROM (
     SELECT batch, code, campaign, min(observed_at) AS first_at, max(observed_at) AS last_at,
-           sum(chipped) AS chipped, max(waste) AS waste,
-           max(produced) + max(waste) AS batch_size, max(produced) - sum(chipped) AS good_qty
+           sum(rejected) AS rejected, max(waste) AS waste,
+           max(produced) + max(waste) AS batch_size, max(produced) - sum(rejected) AS good_qty
     FROM sample GROUP BY batch, code, campaign
 ) s JOIN trace p USING (batch) WHERE p.record_type = 'production';
 ALTER TABLE batch ADD PRIMARY KEY (batch);
@@ -273,12 +274,17 @@ SELECT code, '테스트 제품 ' || code, '정제', '적재 검증용' FROM (SEL
 INSERT INTO product_standard (product_id, indications, dosage_admin, standard_batch_size, batch_size_unit, written_date)
 SELECT DISTINCT p.product_id, '테스트', '테스트', b.batch_size, '정', DATE '2020-01-01'
 FROM batch b JOIN product p ON p.product_code = b.code ORDER BY p.product_id;
--- 제품 17의 144는 끝난 캠페인, 제품 13의 920013은 운영 중인 캠페인이다 (수율 대시보드는 운영 중만 보여 준다).
+-- CSV의 캠페인(144·920013)과 과거 배치(704~715·838~849)가 속한 바로 앞 캠페인(143·920012).
+-- 앞 캠페인과 제품 17의 144는 끝났고, 제품 13의 920013만 운영 중이다 (수율 대시보드는 운영 중만 보여 준다).
 INSERT INTO campaign (campaign_no, status)
-SELECT campaign, CASE campaign WHEN '144' THEN '종료' ELSE '운영 중' END
-FROM (SELECT DISTINCT campaign FROM batch) c ORDER BY campaign;
+SELECT campaign_no, status FROM (
+    SELECT DISTINCT campaign AS campaign_no, CASE campaign WHEN '144' THEN '종료' ELSE '운영 중' END AS status
+    FROM batch
+    UNION ALL
+    SELECT DISTINCT (campaign::bigint - 1)::text, '종료' FROM batch WHERE batch IN ('850','716')
+) c ORDER BY campaign_no;
 INSERT INTO ipc_item (item_code, item_name, unit, process_id)
-VALUES ('powder_interval_chipped','타정 구간별 깨짐 수량','정',1),
+VALUES ('powder_tableting_raw','타정 관측 원본',NULL,1),
        ('powder_container_moisture','용기 투입 시 수분','%',1),
        ('powder_container_open','용기 개방 시간','분',1),
        ('powder_container_wait','용기 대기 시간','분',1),
@@ -288,14 +294,8 @@ VALUES ('powder_interval_chipped','타정 구간별 깨짐 수량','정',1),
        ('powder_production','타정 생산 조건 기록',NULL,1),
        ('powder_trial_open_moisture','시험 개방 대기 수분','%',1),
        ('powder_trial_open_peak_ejection','시험 개방 대기 최대 배출력','N',1),
-       ('powder_trial_open_chipped','시험 개방 대기 치핑 수량','정',1),
-       ('powder_trial_open_examined','시험 개방 대기 검사 수량','정',1),
-       ('powder_trial_open_chip_rate','시험 개방 대기 치핑률','%',1),
        ('powder_trial_closed_moisture','시험 밀폐 대기 수분','%',1),
-       ('powder_trial_closed_peak_ejection','시험 밀폐 대기 최대 배출력','N',1),
-       ('powder_trial_closed_chipped','시험 밀폐 대기 치핑 수량','정',1),
-       ('powder_trial_closed_examined','시험 밀폐 대기 검사 수량','정',1),
-       ('powder_trial_closed_chip_rate','시험 밀폐 대기 치핑률','%',1);
+       ('powder_trial_closed_peak_ejection','시험 밀폐 대기 최대 배출력','N',1);
 
 -- ── 배치 716·717·718·850 ─────────────────────────────────────────────────────
 WITH orders AS (
@@ -318,10 +318,10 @@ SELECT order_id, :engineer_id, last_at::date, yield_pct FROM batch ORDER BY orde
 INSERT INTO br_step (order_id, step_no, operator_id, verifier_id, work_desc, actual_output, yield_pct,
                      work_start, work_end, yield_basis_qty, yield_basis_unit, yield_basis_type, yield_out_reason,
                      startup_waste_count, startup_waste_source, reject_count)
-SELECT b.order_id, 3, :engineer_id, :qa_id, '타정 및 깨짐 선별', b.good_qty, b.yield_pct,
+SELECT b.order_id, 3, :engineer_id, :qa_id, '타정 및 외관 선별', b.good_qty, b.yield_pct,
        b.first_at, b.last_at, b.batch_size, '정', '제조지시 수량',
-       CASE WHEN b.yield_pct < b.lower_limit THEN '깨짐 선별 후 수율 하한 미달' END,
-       u.startup_waste_count, format('data/csv/%s_powder_trace.csv · waste', b.code), b.chipped
+       CASE WHEN b.yield_pct < b.lower_limit THEN '선별 불량 폐기 후 수율 하한 미달' END,
+       u.startup_waste_count, format('data/csv/%s_powder_trace.csv · waste', b.code), b.rejected
 FROM batch b JOIN setup u USING (batch);
 -- 칭량·혼합은 타정 전, 코팅·포장은 타정 뒤에 했다. 717은 출하를 승인해 종결한 뒤다.
 INSERT INTO br_step (order_id, step_no, operator_id, verifier_id, work_desc, work_start, work_end)
@@ -350,7 +350,7 @@ INSERT INTO br_step_loss (loss_seq, step_no, order_id, loss_type, loss_qty, loss
 SELECT v.loss_seq, 3, b.order_id, v.loss_type, v.qty, '정', 'STEP_TOTAL',
        format('data/csv/%s_powder_trace.csv · %s', b.code, v.csv_column)
 FROM batch b CROSS JOIN LATERAL (VALUES
-    (1, '깨짐', b.chipped, 'chipping_reject_qty_interval'),
+    (1, '선별 불량', b.rejected, 'reject_qty_interval'),
     (2, '기타 폐기', b.waste, 'waste')
 ) v(loss_seq, loss_type, qty, csv_column);
 
@@ -394,9 +394,10 @@ CROSS JOIN LATERAL (
 INSERT INTO br_ipc_result (order_id, step_no, test_seq, ipc_item_id, measured_value, tested_at, result_text)
 SELECT b.order_id, 3, r.test_seq, i.ipc_item_id, r.measured_value, r.tested_at, r.detail::text
 FROM (
-    -- 구간별 깨짐 (관측마다 1건). 상세에 CSV 행 전체가 들어간다.
-    SELECT batch, sample_seq AS test_seq, 'powder_interval_chipped' AS item_code,
-           chipped::numeric AS measured_value, observed_at AS tested_at, raw AS detail
+    -- 타정 관측 원본 (관측마다 1건). 측정값 없이 상세에 CSV 행 전체가 들어간다.
+    -- 선별 불량 수량은 수율·손실 계산에만 쓰고 분석 변수(IPC 측정값)로 넣지 않는다.
+    SELECT batch, sample_seq AS test_seq, 'powder_tableting_raw' AS item_code,
+           NULL::numeric AS measured_value, observed_at AS tested_at, raw AS detail
     FROM sample
     UNION ALL
     -- 생산 행. 측정값이 아니라 조건 기록이라 상세만 남긴다.
@@ -430,10 +431,7 @@ FROM (
     SELECT '717', 1, 'powder_trial_' || t.handling || '_' || v.metric, v.measured_value, t.observed_at, t.raw
     FROM trace t CROSS JOIN LATERAL (VALUES
         ('moisture', pg_temp.num(raw->>'feed_moisture_pct')),
-        ('peak_ejection', pg_temp.num(raw->>'trial_peak_ejection_n')),
-        ('chipped', pg_temp.num(raw->>'trial_chipped')),
-        ('examined', pg_temp.num(raw->>'trial_examined')),
-        ('chip_rate', round(100 * pg_temp.num(raw->>'trial_chipped') / nullif(pg_temp.num(raw->>'trial_examined'), 0), 3))
+        ('peak_ejection', pg_temp.num(raw->>'trial_peak_ejection_n'))
     ) v(metric, measured_value)
     WHERE t.record_type = 'trial' AND t.code = '17' AND v.measured_value IS NOT NULL
 ) r JOIN batch b USING (batch) JOIN ipc_item i USING (item_code);
@@ -469,10 +467,10 @@ BEGIN
         (SELECT p.yield_pct FROM br_step p JOIN manufacturing_order q USING (order_id)
          WHERE q.batch_no = '716' AND p.step_no = 3),
         'COUNT', m.yield_lower_limit, m.yield_upper_limit,
-        '타정 투입부터 외관 선별 완료까지. 양품 94,217정 + 치핑 폐기 4,783정 + 기타 폐기 1,000정 = 투입 기준 100,000정',
-        '선별 전 생산량 99,000정 중 4,783정을 치핑으로 폐기해 타정 수율이 94.217%로 하한 95.000%에 0.783%p 미달했다. 11:20~12:50 구간에 치핑 폐기 4,300정이 집중됐고 이 구간의 최대 배출력은 295.7 N이었다.',
-        '금형 배출 직후, 이송부 접촉 전에 정제 모서리 치핑이 관찰됐다.',
-        '모서리 치핑에 따른 양품 감소를 확인했다. 원인은 RCA에서 조사한다.',
+        '타정 투입부터 외관 선별 완료까지. 양품 94,217정 + 선별 불량 폐기 4,783정 + 기타 폐기 1,000정 = 투입 기준 100,000정',
+        '선별 전 생산량 99,000정 중 4,783정을 외관 선별에서 불량으로 폐기해 타정 수율이 94.217%로 하한 95.000%에 0.783%p 미달했다. 11:20~12:50 구간에 선별 불량 폐기 4,300정이 집중됐고 이 구간의 최대 배출력은 295.7 N이었다.',
+        '금형 배출 직후, 이송부 접촉 전에 정제 외관 불량이 관찰됐다.',
+        '외관 불량 선별에 따른 양품 감소를 확인했다. 원인은 RCA에서 조사한다.',
         '배치 717 출하 보류. 후속 배치 718에 밀폐 대기·이송을 적용해 개방 노출을 3분으로 줄였다.',
         '2020-08-26 17:15', '2020-08-26 17:30', true, o.engineer_id, '출하 보류 및 격리',
         o.engineer_id, '2020-08-26 17:40', '2020-09-08 11:00'
@@ -488,38 +486,38 @@ BEGIN
     ) VALUES (
         'RCA-SIM-17-717', '타정 공정팀', '2020-08-27 09:00', '2020-08-28 15:00',
         '캠페인 144에서 직전 배치 716을 기준으로 사건 배치 717(2020-08-26 10:08~17:12)을 조사했다. 배치 718은 밀폐 대기 적용 후 효과 확인에 사용했다.',
-        '금형에서 정제가 배출된 직후, 이송부에 닿기 전에 모서리 치핑이 관찰됐다. 11:20~12:50 구간에서 최대 배출력 295.7 N과 치핑 폐기 4,300정이 기록됐고 구간 밖 치핑 폐기는 483정이었다.',
+        '금형에서 정제가 배출된 직후, 이송부에 닿기 전에 정제 외관 불량이 관찰됐다. 11:20~12:50 구간에서 최대 배출력 295.7 N과 선별 불량 폐기 4,300정이 기록됐고 구간 밖 선별 불량 폐기는 483정이었다.',
         '배출력 상승은 금형 배출 시점의 공정 신호였다. 금형 결함과 작업자 설정 변경을 확인할 기록은 없었다. 주성분 로트는 배치 716과 같았고, 선별 수량의 합은 투입 기준 수량과 일치했다. 배치 717과 718의 상대습도는 모두 58%로 습도 자체의 독립 효과는 평가하지 않았다.',
         E'타정 기록: 배치 716·717·718\n용기 투입 시 수분: 717-A~717-E\n개방·밀폐 비교시험 P17-OPEN-CLOSED-01\n발생보고서 INC-SIM-17-717',
-        E'① 수율 하한 미달: 치핑으로 4,783정을 선별 폐기해 양품이 94,217정으로 줄었다.\n② 손실 집중: 배출력이 상승한 11:20~12:50 구간에 치핑 폐기 4,300정이 집중됐다.\n③ 배출 조건: 비교시험에서 투입 수분이 높은 개방 조건의 배출력과 치핑률이 높았다.\n④ 수분 증가: 개방 대기한 용기 B·C의 수분이 3.0%에서 3.60%·4.06%로 높아졌다. 밀폐 용기는 3.09~3.12%였다.\n⑤ 작업 절차: 대기 절차가 개방을 허용해 분말이 최대 64분간 노출됐다.',
+        E'① 수율 하한 미달: 외관 선별에서 4,783정을 불량으로 폐기해 양품이 94,217정으로 줄었다.\n② 손실 집중: 배출력이 상승한 11:20~12:50 구간에 선별 불량 폐기 4,300정이 집중됐다.\n③ 배출 조건: 비교시험에서 투입 수분이 높은 개방 조건의 최대 배출력이 높았다.\n④ 수분 증가: 개방 대기한 용기 B·C의 수분이 3.0%에서 3.60%·4.06%로 높아졌다. 밀폐 용기는 3.09~3.12%였다.\n⑤ 작업 절차: 대기 절차가 개방을 허용해 분말이 최대 64분간 노출됐다.',
         '비교시험은 조건별 한 회이며 조치 효과는 후속 배치 한 건에서 확인했다.',
         inc.incident_id, inc.engineer_id, '2020-08-28 15:00'
     ) RETURNING rca_id INTO rca;
 
     INSERT INTO rca_hypothesis (rca_id, hypothesis_code, category_6m, title, hypothesis_text, key_value, review_status, priority, rationale)
-    VALUES (rca, 'H1', '방법', '혼합분말 개방 대기', '개방 대기 중 혼합분말이 흡습해 배출력과 치핑이 증가했다.', '64분', '채택', 1,
-            '대기 방식만 달리한 비교시험에서 개방 조건의 치핑률이 4.4%p 높았고, 밀폐 대기를 적용한 718에서 수율이 회복됐다.')
+    VALUES (rca, 'H1', '방법', '혼합분말 개방 대기', '개방 대기 중 혼합분말이 흡습해 배출력과 선별 불량이 증가했다.', '64분', '채택', 1,
+            '대기 방식만 달리한 비교시험에서 개방 조건의 수분이 0.5%p, 최대 배출력이 75 N 높았고, 밀폐 대기를 적용한 718에서 수율이 회복됐다.')
     RETURNING hypothesis_id INTO h1;
     INSERT INTO rca_hypothesis (rca_id, hypothesis_code, category_6m, title, hypothesis_text, key_value, review_status, priority, rationale)
     VALUES
-        (rca, 'H2', '환경', '작업실 습도 상승', '작업실 상대습도가 높아 치핑이 증가했다.', '58%', '보류', 2,
+        (rca, 'H2', '환경', '작업실 습도 상승', '작업실 상대습도가 높아 선별 불량이 증가했다.', '58%', '보류', 2,
          '717과 718의 상대습도가 모두 58%인데 718은 정상이었다. 습도 자체의 독립 효과는 평가하지 않았다.'),
         (rca, 'H3', '설비', '금형 결함', '금형 결함으로 배출력이 상승했다.', '295.7N', '보류', 3,
          '배출력 상승은 확인했으나 금형 결함을 확인할 기록이 없다.'),
-        (rca, 'H4', '인력', '작업자 설정 변경', '작업자가 타정 설정을 바꿔 치핑이 증가했다.', NULL, '미확인', 4,
+        (rca, 'H4', '인력', '작업자 설정 변경', '작업자가 타정 설정을 바꿔 선별 불량이 증가했다.', NULL, '미확인', 4,
          '설정 변경을 확인할 기록이 없다.'),
-        (rca, 'H5', '자재', '원료 로트 차이', '원료 로트가 달라 치핑이 증가했다.', NULL, '기각', 5,
+        (rca, 'H5', '자재', '원료 로트 차이', '원료 로트가 달라 선별 불량이 증가했다.', NULL, '기각', 5,
          '배치 716과 같은 주성분 로트를 사용했다.'),
         (rca, 'H6', '측정', '선별 수량 집계 오류', '선별 수량을 잘못 집계해 수율이 낮게 계산됐다.', NULL, '기각', 6,
-         '양품·치핑 폐기·기타 폐기의 합이 투입 기준 100,000정과 일치한다.');
+         '양품·선별 불량 폐기·기타 폐기의 합이 투입 기준 100,000정과 일치한다.');
 
     INSERT INTO rca_five_why (hypothesis_id, rca_id, why_seq, question, answer, confirmation, evidence) VALUES
-        (h1, rca, 1, '왜 수율이 하한에 미달했나', '치핑으로 4,783정을 선별 폐기해 양품이 94,217정으로 줄었다.', '확인',
-         '[{"kind":"record","summary":"717 타정 수율 94.217%, 하한 95.000%, 치핑 폐기 4,783정","batches":["717"],"variables":["yield_pct"]}]'),
-        (h1, rca, 2, '왜 치핑이 늘었나', '배출력이 상승한 11:20~12:50 구간에 치핑 폐기 4,300정이 집중됐다.', '확인',
+        (h1, rca, 1, '왜 수율이 하한에 미달했나', '외관 선별에서 4,783정을 불량으로 폐기해 양품이 94,217정으로 줄었다.', '확인',
+         '[{"kind":"record","summary":"717 타정 수율 94.217%, 하한 95.000%, 선별 불량 폐기 4,783정","batches":["717"],"variables":["yield_pct"]}]'),
+        (h1, rca, 2, '왜 선별 불량이 늘었나', '배출력이 상승한 11:20~12:50 구간에 선별 불량 폐기 4,300정이 집중됐다.', '확인',
          '[{"kind":"record","summary":"717 최대 배출력 295.7 N, 716 최대 155 N","batches":["717","716"],"variables":["ejection_max"]}]'),
-        (h1, rca, 3, '왜 배출력이 상승했나', '투입 수분이 높은 분말에서 배출력과 치핑률이 높았다.', '확인',
-         '[{"kind":"record","summary":"비교시험 개방/밀폐: 수분 3.6%/3.1%, 최대 배출력 228/153 N, 치핑 50/6정(각 1,000정)","batches":["717"]}]'),
+        (h1, rca, 3, '왜 배출력이 상승했나', '투입 수분이 높은 분말에서 최대 배출력이 높았다.', '확인',
+         '[{"kind":"record","summary":"비교시험 개방/밀폐: 수분 3.6%/3.1%, 최대 배출력 228/153 N","batches":["717"]}]'),
         (h1, rca, 4, '왜 분말 수분이 높아졌나', '용기 B는 25분, C는 64분 개방 대기해 수분이 3.60%, 4.06%로 높아졌다.', '확인',
          '[{"kind":"record","summary":"개방 용기 B 3.60%, C 4.06%, 밀폐 용기 A·D·E 3.09~3.12%","batches":["717"],"variables":["ipc_powder_container_moisture"]}]'),
         (h1, rca, 5, '왜 분말을 개방해 두었나', '대기 절차가 개방을 허용했다.', '추정',
@@ -527,8 +525,8 @@ BEGIN
 
     INSERT INTO rca_root_cause (cause_no, rca_id, category_6m, cause_desc, adoption_evidence, hypothesis_id)
     VALUES (1, rca, '방법',
-        '개방 대기 중 혼합분말이 흡습해 타정 시 배출력이 상승하고 모서리 치핑이 증가하여 수율이 낮아졌다.',
-        '대기 방식만 달리한 비교에서 개방 조건의 치핑률은 5.0%로 밀폐 조건 0.6%보다 4.4%p 높았다. 같은 온습도와 전체 대기시간에서 개방 노출을 3분으로 줄인 배치 718은 최대 배출력 155 N, 치핑 폐기 700정, 타정 수율 98.300%였다.',
+        '개방 대기 중 혼합분말이 흡습해 타정 시 배출력이 상승하고 선별 불량이 증가하여 수율이 낮아졌다.',
+        '대기 방식만 달리한 비교에서 개방 조건의 투입 수분은 3.6%로 밀폐 조건 3.1%보다 높았고 최대 배출력은 228 N으로 153 N보다 높았다. 같은 온습도와 전체 대기시간에서 개방 노출을 3분으로 줄인 배치 718은 최대 배출력 155 N, 선별 불량 폐기 700정, 타정 수율 98.300%였다.',
         h1);
 
     INSERT INTO rca_data_source (rca_id, source_system, data_item, data_detail, category_6m, current_value, usual_value, factor_order, related_causes, variable_name)
@@ -536,8 +534,8 @@ BEGIN
         (rca, 'MES', '최대 배출력', '배치 717과 직전 배치 716의 타정 기록', '설비', '295.7N', '155N', 1, 'R1', 'ejection_max'),
         (rca, 'LIMS', '용기 투입 시 수분', '용기 A~E 평균. 개방 용기 B 3.60%, C 4.06%. 평소 값은 배치 716의 투입 전 수분', '방법', '3.39%', '3.1%', 2, 'R1', 'ipc_powder_container_moisture'),
         (rca, 'LIMS', '작업실 상대습도', '배치 717과 직전 배치 716의 작업실 기록', '환경', '58%', '45%', 3, '보류', 'ipc_powder_room_rh'),
-        (rca, 'LIMS', '개방 대기 치핑률', '비교시험 P17-OPEN-CLOSED-01. 이번 값은 개방, 평소 값은 밀폐 조건', '방법', '5%', '0.6%', NULL, 'R1', NULL),
-        (rca, 'MES', '치핑 폐기', '배치 717과 직전 배치 716의 선별 기록', '측정', '4783정', '600정', NULL, 'R1', NULL),
+        (rca, 'LIMS', '개방 대기 투입 수분', '비교시험 P17-OPEN-CLOSED-01. 이번 값은 개방, 평소 값은 밀폐 조건', '방법', '3.6%', '3.1%', NULL, 'R1', NULL),
+        (rca, 'MES', '선별 불량 폐기', '배치 717과 직전 배치 716의 선별 기록', '측정', '4783정', '600정', NULL, 'R1', NULL),
         (rca, 'MES', '주성분 로트', '배치 716·717이 같은 로트 사용', '자재', 'DEMO-17-API-01', 'DEMO-17-API-01', NULL, '기각', NULL),
         (rca, 'MES', '타정 설정 변경', '설정 변경을 확인할 기록 없음', '인력', '기록 없음', NULL, NULL, '미확인', NULL);
 
@@ -558,58 +556,64 @@ BEGIN
         execution_evidence, remark, evaluated_at, eval_result, effectiveness, judgment_basis, assignee_id
     ) VALUES
         ('시정조치', 1, rca,
-         '개방 대기 중 혼합분말이 흡습하면 타정 시 모서리 치핑이 늘어 수율이 하한에 미달한다.',
+         '개방 대기 중 혼합분말이 흡습하면 타정 시 선별 불량이 늘어 수율이 하한에 미달한다.',
          '혼합분말을 밀폐 상태로 대기·이송하고 투입 직전에만 개방한다.',
          '제품 17의 혼합분말 대기·이송부터 타정 투입까지', '타정 공정팀', '2020-09-04',
-         '배치 717과 718의 최대 배출력, 치핑 폐기량, 타정 수율 비교', '조치 적용 후 첫 배치 718',
+         '배치 717과 718의 최대 배출력, 선별 불량 폐기량, 타정 수율 비교', '조치 적용 후 첫 배치 718',
          '조치 적용 후 첫 생산 배치', '타정 수율 95.0% 이상', '완료', '2020-08-31', '2020-08-27',
          E'배치 718 타정 기록\n배치 718 분말 대기 기록 (개방 노출 3분)',
          '초기 조치로 배치 718에 먼저 적용하고 CAPA 계획에 반영했다.', '2020-09-07 14:00',
-         '개방 노출은 최대 64분에서 3분, 최대 배출력은 295.7 N에서 155 N, 치핑 폐기는 4,783정에서 700정으로 줄었다. 타정 수율은 94.217%에서 98.300%로 4.083%p 회복됐다.',
+         '개방 노출은 최대 64분에서 3분, 최대 배출력은 295.7 N에서 155 N, 선별 불량 폐기는 4,783정에서 700정으로 줄었다. 타정 수율은 94.217%에서 98.300%로 4.083%p 회복됐다.',
          '유효', '배치 718의 타정 수율이 하한 95.0%를 충족했다. 후속 배치 한 건에 근거한 평가다.', inc.engineer_id),
         ('예방조치', 1, rca,
          '개방 노출시간과 투입 직전 수분을 기록하지 않으면 같은 흡습을 미리 찾지 못한다.',
-         '제조기록에 개방 노출시간과 타정 투입 직전 분말 수분을 기록하는 항목을 두고, 이후 배치의 치핑 폐기량과 타정 수율을 추적한다.',
+         '제조기록에 개방 노출시간과 타정 투입 직전 분말 수분을 기록하는 항목을 두고, 이후 배치의 선별 불량 폐기량과 타정 수율을 추적한다.',
          '제품 17 제조기록', '타정 공정팀', '2020-09-11',
          '개방 노출시간·투입 직전 수분 기록 항목 반영 여부', '제품 17 제조기록 양식', '이후 제품 17 생산 시 배치별 확인',
          '두 항목이 제조기록에 반영됨', '완료', '2020-09-04', '2020-09-04',
          '제품 17 제조기록 개정 (시연)', NULL, '2020-09-07 14:00',
          '제조기록에 두 항목을 반영한 것을 확인했다.', '유효',
-         '예방조치 이행을 확인했다. 장기 재발 여부는 이후 배치의 치핑 폐기량과 수율로 추적한다.', inc.engineer_id);
+         '예방조치 이행을 확인했다. 장기 재발 여부는 이후 배치의 선별 불량 폐기량과 수율로 추적한다.', inc.engineer_id);
     INSERT INTO capa_eval_batch (action_type, cause_no, rca_id, step_no, order_id)
     VALUES ('시정조치', 1, rca, 1, followup_order);
 
     -- 4. 유효성 평가
     INSERT INTO capa_effectiveness_review (capa_id, evidence_summary, review_opinion, overall_judgment, reviewer_id, approved_at, updated_at)
     VALUES (capa,
-        '배치 717과 718을 같은 온도(22 °C), 상대습도(58%), 전체 대기시간(25분)에서 비교했다. 최대 배출력 295.7 N → 155 N, 치핑 폐기 4,783정 → 700정, 타정 수율 94.217% → 98.300%.',
-        '배치 718에서 수율 하한 충족과 치핑 감소를 확인했다. 후속 배치 한 건의 결과이므로 이후 배치를 계속 추적한다.',
+        '배치 717과 718을 같은 온도(22 °C), 상대습도(58%), 전체 대기시간(25분)에서 비교했다. 최대 배출력 295.7 N → 155 N, 선별 불량 폐기 4,783정 → 700정, 타정 수율 94.217% → 98.300%.',
+        '배치 718에서 수율 하한 충족과 선별 불량 감소를 확인했다. 후속 배치 한 건의 결과이므로 이후 배치를 계속 추적한다.',
         '효과적', inc.qa_id, '2020-09-07 14:00', '2020-09-07 14:00');
 
     -- 5. 완료보고서
     INSERT INTO completion_report (completion_no, written_at, final_disposition, qa_review_comment, qa_approved_at, incident_id, writer_id, qa_approver_id)
     VALUES ('CR-SIM-17-717', '2020-09-08 10:00', '출하 승인',
-        '개방 대기 중 혼합분말의 흡습을 근본원인으로 확인했다. 시정·예방조치 이행과 배치 718의 수율 회복을 확인했으며, 치핑을 선별한 양품의 출하와 사건 종결을 승인한다.',
+        '개방 대기 중 혼합분말의 흡습을 근본원인으로 확인했다. 시정·예방조치 이행과 배치 718의 수율 회복을 확인했으며, 불량을 선별한 양품의 출하와 사건 종결을 승인한다.',
         '2020-09-08 11:00', inc.incident_id, inc.qa_id, inc.qa_id);
 END
 $closed$;
 
 -- ── 통계 비교용 과거 배치 ─────────────────────────────────────────────────────
 -- 정상 배치 850·716마다 앞선 배치 12개(838~849, 704~715)를 기준 배치 값에 작은 편차를 더해 만든다.
+-- 과거 배치는 기준 배치의 바로 앞 캠페인(920012, 143)에 속한다.
 -- 편차는 배치 번호로 정해지는 -1~1 값이라 다시 만들어도 같다. 작업 내용에 '(합성 이력)'을 붙여 구별한다.
 -- 타정 기록·손실·로트·사건은 만들지 않고 수율, 타정 요약, IPC 평균만 넣는다.
+-- 배치마다 흡습 노출 정도 h(0~1)를 둔다. h가 클수록 작업실·외기 습도, 용기 개방·대기 시간, 투입 수분이
+-- 높고 타정 수율이 낮다 (모두 하한 95% 이상). h = 0이면 기준 배치(850·716)와 같은 수율이라 기준 배치도
+-- 이 경향 위에 놓인다. 그 밖의 값은 서로 관계없는 작은 편차다.
 CREATE FUNCTION pg_temp.noise(text) RETURNS numeric LANGUAGE sql IMMUTABLE AS
 $$ SELECT (hashtextextended($1, 0) % 2001) / 2000.0 $$;
 
 CREATE TEMP TABLE history ON COMMIT DROP AS
-SELECT (b.batch::integer - g)::text AS batch_no, b.order_id AS base_order, b.first_at AS base_start, b.batch_size,
+SELECT (b.batch::integer - g)::text AS batch_no, b.order_id AS base_order, (b.campaign::bigint - 1)::text AS campaign_no,
+       b.first_at AS base_start, b.batch_size,
        x.start_at, x.start_at + (b.last_at - b.first_at) AS end_at,
-       round(b.yield_pct + pg_temp.noise((b.batch::integer - g)::text || 'yield') * 0.6, 3) AS yield_pct,
-       NULL::integer AS order_id
+       round(b.yield_pct - 1.0 * x.h + 0.1 * pg_temp.noise((b.batch::integer - g)::text || 'yield'), 3) AS yield_pct,
+       x.h, NULL::integer AS order_id
 FROM batch b CROSS JOIN generate_series(1, 12) g
 CROSS JOIN LATERAL (
     SELECT b.first_at - make_interval(days => g)
-           + make_interval(mins => round(pg_temp.noise((b.batch::integer - g)::text || 'start') * 120)::integer) AS start_at
+           + make_interval(mins => round(pg_temp.noise((b.batch::integer - g)::text || 'start') * 120)::integer) AS start_at,
+           (pg_temp.noise((b.batch::integer - g)::text || 'humid') + 1) / 2 AS h
 ) x
 WHERE b.batch IN ('850','716');
 
@@ -617,9 +621,10 @@ WITH inserted AS (
     INSERT INTO manufacturing_order
         (batch_no, campaign_id, ps_id, batch_size, batch_size_unit, source_type, instructor_id, instructed_date,
          engineer_id, qa_id)
-    SELECT h.batch_no, o.campaign_id, o.ps_id, o.batch_size, o.batch_size_unit, o.source_type, o.instructor_id,
+    SELECT h.batch_no, c.campaign_id, o.ps_id, o.batch_size, o.batch_size_unit, o.source_type, o.instructor_id,
            h.start_at::date - 1, o.engineer_id, o.qa_id
     FROM history h JOIN manufacturing_order o ON o.order_id = h.base_order
+    JOIN campaign c ON c.campaign_no = h.campaign_no
     ORDER BY h.batch_no
     RETURNING batch_no, order_id
 )
@@ -632,7 +637,7 @@ INSERT INTO batch_record (order_id, recorder_id, mfg_date, batch_yield)
 SELECT order_id, :engineer_id, end_at::date, round(yield_pct, 2) FROM history ORDER BY order_id;
 INSERT INTO br_step (order_id, step_no, operator_id, verifier_id, work_desc, actual_output, yield_pct,
                      work_start, work_end, yield_basis_qty, yield_basis_unit, yield_basis_type)
-SELECT order_id, 3, :engineer_id, :qa_id, '타정 및 깨짐 선별 (합성 이력)', round(batch_size * yield_pct / 100),
+SELECT order_id, 3, :engineer_id, :qa_id, '타정 및 외관 선별 (합성 이력)', round(batch_size * yield_pct / 100),
        yield_pct, start_at, end_at, batch_size, '정', '제조지시 수량'
 FROM history;
 INSERT INTO br_step (order_id, step_no, operator_id, verifier_id, work_desc, work_start, work_end)
@@ -669,15 +674,23 @@ SELECT h.order_id, 3,
                WHERE extract(isodow FROM d) IN (6,7))
 FROM history h JOIN br_tableting_summary s ON s.order_id = h.base_order AND s.step_no = 3;
 
--- IPC는 기준 배치의 항목별 평균 ±3%다.
+-- IPC는 기준 배치의 항목별 평균에 흡습 노출(h) 연동분 + 작은 편차, 그 밖의 항목은 평균 ±3%다.
 INSERT INTO br_ipc_result (order_id, step_no, test_seq, ipc_item_id, measured_value, tested_at)
 SELECT h.order_id, 3, 1, a.ipc_item_id,
-       round(a.avg_value * (1 + 0.03 * pg_temp.noise(h.batch_no || i.item_code)), 4), h.start_at
+       round(CASE i.item_code
+           WHEN 'powder_room_rh' THEN a.avg_value + 6 * h.h + 0.3 * n.v
+           WHEN 'powder_outdoor_rh' THEN a.avg_value + 5 * h.h + 0.5 * n.v
+           WHEN 'powder_container_wait' THEN a.avg_value + 4 * h.h + 0.2 * n.v
+           WHEN 'powder_container_open' THEN a.avg_value + round(6 * h.h)
+           WHEN 'powder_container_moisture' THEN a.avg_value + 0.15 * h.h + 0.01 * n.v
+           ELSE a.avg_value * (1 + 0.03 * n.v)
+       END, 4), h.start_at
 FROM history h
 JOIN (SELECT order_id, ipc_item_id, avg(measured_value) AS avg_value
       FROM br_ipc_result WHERE measured_value IS NOT NULL GROUP BY order_id, ipc_item_id) a
   ON a.order_id = h.base_order
-JOIN ipc_item i ON i.ipc_item_id = a.ipc_item_id;
+JOIN ipc_item i ON i.ipc_item_id = a.ipc_item_id
+CROSS JOIN LATERAL (SELECT pg_temp.noise(h.batch_no || i.item_code) AS v) n;
 
 COMMIT;
 

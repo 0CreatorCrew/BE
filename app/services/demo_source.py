@@ -32,7 +32,8 @@ LOG_COLUMNS = {
 }
 """br_tableting_log 열 → CSV 열."""
 
-CHIPPED_ITEM = "powder_interval_chipped"
+RAW_ITEM = "powder_tableting_raw"
+"""타정 관측 원본. 측정값 없이 CSV 행 전체를 상세에 남긴다 (분석 변수가 아님)."""
 ROOM_ITEMS = {
     "powder_room_temp": "temp_c",
     "powder_room_rh": "rh_pct",
@@ -60,7 +61,9 @@ class DemoTrace:
     first_at: datetime
     last_at: datetime
     batch_size: int
-    chipped: int
+    rejected: int
+    rejected_samples: list[tuple[datetime, int]]
+    """관측 시각별 선별 불량 수량 (분석 변수가 아니라 수율·초안 문구 계산용)."""
     good_qty: int
     waste: int
     startup_waste: int
@@ -78,13 +81,9 @@ class DemoTrace:
             Decimal("0.001"), ROUND_HALF_UP
         )
 
-    def chipped_between(self, start: datetime, end: datetime) -> int:
-        """그 사이에 관측한 깨짐 수량."""
-        return sum(
-            int(r["measured_value"])
-            for r in self.ipc
-            if r["item_code"] == CHIPPED_ITEM and start <= r["tested_at"] <= end
-        )
+    def rejected_between(self, start: datetime, end: datetime) -> int:
+        """그 사이에 관측한 선별 불량 수량."""
+        return sum(qty for at, qty in self.rejected_samples if start <= at <= end)
 
     @property
     def weekend_run(self) -> bool:
@@ -116,10 +115,13 @@ def read_trace(batch_no: str, *, with_trial: bool, path: Path = TRACE_FILE) -> D
     samples.sort(key=lambda r: int(r["sample_seq"] or 0))
     logs = [_log(row) for row in samples]
     produced, waste = logs[-1]["produced"], logs[-1]["waste"]
-    chipped = sum(int(row["chipping_reject_qty_interval"] or 0) for row in samples)
+    rejected_samples = [
+        (_at(row["timestamp"]), int(row["reject_qty_interval"] or 0)) for row in samples
+    ]
+    rejected = sum(qty for _, qty in rejected_samples)
     main = _main_run_start(logs)
     ipc = [
-        *_chipped_ipc(samples),
+        *_raw_ipc(samples),
         _ipc("powder_production", 1, None, _at(production["timestamp"]), _detail(production)),
         *_container_ipc([*containers, *samples]),
         *_room_ipc(samples),
@@ -132,8 +134,9 @@ def read_trace(batch_no: str, *, with_trial: bool, path: Path = TRACE_FILE) -> D
         first_at=min(r["observed_at"] for r in logs),
         last_at=max(r["observed_at"] for r in logs),
         batch_size=produced + waste,
-        chipped=chipped,
-        good_qty=produced - chipped,
+        rejected=rejected,
+        rejected_samples=rejected_samples,
+        good_qty=produced - rejected,
         waste=waste,
         startup_waste=max((r["waste"] for r in logs[:main]), default=0),
         setup=_setup(logs, main),
@@ -246,16 +249,10 @@ def _ipc(
     }
 
 
-def _chipped_ipc(samples: list[Row]) -> Iterator[dict[str, Any]]:
-    """구간별 깨짐 수량 (관측마다 1건). 상세에 CSV 행 전체가 들어간다."""
+def _raw_ipc(samples: list[Row]) -> Iterator[dict[str, Any]]:
+    """타정 관측 원본 (관측마다 1건). 측정값 없이 상세에 CSV 행 전체가 들어간다."""
     for row in samples:
-        yield _ipc(
-            CHIPPED_ITEM,
-            int(row["sample_seq"] or 0),
-            Decimal(row["chipping_reject_qty_interval"] or 0),
-            _at(row["timestamp"]),
-            _detail(row),
-        )
+        yield _ipc(RAW_ITEM, int(row["sample_seq"] or 0), None, _at(row["timestamp"]), _detail(row))
 
 
 def _container_ipc(rows: list[Row]) -> Iterator[dict[str, Any]]:
@@ -288,18 +285,11 @@ def _room_ipc(samples: list[Row]) -> Iterator[dict[str, Any]]:
 
 
 def _trial_ipc(trials: list[Row]) -> Iterator[dict[str, Any]]:
-    """개방·밀폐 비교시험."""
+    """개방·밀폐 비교시험 (투입 수분·최대 배출력)."""
     for row in trials:
-        chipped, examined = _number(row["trial_chipped"]), _number(row["trial_examined"])
-        rate = None
-        if chipped is not None and examined:
-            rate = round(100 * chipped / examined, 3)
         for metric, value in (
             ("moisture", _number(row["feed_moisture_pct"])),
             ("peak_ejection", _number(row["trial_peak_ejection_n"])),
-            ("chipped", chipped),
-            ("examined", examined),
-            ("chip_rate", rate),
         ):
             if value is not None:
                 code = f"powder_trial_{row['handling']}_{metric}"
