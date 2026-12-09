@@ -5,7 +5,7 @@
 
 - 공정 엔지니어(pro)·품질 담당자(qa) 세션을 따로 연다 (쿠키 분리, 로그인 전환 없음).
 - 순서는 `tests/db/test_demo.py::_close_851`과 같다: 851 삭제·적재 → 발생 승인(RCA) → 발송
-  → RCA 승인(CAPA) → CAPA 승인 → 852 적재 → 조치 CA·PA(유효성 평가) → 평가 승인
+  → RCA 승인(CAPA) → CAPA 승인 → 852 적재 → 조치 수행(CA·PA 한 번에 → 유효성 평가) → 평가 승인
   → CAPA 보고서 승인 → 완료보고서 승인.
 - RCA·CAPA·유효성 평가는 실제 LLM으로 돈다 (수 분). 단계마다 응답을 `--out`에 JSON으로 남기고,
   끝에 프롬프트 목표(유보 문구, 비교시험 값 인용 등)를 PASS/FAIL로 출력한다.
@@ -36,6 +36,8 @@ HEDGES = ("확정할 수", "직접 인과는 확인되지", "직접 인과가 �
 """확인된 원인 고리에 붙으면 안 되는 유보 문구 (RCA `CONFIRMED_CHAIN_RULE`, CAPA `CAUSE_NOTE`)."""
 TRIAL_VALUES = ("3.6", "3.1", "228", "153")
 """851 개방/밀폐 대기 비교시험 값 (수분 %, 최대 배출력 N)."""
+EVALUATION_ALERT = "조치 수행·유효성 평가 완료"
+"""조치 수행 뒤 유효성 평가가 끝나면 두 사람이 받는 알림 (`유효성 평가`의 화면 이름)."""
 ENGINEER_ALERTS, QA_ALERTS = 8, 4
 """종결까지 받는 알림 수 (`tests/db/report_seed.ENGINEER_ALERTS`·`QA_ALERTS`)."""
 
@@ -138,9 +140,14 @@ class Scenario:
         self.log("qa", "CAPA 승인 → CAPA 진행 중")
         await self.call(pro, "POST", f"/demo/batches/{AFTER_BATCH}", expect=(201,))
         self.log("pro", f"{AFTER_BATCH} 적재 (조치 후 배치)")
-        for code in ("CA", "PA"):
-            done = await self.call(pro, "POST", f"/demo/batches/{BATCH}/actions/{code}")
-            self.log("pro", f"{code} 조치 수행", f"평가 시작={done['evaluation_started']}")
+        # 조치 수행은 사건 단위: CA·PA를 한 번에 완료하고 유효성 평가가 바로 시작된다
+        done = await self.call(pro, "POST", f"/demo/capa/{incident_id}/actions")
+        self.save("actions_performed", done)
+        self.log(
+            "pro",
+            "조치 수행 (CA·PA)",
+            f"{', '.join(done['actions'])}, 평가 시작={done['evaluation_started']}",
+        )
         effectiveness = await self.poll(
             "evaluation",
             lambda: self.call(qa, "GET", f"/capa/{incident_id}/effectiveness"),
@@ -242,6 +249,18 @@ def checks(saved: dict[str, Any]) -> list[tuple[str, bool, str]]:
     closed = saved.get("completion")
     if closed:
         add("사건 종결", closed["status"] == "완료", closed["status"])
+    performed = saved.get("actions_performed")
+    if performed:
+        codes = sorted(a[:2] for a in performed["actions"])
+        add("조치 수행 한 번에 CA·PA 완료 + 평가 시작",
+            codes == ["CA", "PA"] and performed["evaluation_started"],
+            f"{performed['actions']}, 평가 시작={performed['evaluation_started']}")  # fmt: skip
+    for who in ("pro", "qa"):
+        items = saved.get(f"notifications_{who}")
+        if items is not None:
+            alerts = [n for n in items if n["type_label"] == EVALUATION_ALERT]
+            add(f"{who} '{EVALUATION_ALERT}' 알림 1건", len(alerts) == 1,
+                alerts[0]["summary"] if alerts else "없음")  # fmt: skip
     for who, expected in (("pro", ENGINEER_ALERTS), ("qa", QA_ALERTS)):
         items = saved.get(f"notifications_{who}")
         if items is not None:
