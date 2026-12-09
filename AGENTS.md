@@ -545,6 +545,8 @@ START → gather(1) → hypothesize(2) ─Send×N→ five_why(3) → relate(4) �
   툴은 playbook의 `자재`·`측정`·`환경`에만 준다 (논문이 습도·수분·부형제만 다룸).
 - 이 배치에서 직접 잰 비교시험 값(개방 대 밀폐 대기 수분·배출력)은 `TRIAL_HINT`로 `자재`·`방법` playbook에 안내한다.
   `get_batch_values`로 읽은 성공 호출이라 흡습 경로의 `확인` 근거가 된다 (논문과 달리).
+- 표현 규칙 `CONFIRMED_CHAIN_RULE`(five_why·consolidate·prioritize·report 프롬프트 공용): 확인 Why로 이어진 고리는
+  '가능성'·'확정할 수 없다' 없이 단정형으로, 확인 못 한 점은 `stop_reason`·`limitations`에 따로. 판정 로직은 그대로다.
 - 판정 가드: 데이터 없음 → 미확인, `채택`은 확인 Why ≥ 1 그리고 점수 ≥ `ADOPT_THRESHOLD`(0.45), 근거 없는 `기각` → 보류.
   점수 가중치는 `scoring.WEIGHTS` (근거 .40, 이탈 .25, 수율 관계 .20, 중요도 .15).
 

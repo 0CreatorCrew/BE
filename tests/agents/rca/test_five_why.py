@@ -207,3 +207,17 @@ def test_format_value() -> None:
     assert format_value(24254, "정") == "24,254정"
     assert format_value(3.51234, "%") == "3.512%"
     assert format_value(None, "분") is None
+
+
+def test_confirmed_chain_rule_reaches_every_text_the_cause_comes_from() -> None:
+    # 유보 문구는 Why 답·원인 서술(CAPA 근본원인)·채택 이유·보고서 네 곳에서 생긴다.
+    rule = prompts.CONFIRMED_CHAIN_RULE
+    texts = [
+        prompts.five_why_system(HYP, 6),
+        prompts.five_why_conclude([]),
+        prompts.consolidate_prompt([]),
+        prompts.prioritize_prompt([], 0.45),
+        prompts.report_prompt({}),
+    ]
+
+    assert all(rule in text for text in texts)
