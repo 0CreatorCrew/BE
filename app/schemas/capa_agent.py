@@ -128,7 +128,8 @@ class ActionDraft(_Draft):
         description="연계 원인 / 위험. 시정조치는 원인 요약, 예방조치는 잠재 위험"
     )
     action_desc: NonEmptyText = Field(
-        description="조치 내용. 대상·실행 시점·남길 기록을 구체적으로"
+        description="조치 내용. 원인을 없애거나 막는 행동(CA)·바꾸는 작업 방식(PA)을 "
+        "대상·실행 시점과 함께 구체적으로"
     )
     scope: NonEmptyText = Field(description="적용 범위. 유사 대상 포함 여부와 제외 근거")
     containment_proposal: str = Field(

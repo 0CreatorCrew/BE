@@ -628,6 +628,15 @@ START → write(초안) → review ─승인→ write(평가 계획) → review 
   표시 문구는 `capa_action`에 복사돼도 사실이어야 하므로 상태("승인 대기")를 말하지 않는다.
 - 유효성 평가 판정은 `EvalFacts` 값을 그대로 쓴다. 틀린 인용·형식은 `DraftRejected` → `feedback`으로 다시 쓰게 한다.
 
+### 프롬프트 방향 (`prompts.py`)
+- 근거는 **사내 SOP 먼저**(`search_sop` — 원인별 CA·PA 작성 기준 표, 작업 절차), KGMP는 규정 보강용.
+- CA = 원인을 지금 없애거나 영향을 막는 **현장 행동**(①②③ 여러 단계 가능), PA = 다음 배치부터 **바꾸는 작업 방식**.
+  **기록 추가만으로 된 조치는 쓰지 않는다** (기록은 행동·작업 방식에 덧붙인다).
+- 채택된 원인의 유보 문구("가능성", "확정할 수 없다")는 조치 대상을 바꿀 이유가 아니다 (`CAUSE_NOTE`). 확인 안 된 점은 rationale에.
+- SOP의 '치핑' = 데이터의 '선별 불량' (`TERMS_NOTE`). SOP 사례 구역은 형식 참고, 인용은 참고 사례로만 (`CASE_NOTE`).
+- 평가 계획은 서버의 결정적 판정 규칙(`EVAL_RULE`, `evaluation.MAX_EVAL_BATCHES`)을 알고 수율 기준을 합격기준에 넣는다.
+  같은 문장이 수치 검증 입력(`evaluation_lines`)이라 그 수치는 Agent 제안 수치가 아니다.
+
 ### 실행 (자동 시작)
 ```
 [RCA 보고서 승인] ─커밋 뒤 on_approved→ start_after_approval → start_auto   (CAPA 보고서 작성 중)
