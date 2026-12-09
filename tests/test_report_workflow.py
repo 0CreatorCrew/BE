@@ -6,6 +6,7 @@ from app.core.exceptions import PermissionDeniedError, ReportConflictError
 from app.main import app
 from app.models.incident import INCIDENT_STATUSES
 from app.schemas.auth import UserProfile
+from app.schemas.incident import DisplayStatus
 from app.services import report_workflow as wf
 
 
@@ -23,6 +24,25 @@ def test_lifecycle_covers_every_db_status() -> None:
     assert len(wf.LIFECYCLE) == len(INCIDENT_STATUSES)
 
 
+def test_display_status_covers_every_db_status_in_order() -> None:
+    """화면 상태 7개는 저장된 상태 9개를 빠짐·겹침 없이 진행 순서대로 묶는다."""
+    assert tuple(wf.DISPLAY_STATUSES) == DisplayStatus.__value__.__args__
+    assert tuple(s for group in wf.DISPLAY_STATUSES.values() for s in group) == wf.LIFECYCLE
+    assert [wf.display_status(s) for s in wf.LIFECYCLE] == [
+        "발생 보고서 검토 중",
+        "발생 보고서 검토 중",
+        "RCA 진행 중",
+        "RCA 보고서 검토 중",
+        "RCA 보고서 검토 중",
+        "CAPA 보고서 검토 중",
+        "CAPA 진행 중",
+        "완료 보고서 검토 중",
+        "완료",
+    ]
+    with pytest.raises(ValueError):
+        wf.display_status("없는 상태")
+
+
 def test_approve_steps_follow_lifecycle_in_order() -> None:
     order = [
         "incident.approve",
@@ -30,11 +50,15 @@ def test_approve_steps_follow_lifecycle_in_order() -> None:
         "rca.approve",
         "capa.approve",
         "effectiveness.approve",
+        "capa.report_approve",
         "completion.approve",
     ]
     assert list(wf.APPROVE_STEPS) == order
     for action in order:
         step = wf.APPROVE_STEPS[action]
+        if action == "capa.report_approve":  # 상태를 바꾸지 않는 승인
+            assert (step.statuses, step.next_status) == ((wf.COMPLETION_WRITING,), None)
+            continue
         assert step.next_status is not None
         assert all(wf.stage_of(step.next_status) > wf.stage_of(s) for s in step.statuses)
     assert wf.APPROVE_STEPS["completion.approve"].next_status == wf.CLOSED

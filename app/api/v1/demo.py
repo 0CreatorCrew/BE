@@ -70,8 +70,8 @@ async def delete_demo_batch(
     summary="시연 CAPA 조치 수행 (CA·PA)",
     description=(
         "CAPA 보고서를 승인한 뒤, 현장 대신 시정조치(CA) 또는 예방조치(PA)를 모두 완료로 기록한다 "
-        "(수행일·수행 증빙). 요청 본문은 없다. CA와 PA가 모두 끝나면 품질 담당자에게 "
-        "`CAPA 수행 완료` 알림을 보내고 CAPA Agent가 유효성 평가 초안을 쓰기 시작한다. "
+        "(수행일·수행 증빙). 요청 본문은 없다. CA와 PA가 모두 끝나면 CAPA Agent가 "
+        "유효성 평가 초안을 쓰기 시작한다. "
         "852를 먼저 적재하면 조치 후 배치로 평가한다."
     ),
     responses={

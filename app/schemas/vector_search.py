@@ -42,3 +42,36 @@ class KgmpSearchHit(BaseModel):
     point_id: int | str
     score: float
     chunk: KgmpChunk
+
+
+REASON_HEADING_SEPARATOR = " · "
+"""`heading` = "제목 · 저자". 저자는 이 구분자 뒤."""
+
+
+class ReasonChunk(BaseModel):
+    """수율 일탈 원인 논문(capa_reason) 청크. 본문은 영어다.
+
+    payload의 `kind`에는 문서 종류가 아니라 **논문 제목**이 들어 있다 (KGMP와 다름).
+    """
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    chunk_id: str = Field(alias="id", description="청크 ID (예: REASON-<파일명>-p1-1)")
+    title: str = Field(alias="kind", description="논문 제목")
+    document_id: str = Field(description="원본 논문 ID (적재 쪽 식별자)")
+    location: str = Field(description="예: PDF 3쪽")
+    heading: str = Field(default="", description="제목 · 저자")
+    source: str = Field(default="", description="원본 PDF 경로 (적재 쪽)")
+    text: str
+    warning: str = ""
+
+    @property
+    def authors(self) -> str:
+        _, sep, authors = self.heading.partition(REASON_HEADING_SEPARATOR)
+        return authors.strip() if sep else ""
+
+
+class ReasonSearchHit(BaseModel):
+    point_id: int | str
+    score: float
+    chunk: ReasonChunk

@@ -98,6 +98,13 @@ class CapaReportResponse(CustomModel):
     updated_at: datetime = Field(description="사건의 최근 갱신 일시 (목록의 updated_at과 같은 값)")
     can_edit: bool
     can_approve: bool = Field(description="작성 완료(승인) — 담당 품질 담당자")
+    can_approve_report: bool = Field(
+        description="CAPA 보고서 승인(`POST /capa/{incident_id}/report/approve`) — "
+        "담당 품질 담당자, '완료보고서 작성 중'이고 아직 승인하지 않음"
+    )
+    report_approved_at: datetime | None = Field(
+        description="CAPA 보고서 승인 일시. 승인 전이면 null"
+    )
     missing_fields: list[str] = Field(description="작성 완료 전에 채워야 하는 칸 중 빈 칸")
     documents: list[ReportDocument]
     sections: CapaReportSections

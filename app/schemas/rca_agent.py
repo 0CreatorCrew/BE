@@ -16,8 +16,8 @@ from app.schemas.investigation import BatchFacts, Category6M, EvidenceRef, Sourc
 type ReviewStatus = Literal["채택", "보류", "기각", "미확인"]
 type Confirmation = Literal["확인", "추정"]
 type EvidenceKind = Literal["stat", "record", "document", "domain"]
-"""stat: 통계 툴 결과, record: 배치 값·기록 조회, document: KGMP 고시,
-domain: 전문지식(툴 근거 없음)."""
+"""stat: 통계 툴 결과, record: 배치 값·기록 조회, document: KGMP 고시·원인 논문,
+domain: 전문지식(툴 근거 없음). 논문 근거(tool = search_literature)는 `확인` 판정에 세지 않는다."""
 type Verdict = Literal["supported", "refuted", "insufficient"]
 
 CATEGORY_ORDER: tuple[Category6M, ...] = ("자재", "방법", "측정", "설비", "인력", "환경")

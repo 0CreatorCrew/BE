@@ -807,10 +807,13 @@ CREATE TABLE capa_plan (
     owner_id INTEGER NOT NULL,
     approver_id INTEGER,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    report_approver_id INTEGER,
+    report_approved_at TIMESTAMP,
     CONSTRAINT capa_plan_pkey PRIMARY KEY (capa_id),
     CONSTRAINT capa_plan_rca_id_fkey FOREIGN KEY (rca_id) REFERENCES rca_report (rca_id),
     CONSTRAINT capa_plan_owner_id_fkey FOREIGN KEY (owner_id) REFERENCES people (person_id),
     CONSTRAINT capa_plan_approver_id_fkey FOREIGN KEY (approver_id) REFERENCES people (person_id),
+    CONSTRAINT capa_plan_report_approver_id_fkey FOREIGN KEY (report_approver_id) REFERENCES people (person_id),
     CONSTRAINT capa_plan_capa_no_key UNIQUE (capa_no),
     CONSTRAINT capa_plan_rca_id_key UNIQUE (rca_id)
 );
@@ -824,6 +827,8 @@ COMMENT ON COLUMN capa_plan.rca_id IS 'RCA ID. UNIQUE: RCA 1건당 CAPA 1건. �
 COMMENT ON COLUMN capa_plan.owner_id IS 'CAPA 책임자 ID';
 COMMENT ON COLUMN capa_plan.approver_id IS '계획 승인자 ID. NULL이면 승인 전';
 COMMENT ON COLUMN capa_plan.updated_at IS '최근 갱신 일시. 수정 시 앱에서 갱신';
+COMMENT ON COLUMN capa_plan.report_approver_id IS 'CAPA 보고서 승인자 ID. 유효성 평가가 끝난 뒤 보고서를 승인한 품질 담당자. 조치 전 계획 승인(approver_id)과 별개. NULL이면 승인 전';
+COMMENT ON COLUMN capa_plan.report_approved_at IS 'CAPA 보고서 승인 일시. NULL이면 승인 전이며 완료보고서를 승인할 수 없다';
 
 -- CAPA 조치
 CREATE TABLE capa_action (
@@ -1230,7 +1235,7 @@ CREATE TABLE notification (
 );
 COMMENT ON TABLE notification IS '알림';
 COMMENT ON COLUMN notification.notification_id IS '알림 ID';
-COMMENT ON COLUMN notification.notification_type IS '알림 유형. 수율 감지: incident_report.incident_type과 같은 값 (수율 이상 / 수율 일탈, → 공정 엔지니어·품질 담당자). 진행: RCA 완료 (→ 공정 엔지니어·품질 담당자) / RCA 보고서 (작성 완료 → 품질 담당자) / CAPA 보고서 (CAPA Agent 작성 완료 → 품질 담당자) / CAPA 수행 완료 (→ 품질 담당자) / 유효성 평가 (CAPA Agent 평가 초안 → 품질 담당자) / 완료 보고서 (유효성 평가 승인 → 품질 담당자). 화면 이름은 API에서 바꿈';
+COMMENT ON COLUMN notification.notification_type IS '알림 유형. 수율 감지: incident_report.incident_type과 같은 값 (수율 이상 / 수율 일탈, → 공정 엔지니어·품질 담당자). 진행, Agent 작업 끝 (→ 공정 엔지니어·품질 담당자): RCA 완료 / CAPA 완료 / 유효성 평가. 진행, 품질 담당자 승인 (→ 공정 엔지니어): RCA 승인 / CAPA 승인 / CAPA 보고서 승인 / 완료보고서 승인. 더 만들지 않음 (저장된 행만): RCA 보고서 / CAPA 보고서 / CAPA 수행 완료 / 완료 보고서. 화면 이름은 API에서 바꿈';
 COMMENT ON COLUMN notification.title IS '제목';
 COMMENT ON COLUMN notification.summary IS '한 줄 설명';
 COMMENT ON COLUMN notification.created_at IS '생성 일시';

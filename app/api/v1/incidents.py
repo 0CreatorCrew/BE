@@ -3,15 +3,25 @@
 목록·카드는 로그인한 사람이 담당(`incident_report.engineer_id` / `qa_id`)인 사건만 다룬다.
 """
 
+from collections.abc import AsyncIterator
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query, status
+from fastapi.responses import StreamingResponse
 
-from app.api import report_docs
-from app.api.deps import CurrentProfileDep, IncidentReportServiceDep, IncidentServiceDep
+from app.api import report_docs, sse
+from app.api.deps import (
+    CurrentProfileDep,
+    IncidentReportServiceDep,
+    IncidentServiceDep,
+    IncidentWatchServiceDep,
+    PersonIdDep,
+)
 from app.schemas.incident import (
+    DisplayStatus,
     IncidentApproveResponse,
     IncidentLifecycleResponse,
+    IncidentListEvent,
     IncidentListResponse,
     IncidentReportResponse,
     IncidentReportUpdate,
@@ -21,6 +31,11 @@ from app.schemas.incident import (
 
 router = APIRouter(prefix="/incidents", tags=["incidents"])
 
+_SSE_RESPONSE = sse.response_doc(
+    "SSE. `event: incidents` / `data: <IncidentListEvent JSON>`. 변화가 없으면 15초마다 `: ping`. "
+    "10분이 지나면 닫히고, EventSource가 재연결하면 이벤트를 다시 1번 받는다."
+)
+
 
 @router.get(
     "",
@@ -28,16 +43,21 @@ router = APIRouter(prefix="/incidents", tags=["incidents"])
     description=(
         "내가 공정 엔지니어 또는 품질 담당자로 지정된 사건만 돌려준다. 행마다 지금 단계 담당자와 "
         "보고서 5종(발생·RCA·CAPA·유효성 평가·완료)의 문서 번호·상태 문구를 포함한다. "
-        "`status`·`incident_type`·`product_code`는 여러 번 줄 수 있다. `pending_only=true`면 "
-        "내 역할이 처리해야 하는 상태만. `q`는 문서 번호(INC·RCA·CAPA·완료)와 배치 번호 검색. "
-        "알 수 없는 상태·유형은 422."
+        "화면에는 `display_status`(7개)를 보여 준다. 저장된 상태 `status`(9개)와 이름이 같아도 "
+        "범위가 다를 수 있다.\n\n"
+        "`display_status`·`status`·`incident_type`·`product_code`는 여러 번 줄 수 있다. "
+        "`pending_only=true`면 내 역할이 처리해야 하는 상태만. 상태 조건을 같이 주면 모두 만족하는 "
+        "사건만. `q`는 문서 번호(INC·RCA·CAPA·완료)와 배치 번호 검색. 알 수 없는 상태·유형은 422."
     ),
     responses=report_docs.responses((401, 422)),
 )
 async def list_incidents(
     profile: CurrentProfileDep,
     service: IncidentServiceDep,
-    status: Annotated[list[str] | None, Query(description="진행 상태 (여러 개)")] = None,
+    display_status: Annotated[
+        list[DisplayStatus] | None, Query(description="화면의 진행 상태 7개 (여러 개)")
+    ] = None,
+    status: Annotated[list[str] | None, Query(description="저장된 진행 상태 9개 (여러 개)")] = None,
     incident_type: Annotated[
         list[str] | None, Query(description="수율 이상 | 수율 일탈 (여러 개)")
     ] = None,
@@ -52,6 +72,7 @@ async def list_incidents(
     return await service.list_incidents(
         profile,
         statuses=status or (),
+        display_statuses=display_status or (),
         incident_types=incident_type or (),
         product_codes=product_code or (),
         pending_only=pending_only,
@@ -76,6 +97,30 @@ async def get_incident_summary(
     profile: CurrentProfileDep, service: IncidentServiceDep
 ) -> IncidentSummaryResponse:
     return await service.summary(profile)
+
+
+@router.get(
+    "/events",
+    summary="보고서 관리 목록 변경 구독 (SSE)",
+    description=(
+        "연결 직후(재연결 포함) 1번, 이후 내 목록이 바뀔 때마다 `incidents` 이벤트를 보낸다. "
+        "사건 생성·삭제와 상태·담당자·문서 등 목록에 보이는 값의 변경이 모두 해당한다. "
+        "이벤트에는 내용이 없다. 받을 때마다 `GET /incidents`와 `GET /incidents/summary`를 "
+        "다시 조회한다."
+    ),
+    response_class=StreamingResponse,
+    responses={**_SSE_RESPONSE, **report_docs.responses((401,))},
+)
+async def stream_incidents(
+    person_id: PersonIdDep, service: IncidentWatchServiceDep
+) -> StreamingResponse:
+    return sse.sse_response(_incident_sse(await service.watch(person_id)))
+
+
+async def _incident_sse(events: AsyncIterator[IncidentListEvent | None]) -> AsyncIterator[str]:
+    yield sse.retry()
+    async for event in events:
+        yield sse.PING if event is None else sse.event(event.type, event)
 
 
 @router.get(

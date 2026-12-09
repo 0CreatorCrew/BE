@@ -8,6 +8,7 @@ START → investigate ⇄ tools → conclude → verify → END
 - conclude: 지금까지의 대화(툴 결과 포함)로 `FiveWhyDraft`를 구조화 출력.
 - verify: 근거 규칙을 결정적으로 적용한다 (`verify_chain`).
   `확인`은 이 루프에서 성공한 툴 호출을 근거로 가리킬 때만 남고, 아니면 `추정`으로 내린다.
+  논문(`search_literature`)은 근거로 붙지만 이 배치의 사실이 아니라 `확인` 판정에는 세지 않는다.
 
 메시지는 서브그래프 안에만 있고 부모 state로 섞이지 않는다.
 """
@@ -31,7 +32,7 @@ from langgraph.prebuilt import ToolNode
 from app.agents.messages import answered_messages, tool_call_log
 from app.agents.rca import prompts
 from app.agents.rca.state import CONTEXT_KEY
-from app.agents.tools import build_investigation_tools, search_regulation
+from app.agents.tools import build_investigation_tools, search_literature, search_regulation
 from app.agents.tools._tooling import as_context
 from app.schemas.investigation import EvidenceRef
 from app.schemas.rca_agent import (
@@ -52,7 +53,9 @@ MAX_TOOL_CALLS_KEY = "rca_max_tool_calls"
 """configurable 키. 가설 하나에서 부를 수 있는 툴 호출 수."""
 
 RECORD_TOOLS = {"get_focus_batch", "get_batch_values", "get_batch_records", "find_batches"}
-DOCUMENT_TOOLS = {"search_regulation"}
+LITERATURE_TOOLS = {"search_literature"}
+"""일반 지식(논문) 근거. document로 붙지만 `확인` 판정·근거 점수에는 세지 않는다."""
+DOCUMENT_TOOLS = {"search_regulation", *LITERATURE_TOOLS}
 TOOL_LABELS = {
     "get_focus_batch": "조사 배치 정보",
     "get_batch_values": "배치 값 비교",
@@ -65,6 +68,11 @@ TOOL_LABELS = {
     "compare_groups": "그룹 비교",
     "rank_factors": "변수 중요도",
 }
+
+
+def confirms(evidence: WhyEvidence) -> bool:
+    """이 근거로 Why를 `확인`할 수 있는가. 전문지식·논문은 이 배치의 사실이 아니다."""
+    return evidence.kind != "domain" and evidence.tool not in LITERATURE_TOOLS
 
 
 class FiveWhyState(TypedDict, total=False):
@@ -132,7 +140,7 @@ def verify_chain(
 
     - evidence의 tool_call_id가 이 루프에서 성공한 툴 호출이면 근거로 인정 (툴 이름·변수·배치 붙임).
     - 없거나 오류였던 호출을 가리키면 전문지식(domain) 근거로 내린다.
-    - 데이터·문서 근거가 하나도 없는 Why는 `추정`.
+    - 데이터·문서 근거가 하나도 없는 Why는 `추정`. 논문 근거만 있어도 `추정` (`confirms`).
     """
     log = tool_call_log(messages)
     whys: list[WhyStep] = []
@@ -144,7 +152,7 @@ def verify_chain(
                 evidence.append(_verified_evidence(ev.summary, call))
             else:
                 evidence.append(WhyEvidence(kind="domain", summary=ev.summary))
-        confirmed = any(e.kind != "domain" for e in evidence)
+        confirmed = any(confirms(e) for e in evidence)
         whys.append(
             WhyStep(
                 seq=i,
@@ -191,7 +199,7 @@ def failed_chain(hypothesis: Hypothesis) -> FiveWhyChain:
 
 
 def build_five_why_graph(model_factory: ModelFactory):
-    tools = [*build_investigation_tools(CONTEXT_KEY), search_regulation]
+    tools = [*build_investigation_tools(CONTEXT_KEY), search_regulation, search_literature]
     tools_by_name = {t.name: t for t in tools}
 
     async def investigate(state: FiveWhyState, config: RunnableConfig) -> dict:

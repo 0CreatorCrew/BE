@@ -21,59 +21,80 @@ type NotificationType = Literal[
     "수율 일탈",
     "수율 이상",
     "RCA 완료",
+    "RCA 승인",
+    "CAPA 완료",
+    "CAPA 승인",
+    "유효성 평가",
+    "CAPA 보고서 승인",
+    "완료보고서 승인",
+    # 더 만들지 않는 유형. 지우면 이미 저장된 알림이 있는 사람의 목록 조회가 실패한다
     "RCA 보고서",
     "CAPA 보고서",
     "CAPA 수행 완료",
-    "유효성 평가",
     "완료 보고서",
 ]
-"""알림 저장값. 수율 감지 2종(→ 공정 엔지니어·품질 담당자) + 진행 알림 6종:
-`RCA 완료`(RCA Agent 분석 끝 → 공정 엔지니어·품질 담당자), `RCA 보고서`(공정 엔지니어가 작성 완료
-→ 품질 담당자), `CAPA 보고서`(CAPA Agent가 만듦 → 품질 담당자), `CAPA 수행 완료`(조치 수행 기록이
-모두 들어옴 → 품질 담당자), `유효성 평가`(CAPA Agent가 평가 초안을 씀 → 품질 담당자),
-`완료 보고서`(품질 담당자가 유효성 평가를 승인 → 품질 담당자)."""
+"""알림 저장값. 수율 감지 2종(→ 공정 엔지니어·품질 담당자) + 진행 알림 7종.
+
+- Agent 작업이 끝나면 공정 엔지니어·품질 담당자: `RCA 완료`, `CAPA 완료`, `유효성 평가`
+- 품질 담당자가 승인하면 공정 엔지니어: `RCA 승인`, `CAPA 승인`(조치 시작),
+  `CAPA 보고서 승인`(유효성 평가 뒤), `완료보고서 승인`(사건 종결)
+"""
 
 TYPE_LABELS: dict[str, str] = {
     "수율 일탈": "수율 일탈",
     "수율 이상": "이상 추세",
-    "RCA 완료": "RCA 분석 완료",
+    "RCA 완료": "RCA 보고서 작성 완료",
+    "RCA 승인": "RCA 보고서 승인 완료",
+    "CAPA 완료": "CAPA 분석 완료",
+    "CAPA 승인": "CAPA 분석 승인 완료",
+    "유효성 평가": "조치 후 유효성 평가 완료",
+    "CAPA 보고서 승인": "CAPA 보고서 승인 완료",
+    "완료보고서 승인": "완료보고서 승인 완료",
     "RCA 보고서": "RCA 보고서 작성 완료",
     "CAPA 보고서": "CAPA 보고서 작성 완료",
     "CAPA 수행 완료": "CAPA 수행 완료",
-    "유효성 평가": "유효성 평가 초안 작성 완료",
     "완료 보고서": "유효성 평가 완료",
 }
 """화면 이름. 저장값 `수율 이상`은 화면에서 `이상 추세`로 보인다."""
 
 REPORT_SUMMARIES: dict[str, str] = {
-    "RCA 완료": "{process} {doc} 분석이 끝났습니다. RCA 보고서를 확인해 주세요",
-    "RCA 보고서": "{process} {doc} 작성이 끝났습니다. 검토·승인해 주세요",
-    "CAPA 보고서": "{process} {doc} 작성이 끝났습니다. 검토·승인해 주세요",
-    "CAPA 수행 완료": "{process} {doc} 조치 수행이 모두 끝났습니다. 유효성 평가를 시작합니다",
-    "유효성 평가": "{process} {doc} 유효성 평가 초안이 작성됐습니다. 검토·승인해 주세요",
-    "완료 보고서": "{process} {doc} 유효성 평가가 끝났습니다. 완료 보고서를 승인해 주세요",
+    "RCA 완료": "{process} {doc} 작성이 끝났습니다. RCA 보고서를 확인해 주세요",
+    "RCA 승인": "{process} {doc} 승인됐습니다. CAPA 분석을 시작합니다",
+    "CAPA 완료": "{process} {doc} 분석이 끝났습니다. CAPA 보고서를 확인해 주세요",
+    "CAPA 승인": "{process} {doc} 승인됐습니다. CAPA 조치를 시작합니다",
+    "유효성 평가": "{process} {doc} 조치 후 유효성 평가가 끝났습니다. 평가 결과를 확인해 주세요",
+    "CAPA 보고서 승인": "{process} {doc} CAPA 보고서가 승인됐습니다",
+    "완료보고서 승인": "{process} {doc} 완료보고서가 승인되어 사건이 종결됐습니다",
 }
-"""진행 알림 한 줄 요약 ({process} 공정 이름, {doc} 문서 번호)."""
+"""진행 알림 한 줄 요약 ({process} 공정 이름, {doc} 문서 번호).
+
+두 사람이 받는 알림에는 한쪽만 할 수 있는 일(승인 등)을 쓰지 않는다."""
 
 TARGET_REPORTS: dict[str, ReportKind] = {
     "수율 일탈": "incident",
     "수율 이상": "incident",
     "RCA 완료": "rca",
+    "RCA 승인": "rca",
+    "CAPA 완료": "capa",
+    "CAPA 승인": "capa",
+    "유효성 평가": "effectiveness",
+    "CAPA 보고서 승인": "capa",
+    "완료보고서 승인": "completion",
     "RCA 보고서": "rca",
     "CAPA 보고서": "capa",
     "CAPA 수행 완료": "capa",
-    "유효성 평가": "effectiveness",
     "완료 보고서": "completion",
 }
 """알림 버튼이 여는 보고서."""
 
 DEVIATION: NotificationType = "수율 일탈"
 RCA_DONE: NotificationType = "RCA 완료"
-RCA_REPORT: NotificationType = "RCA 보고서"
-CAPA_REPORT: NotificationType = "CAPA 보고서"
-CAPA_EXECUTED: NotificationType = "CAPA 수행 완료"
+RCA_APPROVED: NotificationType = "RCA 승인"
+CAPA_DONE: NotificationType = "CAPA 완료"
+CAPA_APPROVED: NotificationType = "CAPA 승인"
 EFFECTIVENESS_REPORT: NotificationType = "유효성 평가"
-COMPLETION_REPORT: NotificationType = "완료 보고서"
+CAPA_REPORT_APPROVED: NotificationType = "CAPA 보고서 승인"
+COMPLETION_APPROVED: NotificationType = "완료보고서 승인"
 
 
 class YieldEventRequest(BaseModel):
@@ -149,7 +170,7 @@ class NotificationItem(CustomModel):
     notification_id: int
     recipient_id: int
     notification_type: NotificationType
-    type_label: str = Field(description="화면 이름 (수율 일탈 | 이상 추세 | RCA 분석 완료 …)")
+    type_label: str = Field(description="화면 이름 (수율 일탈 | 이상 추세 | CAPA 분석 완료 …)")
     title: str = Field(description="알림 센터 제목 (예: 수율 일탈, Batch 851)")
     popup_title: str = Field(description="알림 창 제목 (예: Batch 851 수율 일탈)")
     summary: str = Field(description="한 줄 요약")

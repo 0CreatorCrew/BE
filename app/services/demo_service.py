@@ -1,7 +1,7 @@
 """라이브 시연: 배치 적재·삭제 (`POST`·`DELETE /demo/batches/{batch_no}`)와 CAPA 조치 수행
 (`POST /demo/batches/{batch_no}/actions/{action_type}`).
 
-`data/dump.sql` 2·3단계(851·852)를 psql 없이 API로 넣는다. 타정 기록은 같은 CSV에서 읽고,
+851·852를 넣는다. 타정 기록은 `data/dump.sql`과 같은 CSV에서 같은 규칙으로 읽고,
 제품·캠페인·담당자·설비·원료 로트·공정 목록은 먼저 적재된 배치 850의 것을 그대로 쓴다.
 수율이 하한·상한을 벗어나면 발생보고서 초안을 쓰고 담당 공정 엔지니어·품질 담당자에게 알린다.
 한 번의 호출이 트랜잭션 하나라, 실패하면 아무것도 남지 않는다.
@@ -42,7 +42,7 @@ from app.schemas.incident import YieldJudgment
 from app.schemas.notification import DEVIATION, YieldEventRequest
 from app.services import report_workflow as wf
 from app.services.capa_agent_service import CapaAgentService, capa_runs
-from app.services.demo_source import SOURCE_REF, DemoTrace, read_trace
+from app.services.demo_source import DemoTrace, read_trace
 from app.services.incident_draft import DEVIATED, DraftFacts, EjectionWindow, draft_texts
 from app.services.incident_report_service import judge
 from app.services.notification_service import notify_yield
@@ -223,7 +223,7 @@ class Baseline:
 
 async def _get_baseline(repo: DemoRepository) -> Baseline:
     missing = DemoConflictError(
-        f"배치 {BASELINE_BATCH}의 시연 데이터가 없습니다. 1단계 시연 데이터를 먼저 적재해 주세요."
+        f"배치 {BASELINE_BATCH}의 시연 데이터가 없습니다. data/dump.sql을 먼저 실행해 주세요."
     )
     order = await repo.get_order(BASELINE_BATCH)
     if order is None:
@@ -317,7 +317,7 @@ async def _insert_batch(
     item_ids = await repo.ipc_item_ids()
     unknown = {r["item_code"] for r in trace.ipc} - item_ids.keys()
     if unknown:
-        raise DemoConflictError("시연 IPC 항목이 없습니다. 1단계 시연 데이터를 먼저 적재해 주세요.")
+        raise DemoConflictError("시연 IPC 항목이 없습니다. data/dump.sql을 먼저 실행해 주세요.")
 
     order_id = await repo.insert_order(
         {
@@ -375,6 +375,9 @@ async def _insert_batch(
                 "yield_basis_unit": base.batch_size_unit,
                 "yield_basis_type": "제조지시 수량",
                 "yield_out_reason": "깨짐 선별 후 수율 하한 미달" if below else None,
+                "startup_waste_count": trace.startup_waste,
+                "startup_waste_source": f"{trace.source} · waste",
+                "reject_count": trace.chipped,
             }
         ],
     )
@@ -402,13 +405,17 @@ async def _insert_batch(
         [
             {
                 **step,
-                "loss_seq": 1,
-                "loss_type": "깨짐",
-                "loss_qty": trace.chipped,
+                "loss_seq": seq,
+                "loss_type": loss_type,
+                "loss_qty": qty,
                 "loss_unit": base.batch_size_unit,
                 "scope_type": "STEP_TOTAL",
-                "source_ref": SOURCE_REF,
+                "source_ref": f"{trace.source} · {column}",
             }
+            for seq, loss_type, qty, column in (
+                (1, "깨짐", trace.chipped, "chipping_reject_qty_interval"),
+                (2, "기타 폐기", trace.waste, "waste"),
+            )
         ],
     )
     await repo.insert(
@@ -422,5 +429,7 @@ async def _insert_batch(
             for r in trace.ipc
         ],
     )
-    await repo.insert_tableting_summary(order_id, step_no, weekend_run=trace.weekend_run)
+    await repo.insert_tableting_summary(
+        order_id, step_no, weekend_run=trace.weekend_run, setup=trace.setup
+    )
     return order_id
