@@ -590,18 +590,21 @@ $closed$;
 -- 정상 배치 850·716마다 앞선 배치 12개(838~849, 704~715)를 기준 배치 값에 작은 편차를 더해 만든다.
 -- 편차는 배치 번호로 정해지는 -1~1 값이라 다시 만들어도 같다. 작업 내용에 '(합성 이력)'을 붙여 구별한다.
 -- 타정 기록·손실·로트·사건은 만들지 않고 수율, 타정 요약, IPC 평균만 넣는다.
+-- 배치마다 흡습 노출 정도 h(0~1)를 둔다. h가 클수록 작업실·외기 습도, 용기 개방·대기 시간, 투입 수분이
+-- 높고 타정 수율이 낮다 (모두 하한 95% 이상). 그 밖의 값은 서로 관계없는 작은 편차다.
 CREATE FUNCTION pg_temp.noise(text) RETURNS numeric LANGUAGE sql IMMUTABLE AS
 $$ SELECT (hashtextextended($1, 0) % 2001) / 2000.0 $$;
 
 CREATE TEMP TABLE history ON COMMIT DROP AS
 SELECT (b.batch::integer - g)::text AS batch_no, b.order_id AS base_order, b.first_at AS base_start, b.batch_size,
        x.start_at, x.start_at + (b.last_at - b.first_at) AS end_at,
-       round(b.yield_pct + pg_temp.noise((b.batch::integer - g)::text || 'yield') * 0.6, 3) AS yield_pct,
-       NULL::integer AS order_id
+       round(b.yield_pct + 0.5 - 1.0 * x.h + 0.1 * pg_temp.noise((b.batch::integer - g)::text || 'yield'), 3) AS yield_pct,
+       x.h, NULL::integer AS order_id
 FROM batch b CROSS JOIN generate_series(1, 12) g
 CROSS JOIN LATERAL (
     SELECT b.first_at - make_interval(days => g)
-           + make_interval(mins => round(pg_temp.noise((b.batch::integer - g)::text || 'start') * 120)::integer) AS start_at
+           + make_interval(mins => round(pg_temp.noise((b.batch::integer - g)::text || 'start') * 120)::integer) AS start_at,
+           (pg_temp.noise((b.batch::integer - g)::text || 'humid') + 1) / 2 AS h
 ) x
 WHERE b.batch IN ('850','716');
 
@@ -661,15 +664,23 @@ SELECT h.order_id, 3,
                WHERE extract(isodow FROM d) IN (6,7))
 FROM history h JOIN br_tableting_summary s ON s.order_id = h.base_order AND s.step_no = 3;
 
--- IPC는 기준 배치의 항목별 평균 ±3%다.
+-- IPC는 기준 배치의 항목별 평균에 흡습 노출(h) 연동분 + 작은 편차, 그 밖의 항목은 평균 ±3%다.
 INSERT INTO br_ipc_result (order_id, step_no, test_seq, ipc_item_id, measured_value, tested_at)
 SELECT h.order_id, 3, 1, a.ipc_item_id,
-       round(a.avg_value * (1 + 0.03 * pg_temp.noise(h.batch_no || i.item_code)), 4), h.start_at
+       round(CASE i.item_code
+           WHEN 'powder_room_rh' THEN a.avg_value + 6 * h.h + 0.3 * n.v
+           WHEN 'powder_outdoor_rh' THEN a.avg_value + 5 * h.h + 0.5 * n.v
+           WHEN 'powder_container_wait' THEN a.avg_value + 4 * h.h + 0.2 * n.v
+           WHEN 'powder_container_open' THEN a.avg_value + round(6 * h.h)
+           WHEN 'powder_container_moisture' THEN a.avg_value + 0.15 * h.h + 0.01 * n.v
+           ELSE a.avg_value * (1 + 0.03 * n.v)
+       END, 4), h.start_at
 FROM history h
 JOIN (SELECT order_id, ipc_item_id, avg(measured_value) AS avg_value
       FROM br_ipc_result WHERE measured_value IS NOT NULL GROUP BY order_id, ipc_item_id) a
   ON a.order_id = h.base_order
-JOIN ipc_item i ON i.ipc_item_id = a.ipc_item_id;
+JOIN ipc_item i ON i.ipc_item_id = a.ipc_item_id
+CROSS JOIN LATERAL (SELECT pg_temp.noise(h.batch_no || i.item_code) AS v) n;
 
 COMMIT;
 
