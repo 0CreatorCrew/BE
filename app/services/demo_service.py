@@ -1,13 +1,14 @@
 """라이브 시연: 배치 적재·삭제 (`POST`·`DELETE /demo/batches/{batch_no}`)와 CAPA 조치 수행
-(`POST /demo/batches/{batch_no}/actions/{action_type}`).
+(`POST /demo/capa/{incident_id}/actions`).
 
 851·852를 넣는다. 타정 기록은 `data/dump.sql`과 같은 CSV에서 같은 규칙으로 읽고,
 제품·캠페인·담당자·설비·원료 로트·공정 목록은 먼저 적재된 배치 850의 것을 그대로 쓴다.
 수율이 하한·상한을 벗어나면 발생보고서 초안을 쓰고 담당 공정 엔지니어·품질 담당자에게 알린다.
 한 번의 호출이 트랜잭션 하나라, 실패하면 아무것도 남지 않는다.
 
-조치 수행은 현장 대신 CA 또는 PA 조치를 모두 완료로 기록한다. CA·PA가 모두 끝나면 커밋한 뒤
-CAPA Agent의 유효성 평가를 시작한다.
+조치 수행은 CAPA 보고서(사건) 단위다: 현장 대신 그 사건의 CA·PA를 한 번에 모두 완료로 기록하고,
+커밋한 뒤 CAPA Agent의 유효성 평가를 시작한다. 한 배치에 사건이 여럿일 수 있어 배치 번호가 아니라
+사건 ID로 대상을 정한다 (다른 보고서 API `/capa/{incident_id}/…`와 같다).
 """
 
 import logging
@@ -19,7 +20,12 @@ from typing import Any
 import anyio
 from sqlalchemy import func
 
-from app.core.exceptions import DemoBatchNotFoundError, DemoConflictError, NotFoundError
+from app.core.exceptions import (
+    DemoBatchNotFoundError,
+    DemoConflictError,
+    NotFoundError,
+    PermissionDeniedError,
+)
 from app.db import Database
 from app.models import (
     BrIpcResult,
@@ -36,8 +42,8 @@ from app.repositories.capa_repository import CapaRepository
 from app.repositories.demo_repository import DemoRepository
 from app.repositories.incident_repository import IncidentRepository
 from app.repositories.notification_repository import NotificationRepository
-from app.schemas.capa_agent import ACTION_CODES
-from app.schemas.demo import ActionCode, DemoActionsPerformed, DemoBatchDeleted, DemoBatchLoaded
+from app.schemas.auth import UserProfile
+from app.schemas.demo import DemoActionsPerformed, DemoBatchDeleted, DemoBatchLoaded
 from app.schemas.incident import YieldJudgment
 from app.schemas.notification import DEVIATION, YieldEventRequest
 from app.services import report_workflow as wf
@@ -134,37 +140,36 @@ class DemoService:
         logger.info("demo batch deleted", extra={"batch_no": batch_no, "orders": len(order_ids)})
         return DemoBatchDeleted(batch_nos=[o.batch_no for o in orders], deleted=deleted)
 
-    async def perform_actions(self, batch_no: str, code: ActionCode) -> DemoActionsPerformed:
-        """이 유형의 조치를 모두 완료로 기록한다. 남은 조치가 없으면 유효성 평가를 시작한다."""
-        _require_demo_batch(batch_no)
+    async def perform_actions(self, incident_id: int, profile: UserProfile) -> DemoActionsPerformed:
+        """이 사건의 남은 CA·PA를 모두 완료로 기록하고, 커밋한 뒤 유효성 평가를 시작한다.
+
+        검사 순서: 사건 없음·시연 배치가 아님 404 → 담당자가 아님 403 → CAPA 보고서 없음 404
+        → 'CAPA 진행 중'이 아님·이미 수행함 409. 현장 대신 누르는 시연 버튼이라 역할은 묻지 않는다
+        (그 배치의 공정 엔지니어·품질 담당자 모두 가능)."""
         async with self._database.transaction() as session:
-            repo, capa = DemoRepository(session), CapaRepository(session)
-            incidents = IncidentRepository(session)
-            order = await repo.get_order(batch_no)
-            if order is None:
-                raise NotFoundError(f"배치 {batch_no}은 적재되어 있지 않습니다.")
-            incident_ids = await repo.lock_incidents([order.order_id])
-            incident = await incidents.get(incident_ids[0]) if incident_ids else None
-            plan = await capa.get_plan(incident.incident_id) if incident else None
-            if incident is None or plan is None:
-                raise NotFoundError(f"배치 {batch_no}의 CAPA 보고서가 없습니다.")
+            incidents, capa = IncidentRepository(session), CapaRepository(session)
+            incident = await incidents.lock(incident_id)
+            row = await incidents.get_row(incident_id) if incident is not None else None
+            if incident is None or row is None or row["batch_no"] not in PREVIOUS_BATCH:
+                raise NotFoundError(f"사건 {incident_id}은 시연 사건이 아니거나 없습니다.")
+            if profile.person_id not in (incident.engineer_id, incident.qa_id):
+                raise PermissionDeniedError("이 배치를 맡은 담당자만 조치를 수행할 수 있습니다.")
+            plan = await capa.get_plan(incident_id)
+            if plan is None:
+                raise NotFoundError(f"사건 {incident_id}의 CAPA 보고서가 없습니다.")
             if incident.status != wf.CAPA_RUNNING:
                 raise DemoConflictError(
                     f"'{incident.status}' 상태에서는 조치를 수행할 수 없습니다 "
                     f"(가능한 상태: {wf.CAPA_RUNNING})."
                 )
-            remaining = [
+            todo = [
                 r["action"]
                 for r in await capa.list_actions(plan.rca_id)
                 if r["action"].status != CAPA_ACTION_DONE
             ]
-            todo = [a for a in remaining if ACTION_CODES[a.action_type] == code]
             if not todo:
-                raise DemoConflictError(f"{code} 조치는 이미 모두 수행했습니다.")
+                raise DemoConflictError("이 사건의 조치는 이미 모두 수행했습니다.")
             ids = [wf.action_code(a.action_type, a.cause_no) for a in todo]
-            pending = [
-                wf.action_code(a.action_type, a.cause_no) for a in remaining if a not in todo
-            ]
             for action, action_id in zip(todo, ids, strict=True):
                 await capa.update_action(
                     plan.rca_id,
@@ -178,20 +183,16 @@ class DemoService:
                         or f"시연 수행 기록 ({action_id})",
                     },
                 )
-            incident_id = incident.incident_id
             await incidents.update_incident(incident_id, {})
         logger.info(
-            "demo capa actions performed",
-            extra={"incident_id": incident_id, "count": len(ids), "pending": len(pending)},
+            "demo capa actions performed", extra={"incident_id": incident_id, "count": len(ids)}
         )
         # 커밋 뒤에 시작한다 (같은 트랜잭션이면 사건 잠금을 기다려 교착)
-        started = not pending and await self._capa.start_evaluation(incident_id)
+        started = await self._capa.start_evaluation(incident_id)
         return DemoActionsPerformed(
-            batch_no=batch_no,
             incident_id=incident_id,
-            action_type=code,
+            batch_no=row["batch_no"],
             actions=ids,
-            pending_actions=pending,
             evaluation_started=started,
         )
 

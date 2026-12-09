@@ -128,7 +128,7 @@ uv run uvicorn app.main:app      # 서버 실행
 | 10 | `qa` | CAPA 알림 → 보고서 확인 | `GET /api/v1/capa/{id}` | 고칠 때만 `PATCH /api/v1/capa/{id}` | CAPA Agent가 끝나면 `pro`·`qa`에게 `CAPA 분석 완료` 알림. 원인마다 `CA-R1-01`·`PA-R1-01` …, 담당 = `pro`, 기한 = 오늘 + 30일 |
 | 11 | `qa` | CAPA 분석 승인 (조치 시작) | `POST /api/v1/capa/{id}/approve` | — | `CAPA 진행 중` (조치 수행 대기), `pro`에게 `CAPA 분석 승인 완료` 알림 |
 | 12 | `qa` | 다음 배치 적재 (조치 후 배치) | `POST /api/v1/demo/batches/852` | — | 852 수율 98.3%로 회복 |
-| 13 | `qa` | 시정조치·예방조치 수행 | `POST /api/v1/demo/batches/851/actions/CA` → `…/actions/PA` | — | 조치마다 수행일·증빙·`완료`. PA까지 끝나면 `pending_actions` = `[]`, 유효성 평가 초안 자동 시작 |
+| 13 | `qa` | 시정조치·예방조치 수행 | `POST /api/v1/demo/capa/{id}/actions` | — | 사건의 CA·PA 전부에 수행일·증빙·`완료`를 한 번에 기록. `evaluation_started` = `true`, 유효성 평가 초안 자동 시작 |
 | 14 | `qa` | 유효성 평가 알림 → 초안 확인 | `GET /api/v1/capa/{id}/effectiveness` | — | `pro`·`qa`에게 `조치 후 유효성 평가 완료` 알림. 852가 하한 95% 이상이고 평균이 94.002%보다 높아 종합 판정 초안 `효과적`. 사건은 `CAPA 진행 중` |
 | 15 | `qa` | 유효성 평가 저장·승인 | `PATCH /api/v1/capa/{id}/effectiveness` → `POST …/effectiveness/approve` | `{"review_opinion": "조치 후 852 수율 98.3% 회복, 재발 없음"}` | 사건 `완료보고서 작성 중`. 평가 의견·종합 판정이 비면 422 `missing_fields` |
 | 16 | `qa` | CAPA 보고서 승인 | `POST /api/v1/capa/{id}/report/approve` | — | `pro`에게 `CAPA 보고서 승인 완료` 알림. 사건은 `완료보고서 작성 중` 그대로, 완료보고서 `can_approve` = true |

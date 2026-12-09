@@ -103,7 +103,7 @@ app/
 │       ├── capa.py      # CAPA 보고서 편집·승인, 조치 이행 기록, 유효성 평가 (/capa/{id}…)
 │       ├── completion.py # 완료보고서 편집·작성 완료(사건 종결)
 │       ├── chat.py      # 물어보기 대화 만들기·다시 열기, 질문 POST /chat/threads/{id}/messages (SSE)
-│       ├── demo.py      # 라이브 시연: 배치 851·852 적재·삭제, CAPA 조치 수행 (local·dev에서만 등록)
+│       ├── demo.py      # 라이브 시연: 배치 851·852 적재·삭제, CAPA 조치 수행(사건 단위) (local·dev에서만 등록)
 │       ├── notifications.py # 알림: 감지 결과 → 수신자별 알림, 목록·미읽음 배지·읽음, 실시간 SSE
 │       └── {domain}.py  # 도메인 라우터
 ├── services/            # [Business] 도메인 로직
@@ -845,7 +845,7 @@ GET  /notifications/events      SSE (DB 폴링, Last-Event-ID → after_id → �
 | RCA 발송 | `POST /rca/{id}/report/submit` | 공정 엔지니어 | → `RCA 보고서 검토 중` | `ended_at` |
 | RCA 승인 | `POST /rca/{id}/report/approve` | 품질 담당자 (`qa_id`) | → `CAPA 보고서 작성 중` | `RCA 승인` 알림(공정 엔지니어). **커밋 뒤** CAPA Agent 시작, 끝나면 `CAPA 완료` 알림 (CAPA 보고서가 생기기 전에는 CAPA API 404) |
 | CAPA 작성 완료 | `POST /capa/{id}/approve` | 품질 담당자 | → `CAPA 진행 중` | `capa_plan.approver_id`·`approved_date`, `CAPA 승인` 알림(공정 엔지니어) |
-| (조치 수행) | 시연: `POST /demo/batches/{batch_no}/actions/{CA\|PA}` | 현장 (DB에 `actual_done_date`) | `CAPA 진행 중` 그대로 | 모든 조치에 수행 기록 → CAPA Agent가 `capa_action.status = '완료'` → 유효성 평가 초안 + `유효성 평가` 알림(공정 엔지니어·품질 담당자) |
+| (조치 수행) | 시연: `POST /demo/capa/{incident_id}/actions` (CA·PA 한 번에) | 현장 (DB에 `actual_done_date`) | `CAPA 진행 중` 그대로 | 모든 조치에 수행 기록 → CAPA Agent가 `capa_action.status = '완료'` → 유효성 평가 초안 + `유효성 평가` 알림(공정 엔지니어·품질 담당자) |
 | 유효성 평가 승인 | `POST /capa/{id}/effectiveness/approve` | 품질 담당자 | → `완료보고서 작성 중` | `capa_effectiveness_review` 검토자·승인 일시, `completion_report` 초안 (`CR-` + 사건 번호) |
 | CAPA 보고서 승인 | `POST /capa/{id}/report/approve` | 품질 담당자 | `완료보고서 작성 중` 그대로 | `capa_plan.report_approver_id`·`report_approved_at`, `CAPA 보고서 승인` 알림(공정 엔지니어). 다시 요청하면 409 |
 | 완료보고서 작성 완료 | `POST /completion/{id}/approve` | 품질 담당자 | → `완료` (종결) | CAPA 보고서 승인 전이면 409 `capa_report_pending`. QA 승인자·승인 일시, `완료보고서 승인` 알림(공정 엔지니어). 이후 모든 보고서 읽기 전용 |
@@ -918,9 +918,13 @@ local·dev일 때만 라우터를 등록한다 (`app/main.py`).
   만들어 첫 SSE부터 `target.incident_id`가 있다. 초안은 5개 구역을 모두 채우고, 원인이나 현장 확인 사실을 지어내지 않는다.
 - **삭제**: 사건을 `FOR UPDATE`로 잠그고 `manufacturing_order`에서 FK로 이어지는 모든 표를 자식부터 지운다 (표 목록을 코드에 적지 않는다).
   커밋 뒤 이 워커의 RCA·CAPA 실행을 취소한다. 다른 워커의 실행은 결과 저장 때 사건이 없어 버려진다. 851을 지우면 852도 지운다.
-- **조치 수행**: `POST /demo/batches/{batch_no}/actions/{action_type}`이 그 유형(CA·PA)의 남은 조치에 수행일·증빙·`완료`를 쓴다.
-  CA·PA가 모두 끝나면 커밋한 뒤 `CapaAgentService.start_evaluation` (같은 트랜잭션이면 사건 잠금을 기다려 교착).
-  `CAPA 진행 중`이 아니거나 이미 수행했으면 409, CAPA 보고서가 없으면 404.
+- **조치 수행**: `POST /demo/capa/{incident_id}/actions`가 그 사건의 남은 조치 전부(CA·PA 구분 없음)에 수행일·증빙·`완료`를 쓰고,
+  커밋한 뒤 `CapaAgentService.start_evaluation`을 부른다 (같은 트랜잭션이면 사건 잠금을 기다려 교착). 평가 초안이 끝나면
+  공정 엔지니어·품질 담당자에게 `유효성 평가` 알림이 간다.
+  - **배치가 아니라 사건 단위**다. 조치는 CAPA 보고서(사건마다 1개)에 딸리고, 한 배치에 사건이 여럿일 수 있다
+    ((배치, 공정) UNIQUE 없음). 다른 보고서 API(`/capa/{incident_id}/…`)와 같이 사건 ID로 대상을 정한다.
+  - 검사: 사건 없음·시연 배치(851·852)의 사건이 아님 404 → 그 배치의 공정 엔지니어·품질 담당자가 아님 403
+    (현장 대신 누르는 버튼이라 역할은 묻지 않음) → CAPA 보고서 없음 404 → `CAPA 진행 중`이 아님·이미 수행 409.
 - 배포 이미지에는 `data/csv/13_powder_trace.csv`만 들어간다 (`Dockerfile`, `.dockerignore`).
 - **전체 시연 검증**: `DEMO_PRO_PASSWORD=… DEMO_QA_PASSWORD=… uv run python scripts/demo_scenario.py` — 실행 중인 로컬 서버에
   851 적재부터 종결까지 API로 실행(실제 LLM)하고 응답을 `scripts/out/<시각>/`에 남긴 뒤 프롬프트 목표(유보 문구·비교시험 값 인용·
@@ -1546,7 +1550,7 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | 과거 이력 조회 | `GET /api/v1/campaigns/history?product_code=&period=3m\|6m\|1y\|all` (또는 `date_from`·`date_to`). 기간 안에 완료 배치가 하나라도 있는 캠페인(운영 중·종료)의 완료 배치 전부, 기간은 가장 최근 완료일 기준 |
 | 수율 대시보드 배치 카드 | `GET /api/v1/batches/{batch_no}/card` (공정 상태는 `mo_step` + `br_step` + 열린 사건, 비교는 같은 주성분 로트 배치 평균) |
 | 라이브 시연 배치 적재·초기화 | `POST` · `DELETE /api/v1/demo/batches/851` |
-| 라이브 시연 CAPA 조치 수행 | `POST /api/v1/demo/batches/851/actions/CA` · `…/PA` |
+| 라이브 시연 CAPA 조치 수행 | `POST /api/v1/demo/capa/{incident_id}/actions` (CA·PA 한 번에) |
 | 유효성 평가 저장·승인 | `PATCH /api/v1/capa/{id}/effectiveness` · `POST …/effectiveness/approve` |
 | CAPA 보고서 승인 (유효성 평가 뒤) | `POST /api/v1/capa/{id}/report/approve` |
 | 보고서 진행 알림 만들기 | `notification_service.notify_report(...)` — 상태 변경과 같은 트랜잭션 |

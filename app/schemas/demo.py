@@ -1,14 +1,10 @@
 """라이브 시연 DTO."""
 
 from decimal import Decimal
-from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from app.schemas.incident import YieldJudgment
-
-type ActionCode = Literal["CA", "PA"]
-"""CA 시정조치, PA 예방조치."""
 
 
 class DemoBatchLoaded(BaseModel):
@@ -35,13 +31,12 @@ class DemoBatchDeleted(BaseModel):
 
 
 class DemoActionsPerformed(BaseModel):
-    """수행한 것으로 기록한 CAPA 조치."""
+    """수행한 것으로 기록한 CAPA 조치 (사건 하나의 CA·PA 전부)."""
 
-    batch_no: str
     incident_id: int
-    action_type: ActionCode
-    actions: list[str] = Field(description="이번에 완료로 기록한 조치 ID (CA-R1-01 …)")
-    pending_actions: list[str] = Field(description="아직 남은 조치 ID. 비면 모든 조치가 끝났다")
+    batch_no: str
+    actions: list[str] = Field(description="이번에 완료로 기록한 조치 ID (CA-R1-01, PA-R1-01 …)")
     evaluation_started: bool = Field(
-        description="CAPA Agent가 유효성 평가 초안을 쓰기 시작했는지 (모든 조치가 끝났을 때)"
+        description="CAPA Agent가 유효성 평가 초안을 쓰기 시작했는지. 끝나면 공정 엔지니어·"
+        "품질 담당자에게 알림이 간다"
     )
