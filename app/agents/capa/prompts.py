@@ -22,8 +22,9 @@ DRAFT_TOOLS = (
     "get_focus_batch",
     "list_variables",
     "compare_to_usual",
+    "get_batch_values",
 )
-PLAN_TOOLS = (*DRAFT_TOOLS, "get_batch_values", "compare_groups")
+PLAN_TOOLS = (*DRAFT_TOOLS, "compare_groups")
 EVAL_TOOLS = ("get_focus_batch", "list_variables", "get_batch_values", "compare_batches")
 
 SYSTEM_BASE = (
@@ -48,16 +49,25 @@ CASE_NOTE = (
 
 CAUSE_NOTE = (
     "이 근본원인은 RCA에서 채택된 원인입니다. 원인 서술의 '가능성'·'확정할 수 없다' 같은 유보는 "
-    "조치 대상을 바꿀 이유가 아닙니다. 원인을 직접 겨냥한 조치를 쓰고, 확인되지 않은 점은 "
-    "rationale에 한계로 적으세요."
+    "조치 대상을 바꿀 이유가 아닙니다. 원인을 직접 겨냥한 조치를 쓰세요. 유보 문구를 risk_desc에 "
+    "옮기지 말고 확인된 값으로 원인을 요약하며, 확인되지 않은 점은 rationale에 한계로 적으세요."
 )
+
+TRIAL_NOTE = (
+    "이 배치에 개방/밀폐 대기 비교시험 값(ipc_powder_trial_open_moisture·"
+    "ipc_powder_trial_closed_moisture·ipc_powder_trial_open_peak_ejection·"
+    "ipc_powder_trial_closed_peak_ejection)이 있으면 get_batch_values로 조사 배치 값을 읽어 "
+    "risk_desc·rationale에 개방 대 밀폐 값을 인용하세요. 같은 분말을 이 배치에서 직접 잰 값이라 "
+    "조치가 줄일 노출의 크기를 보여 줍니다."
+)
+"""변수 이름을 적어 list_variables 호출을 아낀다 (툴 예산 CAPA_MAX_TOOL_CALLS_PER_ACTION)."""
 
 _CORRECTIVE = (
     "이 근본원인에 대한 **시정조치(CA)** 한 건을 쓰세요. CA는 원인을 지금 바로 없애거나 그 영향이 "
     "더 퍼지지 않게 막는 **현장 행동**입니다. 필요하면 ①②③처럼 짧은 단계 여러 개로 씁니다. "
     "SOP의 CA·PA 작성 기준에 같은 원인이 있으면 그 조치를 따르고 이번 배치의 값을 넣으세요. "
     "기록 추가만으로 된 조치는 쓰지 마세요 — 기록은 행동에 덧붙이는 것입니다.\n"
-    "- risk_desc: 원인 요약\n"
+    "- risk_desc: 원인 요약 (확인된 값으로, 유보 문구 없이)\n"
     "- action_desc: 조치 내용 (무엇을, 언제, 누가)\n"
     "- scope: 어디까지 적용하는지\n"
     "- containment_proposal: 영향 범위를 확인할 구체적인 즉시조치를 제안 (배치 보류 등)\n"
@@ -123,7 +133,7 @@ def research_system(task: CapaTask, max_tool_calls: int) -> str:
         how = (
             "먼저 search_sop으로 사내 SOP에서 이 원인에 맞는 CA·PA 작성 기준과 작업 절차를 "
             "찾으세요. search_regulation(KGMP 고시)은 규정 근거를 보강할 때 쓰고, 조회 툴로 이번 "
-            "배치의 원인 변수 값을 확인하세요. "
+            f"배치의 원인 변수 값을 확인하세요. {TRIAL_NOTE} "
         )
     return (
         f"{SYSTEM_BASE}\n{TERMS_NOTE}\n\n"
@@ -164,7 +174,7 @@ def task_message(cause: CapaCause, task: CapaTask, notes: Sequence[str]) -> str:
         f"채택 이유·검증 근거: {cause.adoption_evidence}",
     ]
     if task.stage != EVAL:
-        lines += ["[원인 해석]", CAUSE_NOTE, CASE_NOTE, TERMS_NOTE]
+        lines += ["[원인 해석]", CAUSE_NOTE, TRIAL_NOTE, CASE_NOTE, TERMS_NOTE]
     if notes:
         lines += ["[조사 기록]", *(f"- {n}" for n in notes)]
     if task.approved_action:

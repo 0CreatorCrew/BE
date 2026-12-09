@@ -24,6 +24,16 @@ def test_draft_and_plan_can_search_sop_but_evaluation_cannot() -> None:
     assert "search_sop" not in prompts.research_tools(EVAL)
 
 
+def test_draft_and_plan_read_the_trial_values_of_this_batch() -> None:
+    # 개방/밀폐 비교시험은 이 배치에서 직접 잰 값이라 CA·PA 근거로 인용하게 한다.
+    for stage in (DRAFT, PLAN):
+        assert "get_batch_values" in prompts.research_tools(stage)
+        assert prompts.TRIAL_NOTE in prompts.research_system(_task(stage=stage), max_tool_calls=6)
+        assert prompts.TRIAL_NOTE in prompts.task_message(CAUSE, _task(stage=stage), [])
+    assert prompts.TRIAL_NOTE not in prompts.research_system(_task(stage=EVAL), max_tool_calls=6)
+    assert prompts.TRIAL_NOTE not in prompts.task_message(CAUSE, _task(stage=EVAL), [])
+
+
 def test_research_looks_at_sop_first() -> None:
     system = prompts.research_system(_task(), max_tool_calls=6)
     assert system.index("search_sop") < system.index("search_regulation")

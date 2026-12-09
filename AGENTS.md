@@ -638,6 +638,8 @@ START → write(초안) → review ─승인→ write(평가 계획) → review 
 - CA = 원인을 지금 없애거나 영향을 막는 **현장 행동**(①②③ 여러 단계 가능), PA = 다음 배치부터 **바꾸는 작업 방식**.
   **기록 추가만으로 된 조치는 쓰지 않는다** (기록은 행동·작업 방식에 덧붙인다).
 - 채택된 원인의 유보 문구("가능성", "확정할 수 없다")는 조치 대상을 바꿀 이유가 아니다 (`CAUSE_NOTE`). 확인 안 된 점은 rationale에.
+- 이 배치의 개방/밀폐 비교시험 값(`ipc_powder_trial_*`)은 초안·평가 계획에서 `get_batch_values`로 읽어 risk_desc·rationale에
+  인용한다 (`TRIAL_NOTE`, 툴 결과라 Agent 제안 수치가 아니다). 원인 서술의 유보 문구는 risk_desc에 옮기지 않는다.
 - SOP의 '치핑' = 데이터의 '선별 불량' (`TERMS_NOTE`). SOP 사례 구역은 형식 참고, 인용은 참고 사례로만 (`CASE_NOTE`).
 - 평가 계획은 서버의 결정적 판정 규칙(`EVAL_RULE`, `evaluation.MAX_EVAL_BATCHES`)을 알고 수율 기준을 합격기준에 넣는다.
   같은 문장이 수치 검증 입력(`evaluation_lines`)이라 그 수치는 Agent 제안 수치가 아니다.
