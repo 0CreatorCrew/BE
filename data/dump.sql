@@ -591,14 +591,15 @@ $closed$;
 -- 편차는 배치 번호로 정해지는 -1~1 값이라 다시 만들어도 같다. 작업 내용에 '(합성 이력)'을 붙여 구별한다.
 -- 타정 기록·손실·로트·사건은 만들지 않고 수율, 타정 요약, IPC 평균만 넣는다.
 -- 배치마다 흡습 노출 정도 h(0~1)를 둔다. h가 클수록 작업실·외기 습도, 용기 개방·대기 시간, 투입 수분이
--- 높고 타정 수율이 낮다 (모두 하한 95% 이상). 그 밖의 값은 서로 관계없는 작은 편차다.
+-- 높고 타정 수율이 낮다 (모두 하한 95% 이상). h = 0이면 기준 배치(850·716)와 같은 수율이라 기준 배치도
+-- 이 경향 위에 놓인다. 그 밖의 값은 서로 관계없는 작은 편차다.
 CREATE FUNCTION pg_temp.noise(text) RETURNS numeric LANGUAGE sql IMMUTABLE AS
 $$ SELECT (hashtextextended($1, 0) % 2001) / 2000.0 $$;
 
 CREATE TEMP TABLE history ON COMMIT DROP AS
 SELECT (b.batch::integer - g)::text AS batch_no, b.order_id AS base_order, b.first_at AS base_start, b.batch_size,
        x.start_at, x.start_at + (b.last_at - b.first_at) AS end_at,
-       round(b.yield_pct + 0.5 - 1.0 * x.h + 0.1 * pg_temp.noise((b.batch::integer - g)::text || 'yield'), 3) AS yield_pct,
+       round(b.yield_pct - 1.0 * x.h + 0.1 * pg_temp.noise((b.batch::integer - g)::text || 'yield'), 3) AS yield_pct,
        x.h, NULL::integer AS order_id
 FROM batch b CROSS JOIN generate_series(1, 12) g
 CROSS JOIN LATERAL (
