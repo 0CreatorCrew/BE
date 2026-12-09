@@ -47,7 +47,7 @@ TYPE_LABELS: dict[str, str] = {
     "RCA 승인": "RCA 보고서 승인 완료",
     "CAPA 완료": "CAPA 분석 완료",
     "CAPA 승인": "CAPA 분석 승인 완료",
-    "유효성 평가": "조치 후 유효성 평가 완료",
+    "유효성 평가": "조치 수행·유효성 평가 완료",
     "CAPA 보고서 승인": "CAPA 보고서 승인 완료",
     "완료보고서 승인": "완료보고서 승인 완료",
     "RCA 보고서": "RCA 보고서 작성 완료",
@@ -62,7 +62,10 @@ REPORT_SUMMARIES: dict[str, str] = {
     "RCA 승인": "{process} {doc} 승인됐습니다. CAPA 분석을 시작합니다",
     "CAPA 완료": "{process} {doc} 분석이 끝났습니다. CAPA 보고서를 확인해 주세요",
     "CAPA 승인": "{process} {doc} 승인됐습니다. CAPA 조치를 시작합니다",
-    "유효성 평가": "{process} {doc} 조치 후 유효성 평가가 끝났습니다. 평가 결과를 확인해 주세요",
+    "유효성 평가": (
+        "{process} {doc} CAPA 조치가 수행되고 조치 후 유효성 평가가 끝났습니다. "
+        "평가 결과를 확인해 주세요"
+    ),
     "CAPA 보고서 승인": "{process} {doc} CAPA 보고서가 승인됐습니다",
     "완료보고서 승인": "{process} {doc} 완료보고서가 승인되어 사건이 종결됐습니다",
 }
