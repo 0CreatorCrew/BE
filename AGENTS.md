@@ -142,7 +142,7 @@ app/
 │   │   ├── stats_tools.py   # build_stats_tools(context_key) — InjectedState 래퍼 6개
 │   │   ├── lookup.py        # 조회·계산 툴 계산층 (배치 값·기록·같은 로트/설비 배치·배치 비교·집계)
 │   │   ├── context_tools.py # build_context_tools(context_key) — 조회·계산 툴 6개
-│   │   └── document_tools.py # search_regulation — KGMP 고시 검색, search_literature — 원인 논문 검색 (RCA 5 Why)
+│   │   └── document_tools.py # search_regulation — KGMP 고시 검색, search_literature — 원인 논문 검색 (RCA 5 Why), search_sop — 사내 SOP 검색 (CAPA·Chat)
 │   ├── rca/             # RCA Agent — 아래 "RCA Agent" 참고
 │   ├── capa/            # CAPA Agent — 아래 "CAPA Agent" 참고 (graph·state·nodes·write·verify·evaluation·prompts)
 │   │   ├── graph.py         # build_rca_graph(model_factory) / rca_graph
@@ -161,7 +161,7 @@ app/
 │   └── {agent_name}.py  # 에이전트 그래프
 ├── repositories/        # [Data Access] DB 쿼리. AsyncSession은 여기서만
 │   ├── product_repository.py  # 샘플 도메인
-│   ├── vector_search_repository.py  # Qdrant 검색 (범용 search + search_kgmp). 에이전트 Tool 공용
+│   ├── vector_search_repository.py  # Qdrant 검색 (범용 search + search_kgmp·search_reason·search_sop). 에이전트 Tool 공용
 │   ├── batch_analysis_repository.py # 배치 비교 분석 행 (focus 배치, 같은 제품·공정 배치, 원료 시험, IPC)
 │   ├── rca_repository.py # rca_agent_run·rca_report·가설·5 Why·근본원인·조사 데이터
 │   ├── capa_agent_repository.py # capa_agent_run·검토 이력(capa_action_revision)·확정·capa_eval_batch, 놓친 사건 조회
@@ -398,6 +398,13 @@ chatbot = builder.compile()
     → `ReasonChunk`(`title`←`kind`, `authors`는 `heading`에서). `KgmpKind` 필터는 쓸 수 없다. 인덱스는 `kind`·`document_id`.
   - 점수가 0.9대에 몰려 하한은 `REASON_SEARCH_MIN_SCORE`로 따로 둔다. 영어 질의가 잘 찾힌다(툴 설명에 안내).
   - `tests/vector/test_reason_search.py`가 alias·차원·payload 모양·검색을 확인한다.
+- **사내 SOP 컬렉션** `QDRANT_COLLECTION_SOP`(alias `capa_sop`) → `search_sop` → 툴 `search_sop`(CAPA 초안·평가 계획, Chat).
+  - "타정 수율 일탈 대응 표준작업절차서" 15청크(한국어), KGMP와 같은 e5-small(384, Cosine). 인덱스는 `source`뿐이라 필터 없이 찾는다.
+  - payload: `kind`에 **SOP 제목**, `location`에 절 경로(`3. 작업 절차 > 3.6 …`), `document_id` 없음 → `SopChunk`(`title`←`kind`).
+  - 4·5장은 지난 일탈의 **사례**(851·717의 원인·CA·PA)다. `location`에 `사례`가 있으면 `SopChunk.is_case`, 툴 결과 `section: "사례"`
+    (아니면 `"절차"`). 이 배치의 사실이 아니므로 CAPA는 참고 사례로만 인용한다.
+  - SOP 본문은 '치핑'을 쓰지만 시연 데이터는 '선별 불량'이다 (적재 쪽 문서 그대로, 프롬프트에서 매핑). 하한은 `SOP_SEARCH_MIN_SCORE`.
+  - `tests/vector/test_sop_search.py`가 alias·차원·payload 모양(절차·사례 둘 다)·검색을 확인한다.
 
 ## Statistics — `app/core/stats/`, `app/schemas/stats.py`
 
@@ -482,6 +489,7 @@ Chat 서비스     ─ InvestigationContextService.build_batch_contexts(batch_no
 | `compare_across_products` | 다른 제품·공정 배치와 **기록값만** 나란히 (`base_scope`·`scope`·`same_scope`). 평소 값·통계 없음 |
 | `search_regulation` | KGMP 고시 검색 — 문서 근거 (검색 문서·문서 위치·원문 발췌·chunk_id) |
 | `search_literature` | 수율 일탈 원인 논문 검색 (영어) — 메커니즘 근거 (논문 제목·저자·쪽·발췌·chunk_id). RCA 5 Why 자재·측정·환경 가설 전용 |
+| `search_sop` | 사내 SOP 검색 — 작업 절차·기준, 원인별 CA·PA 작성 기준 표, 유효성 판정 규칙 (SOP 제목·절 경로·`section`(절차·사례)·발췌·chunk_id). CAPA·Chat |
 
 ### 규칙
 - **에이전트 state는 에이전트마다 정의한다.** 공용 툴은 state에서 컨텍스트 키 하나만 읽는다:
@@ -498,9 +506,11 @@ Chat 서비스     ─ InvestigationContextService.build_batch_contexts(batch_no
   state에 컨텍스트가 없는 것은 그래프 구성 오류라 `RuntimeError`로 그대로 올린다.
 - `search_regulation`: 벡터 저장소 미설정·장애 → `ToolException("[search_unavailable] …")`(도구 실패),
   검색은 됐지만 맞는 조항 없음 → `status: "no_results"`(결과 없음), 있으면 `status: "ok"`.
-  `KGMP_SEARCH_MIN_SCORE`를 주면 그 미만 점수는 버린다. SOP·제조지시서는 아직 미적재.
+  `KGMP_SEARCH_MIN_SCORE`를 주면 그 미만 점수는 버린다. 제조지시서는 아직 미적재 (SOP는 `search_sop`).
 - `search_literature`: 같은 결과 형식·오류 규약(`source: "literature"`, `[search_unavailable]`, `no_results`), 하한 `REASON_SEARCH_MIN_SCORE`.
   CAPA·Chat에는 붙이지 않는다 (조치 근거 정본은 KGMP, 논문의 원인 설명은 RCA 결과로 넘어간다).
+- `search_sop`: 같은 결과 형식·오류 규약(`source: "sop"`, `[search_unavailable]`, `no_results`), 하한 `SOP_SEARCH_MIN_SCORE`.
+  결과마다 `section`(`절차` | `사례`). 사례는 지난 일탈의 기록이라 이 배치의 사실이 아니다.
 - 진행 단계는 노드에서 `emit_step(stage, text, **data)` — custom 스트림 → `AgentService`가 SSE `message`(type=custom)로 전달.
   백그라운드 실행(`AgentService.run_state`)은 `on_custom`으로 받아 이벤트마다 `rca_agent_run.steps`에 저장한다.
   반환된 `AgentStep`은 state(`steps`)에도 쌓는다. 로그에는 남기지 않는다.

@@ -50,4 +50,5 @@ def repository(
         embedder,
         kgmp_collection=qdrant_settings.QDRANT_COLLECTION_KGMP,
         reason_collection=qdrant_settings.QDRANT_COLLECTION_REASON,
+        sop_collection=qdrant_settings.QDRANT_COLLECTION_SOP,
     )
