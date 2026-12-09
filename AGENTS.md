@@ -142,7 +142,7 @@ app/
 │   │   ├── stats_tools.py   # build_stats_tools(context_key) — InjectedState 래퍼 6개
 │   │   ├── lookup.py        # 조회·계산 툴 계산층 (배치 값·기록·같은 로트/설비 배치·배치 비교·집계)
 │   │   ├── context_tools.py # build_context_tools(context_key) — 조회·계산 툴 6개
-│   │   └── document_tools.py # search_regulation — KGMP 고시 검색
+│   │   └── document_tools.py # search_regulation — KGMP 고시 검색, search_literature — 원인 논문 검색 (RCA 5 Why)
 │   ├── rca/             # RCA Agent — 아래 "RCA Agent" 참고
 │   ├── capa/            # CAPA Agent — 아래 "CAPA Agent" 참고 (graph·state·nodes·write·verify·evaluation·prompts)
 │   │   ├── graph.py         # build_rca_graph(model_factory) / rca_graph
@@ -392,6 +392,12 @@ chatbot = builder.compile()
 - **에러**: 접속 실패·타임아웃·429/5xx → `VectorStoreUnavailableError`(503). 없는 컬렉션(404)·잘못된 필터(400)는 `UnexpectedResponse` 그대로.
 - 로그에는 검색어·payload를 남기지 않는다 (`vector search finished`: collection, limit, hits, duration_ms).
 - Qdrant 키는 **읽기 전용**이다. 컬렉션 생성·적재·인덱스 추가는 이 서버에서 하지 않는다.
+- **원인 논문 컬렉션** `QDRANT_COLLECTION_REASON`(alias `capa_reason`) → `search_reason` → 툴 `search_literature`(RCA 5 Why 전용).
+  - 수율 일탈 원인을 다룬 **영어** 논문 3편(습도·수분·부형제 × 타정·정제 물성), KGMP와 같은 e5-small(384, Cosine).
+  - payload가 KGMP와 다르다: `kind`에 **논문 제목**, `heading`(=`scope`)에 `제목 · 저자`, `source`(PDF 경로), `clause_context` 없음
+    → `ReasonChunk`(`title`←`kind`, `authors`는 `heading`에서). `KgmpKind` 필터는 쓸 수 없다. 인덱스는 `kind`·`document_id`.
+  - 점수가 0.9대에 몰려 하한은 `REASON_SEARCH_MIN_SCORE`로 따로 둔다. 영어 질의가 잘 찾힌다(툴 설명에 안내).
+  - `tests/vector/test_reason_search.py`가 alias·차원·payload 모양·검색을 확인한다.
 
 ## Statistics — `app/core/stats/`, `app/schemas/stats.py`
 
@@ -475,6 +481,7 @@ Chat 서비스     ─ InvestigationContextService.build_batch_contexts(batch_no
 | `rank_factors` | RF + SHAP — 영향을 준 인자 |
 | `compare_across_products` | 다른 제품·공정 배치와 **기록값만** 나란히 (`base_scope`·`scope`·`same_scope`). 평소 값·통계 없음 |
 | `search_regulation` | KGMP 고시 검색 — 문서 근거 (검색 문서·문서 위치·원문 발췌·chunk_id) |
+| `search_literature` | 수율 일탈 원인 논문 검색 (영어) — 메커니즘 근거 (논문 제목·저자·쪽·발췌·chunk_id). RCA 5 Why 자재·측정·환경 가설 전용 |
 
 ### 규칙
 - **에이전트 state는 에이전트마다 정의한다.** 공용 툴은 state에서 컨텍스트 키 하나만 읽는다:
@@ -492,6 +499,8 @@ Chat 서비스     ─ InvestigationContextService.build_batch_contexts(batch_no
 - `search_regulation`: 벡터 저장소 미설정·장애 → `ToolException("[search_unavailable] …")`(도구 실패),
   검색은 됐지만 맞는 조항 없음 → `status: "no_results"`(결과 없음), 있으면 `status: "ok"`.
   `KGMP_SEARCH_MIN_SCORE`를 주면 그 미만 점수는 버린다. SOP·제조지시서는 아직 미적재.
+- `search_literature`: 같은 결과 형식·오류 규약(`source: "literature"`, `[search_unavailable]`, `no_results`), 하한 `REASON_SEARCH_MIN_SCORE`.
+  CAPA·Chat에는 붙이지 않는다 (조치 근거 정본은 KGMP, 논문의 원인 설명은 RCA 결과로 넘어간다).
 - 진행 단계는 노드에서 `emit_step(stage, text, **data)` — custom 스트림 → `AgentService`가 SSE `message`(type=custom)로 전달.
   백그라운드 실행(`AgentService.run_state`)은 `on_custom`으로 받아 이벤트마다 `rca_agent_run.steps`에 저장한다.
   반환된 `AgentStep`은 state(`steps`)에도 쌓는다. 로그에는 남기지 않는다.
@@ -520,6 +529,9 @@ START → gather(1) → hypothesize(2) ─Send×N→ five_why(3) → relate(4) �
 - Why의 evidence는 `tool_call_id`가 **이 5 Why 루프에서 성공한 툴 호출**을 가리킬 때만 stat/record/document 근거가 된다
   (툴 이름·변수·배치·`EvidenceRef`를 서버가 붙인다). 없는 ID·오류 호출이면 `domain`으로 내린다.
 - `확인`은 domain이 아닌 근거가 1개 이상일 때만. 아니면 `추정`. 근거가 없으면 5단계 전에 멈추고 `stop_reason`.
+- 논문(`search_literature`, `LITERATURE_TOOLS`)은 document 근거로 붙어 보고서 `evidence_ref`에 나오지만 **`확인`에는 세지 않는다**
+  (`five_why.confirms`). 논문은 일반 메커니즘이라 이 배치의 사실이 아니다 → 근거 점수(`n_confirmed`)도 오르지 않는다.
+  툴은 playbook의 `자재`·`측정`·`환경`에만 준다 (논문이 습도·수분·부형제만 다룸).
 - 판정 가드: 데이터 없음 → 미확인, `채택`은 확인 Why ≥ 1 그리고 점수 ≥ `ADOPT_THRESHOLD`(0.45), 근거 없는 `기각` → 보류.
   점수 가중치는 `scoring.WEIGHTS` (근거 .40, 이탈 .25, 수율 관계 .20, 중요도 .15).
 
@@ -1487,6 +1499,7 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | 이상치·검정·변수 중요도 분석             | `app.core.stats.runner.run_*(FeatureTable, *Params)` |
 | RCA·CAPA 에이전트 입력 데이터            | `InvestigationContextService.build_context(incident_id)` |
 | 에이전트에 조회·통계·규정 검색 툴 붙이기   | `build_investigation_tools(context_key)` + `search_regulation` |
+| RCA에 원인 논문 근거 붙이기                | `search_literature` (playbook 자재·측정·환경, `확인`에는 세지 않음) |
 | 에이전트 진행 단계 화면 갱신              | `emit_step(stage, text, **data)` (`app/agents/progress.py`) |
 | RCA 분석 시작·진행·결과                   | `POST /api/v1/rca/{id}` → `GET …/events`(SSE) → `GET /api/v1/rca/{id}` |
 | 입력 state로 에이전트 끝까지 실행          | `AgentService.run_state(agent_id, state, on_custom=...)` |

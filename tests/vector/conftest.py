@@ -46,5 +46,8 @@ def repository(
     qdrant_client: AsyncQdrantClient, embedder: E5OnnxEmbedder, qdrant_settings: Settings
 ) -> VectorSearchRepository:
     return VectorSearchRepository(
-        qdrant_client, embedder, kgmp_collection=qdrant_settings.QDRANT_COLLECTION_KGMP
+        qdrant_client,
+        embedder,
+        kgmp_collection=qdrant_settings.QDRANT_COLLECTION_KGMP,
+        reason_collection=qdrant_settings.QDRANT_COLLECTION_REASON,
     )

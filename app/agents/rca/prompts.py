@@ -19,12 +19,19 @@ COMMON_TOOLS = (
     "search_regulation",
 )
 
+LITERATURE_HINT = (
+    "search_literature(영어 키워드)로 논문을 찾아 근거로 덧붙인다. 논문은 일반 메커니즘일 뿐 "
+    "이 배치의 사실이 아니므로, 이 배치에서 그 일이 일어났는지는 데이터 툴로 확인한다."
+)
+"""논문(capa_reason)은 습도·수분·부형제와 타정 물성만 다뤄 자재·측정·환경 가설에만 준다."""
+
 CATEGORY_PLAYBOOK: dict[Category6M, tuple[tuple[str, ...], str]] = {
     "자재": (
-        ("find_batches", "compare_groups", "correlate_with_outcome"),
+        ("find_batches", "compare_groups", "correlate_with_outcome", "search_literature"),
         "주성분 로트·원료 시험값(api_*)을 본다. find_batches(material_lot=...)로 "
         "같은 로트를 쓴 배치를 찾고 get_batch_values로 그 배치들의 수율·원료 시험값을 "
-        "견준다. 로트별 차이는 compare_groups로.",
+        "견준다. 로트별 차이는 compare_groups로. 원료 수분·부형제가 타정에 미치는 메커니즘은 "
+        f"{LITERATURE_HINT}",
     ),
     "설비": (
         ("find_batches", "detect_outliers", "compare_groups"),
@@ -37,9 +44,10 @@ CATEGORY_PLAYBOOK: dict[Category6M, tuple[tuple[str, ...], str]] = {
         "평소 값을, correlate_with_outcome으로 수율과의 관계를 확인한다.",
     ),
     "측정": (
-        ("detect_outliers", "correlate_with_outcome"),
+        ("detect_outliers", "correlate_with_outcome", "search_literature"),
         "IPC 값(ipc_*, 작업실 온습도·외기 습도는 환경)·정제 무게 편차·폐기 수를 본다. "
-        "detect_outliers로 이번 배치의 측정 이상을 찾는다.",
+        "detect_outliers로 이번 배치의 측정 이상을 찾는다. 분말 수분·정제 경도 같은 측정값이 "
+        f"수율과 이어지는 메커니즘은 {LITERATURE_HINT}",
     ),
     "인력": (
         ("compare_groups", "correlate_with_outcome"),
@@ -47,11 +55,11 @@ CATEGORY_PLAYBOOK: dict[Category6M, tuple[tuple[str, ...], str]] = {
         "배치와 아닌 배치를 견준다. 작업자 기록은 데이터에 없다.",
     ),
     "환경": (
-        ("detect_outliers", "correlate_with_outcome", "compare_groups"),
+        ("detect_outliers", "correlate_with_outcome", "compare_groups", "search_literature"),
         "작업실 온도(ipc_powder_room_temp)·작업실 상대습도(ipc_powder_room_rh)를 본다. "
         "외기 상대습도(ipc_powder_outdoor_rh)는 작업실 습도가 바깥 날씨를 따라갔는지(공조가 "
         "막지 못했는지) 보는 참고값이다. 외기 온도는 기록이 없다. 환경 변수가 없는 제품·공정이면 "
-        "추가 조사 항목으로 남긴다.",
+        f"추가 조사 항목으로 남긴다. 습도가 분말·타정에 미치는 메커니즘은 {LITERATURE_HINT}",
     ),
 }
 
@@ -143,6 +151,7 @@ def five_why_system(hypothesis: Hypothesis, max_tool_calls: int) -> str:
         f"- 1번 Why는 '왜 수율이 낮았나'에서 시작해 이 가설의 메커니즘으로 내려간다.\n"
         f"- 각 Why의 답은 툴 결과(통계·배치 기록·KGMP 문서)로 확인한다. 확인할 수 없으면 추정으로 "
         f"남기고, 더 내려갈 근거가 없으면 {MAX_WHYS}단계 전에 멈춘다.\n"
+        "- 논문(search_literature)은 메커니즘 설명으로만 덧붙인다. 논문만으로는 확인이 아니다.\n"
         f"- 툴 호출은 모두 합쳐 {max_tool_calls}번 이하. 필요한 것만 부른다.\n"
         f"- 가설과 반대되는 근거가 나오면 그대로 받아들인다.\n"
         f"- 조사 힌트 ({hypothesis.category_6m}): {hint}\n"

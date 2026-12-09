@@ -1,5 +1,7 @@
 """Qdrant 벡터 검색 (읽기 전용). 에이전트 Tool과 서비스가 공용으로 쓴다.
 
+- 컬렉션(alias): KGMP 고시 `capa_kgmp`(`search_kgmp`),
+  수율 일탈 원인 논문 `capa_reason`(`search_reason`).
 - 검색어 임베딩은 `Embedder`(e5 "query: " 접두사 포함)가,
   검색은 `AsyncQdrantClient.query_points`가 한다.
 - 로그에는 검색어·payload를 남기지 않는다 (컬렉션, limit, 결과 수, 소요 시간만).
@@ -16,7 +18,13 @@ from app.core.config import Settings
 from app.core.embeddings import Embedder, get_embedder
 from app.core.exceptions import VectorStoreUnavailableError
 from app.db.vector import vector_database
-from app.schemas.vector_search import KgmpChunk, KgmpKind, KgmpSearchHit
+from app.schemas.vector_search import (
+    KgmpChunk,
+    KgmpKind,
+    KgmpSearchHit,
+    ReasonChunk,
+    ReasonSearchHit,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -27,11 +35,17 @@ _TRANSIENT_STATUS = {429, 500, 502, 503, 504}
 
 class VectorSearchRepository:
     def __init__(
-        self, client: AsyncQdrantClient, embedder: Embedder, *, kgmp_collection: str
+        self,
+        client: AsyncQdrantClient,
+        embedder: Embedder,
+        *,
+        kgmp_collection: str,
+        reason_collection: str = "capa_reason",
     ) -> None:
         self._client = client
         self._embedder = embedder
         self._kgmp_collection = kgmp_collection
+        self._reason_collection = reason_collection
 
     async def search(
         self,
@@ -125,6 +139,26 @@ class VectorSearchRepository:
             for p in points
         ]
 
+    async def search_reason(
+        self,
+        query: str,
+        *,
+        limit: int = 5,
+        score_threshold: float | None = None,
+    ) -> list[ReasonSearchHit]:
+        """수율 일탈 원인 논문(영어) 검색. 필터 없이 전체 논문에서 찾는다."""
+        points = await self.search(
+            self._reason_collection, query, limit=limit, score_threshold=score_threshold
+        )
+        return [
+            ReasonSearchHit(
+                point_id=p.id,
+                score=p.score,
+                chunk=ReasonChunk.model_validate(p.payload or {}),
+            )
+            for p in points
+        ]
+
 
 def get_vector_search_repository(settings: Settings) -> VectorSearchRepository:
     """lifespan이 만든 공용 클라이언트·임베더로 repository를 조립한다.
@@ -135,4 +169,5 @@ def get_vector_search_repository(settings: Settings) -> VectorSearchRepository:
         vector_database.client,
         get_embedder(),
         kgmp_collection=settings.QDRANT_COLLECTION_KGMP,
+        reason_collection=settings.QDRANT_COLLECTION_REASON,
     )
