@@ -263,7 +263,7 @@ async def _insert_incident(
     over = [x["observed_at"] for x in trace.logs if (x["ejection"] or 0) > base.ejection_max]
     if over:
         first_at, last_at = min(over), max(over)
-        window = EjectionWindow(first_at, last_at, trace.chipped_between(first_at, last_at))
+        window = EjectionWindow(first_at, last_at, trace.rejected_between(first_at, last_at))
     facts = DraftFacts(
         process_name=TABLETING,
         judgment=judgment,
@@ -272,7 +272,7 @@ async def _insert_incident(
         upper=base.yield_upper_limit,
         batch_size=trace.batch_size,
         good_qty=trace.good_qty,
-        chipped=trace.chipped,
+        rejected=trace.rejected,
         ejection_max=max(x["ejection"] for x in trace.logs if x["ejection"] is not None),
         baseline_batch=BASELINE_BATCH,
         baseline_yield=base.yield_pct,
@@ -366,7 +366,7 @@ async def _insert_batch(
             {
                 **step,
                 **people,
-                "work_desc": "타정 및 깨짐 선별",
+                "work_desc": "타정 및 외관 선별",
                 "actual_output": trace.good_qty,
                 "yield_pct": trace.yield_pct,
                 "work_start": trace.first_at,
@@ -374,10 +374,10 @@ async def _insert_batch(
                 "yield_basis_qty": trace.batch_size,
                 "yield_basis_unit": base.batch_size_unit,
                 "yield_basis_type": "제조지시 수량",
-                "yield_out_reason": "깨짐 선별 후 수율 하한 미달" if below else None,
+                "yield_out_reason": "선별 불량 폐기 후 수율 하한 미달" if below else None,
                 "startup_waste_count": trace.startup_waste,
                 "startup_waste_source": f"{trace.source} · waste",
-                "reject_count": trace.chipped,
+                "reject_count": trace.rejected,
             }
         ],
     )
@@ -413,7 +413,7 @@ async def _insert_batch(
                 "source_ref": f"{trace.source} · {column}",
             }
             for seq, loss_type, qty, column in (
-                (1, "깨짐", trace.chipped, "chipping_reject_qty_interval"),
+                (1, "선별 불량", trace.rejected, "reject_qty_interval"),
                 (2, "기타 폐기", trace.waste, "waste"),
             )
         ],

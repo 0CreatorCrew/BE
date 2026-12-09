@@ -182,18 +182,19 @@ async def test_closed_717_reports(
     assert [s["state"] for s in lifecycle["stages"]] == ["done"] * 4
 
     # 보고서 본문에 적은 수치가 CSV에서 적재한 기록과 같다
-    [[yield_pct, good, chipped, window]] = seed_db.rows(
+    [[yield_pct, good, rejected, window]] = seed_db.rows(
         "SELECT s.yield_pct, s.actual_output::int, l.loss_qty::int,"
-        " (SELECT sum(r.measured_value)::int FROM br_ipc_result r JOIN ipc_item i"
+        " (SELECT sum((r.result_text::jsonb->>'reject_qty_interval')::int)"
+        "  FROM br_ipc_result r JOIN ipc_item i"
         "  USING (ipc_item_id) WHERE r.order_id = o.order_id"
-        "  AND i.item_code = 'powder_interval_chipped'"
+        "  AND i.item_code = 'powder_tableting_raw'"
         "  AND r.tested_at >= '2020-08-26 11:20' AND r.tested_at < '2020-08-26 12:50')"
         " FROM manufacturing_order o JOIN br_step s USING (order_id)"
         " JOIN br_step_loss l USING (order_id, step_no)"
-        " WHERE o.batch_no = '717' AND l.loss_type = '깨짐'"
+        " WHERE o.batch_no = '717' AND l.loss_type = '선별 불량'"
     )
     detail = closing["sections"]["yield_detail"]["occurrence_detail"]
-    for text in (f"{yield_pct}%", f"{int(chipped):,}정", f"{int(window):,}정"):
+    for text in (f"{yield_pct}%", f"{int(rejected):,}정", f"{int(window):,}정"):
         assert text in detail
     assert good == "94217"
 

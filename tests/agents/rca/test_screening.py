@@ -86,4 +86,4 @@ def test_environment_ipc_items_are_environment() -> None:
 
     assert ipc_variable("powder_room_temp", "작업실 온도", "°C").category_6m == "환경"
     assert ipc_variable("powder_outdoor_rh", "외기 상대습도", "%").category_6m == "환경"
-    assert ipc_variable("powder_interval_chipped", "깨짐", "정").category_6m == "측정"
+    assert ipc_variable("powder_container_moisture", "용기 투입 시 수분", "%").category_6m == "측정"
