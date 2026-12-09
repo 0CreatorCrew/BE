@@ -458,7 +458,8 @@ Chat 서비스     ─ InvestigationContextService.build_batch_contexts(batch_no
   + `variables`(열 → 화면 이름·단위·6M·출처) + `scope`(비교 범위)
   + `records`(배치 번호 → 숫자가 아닌 기록: 설비, 주성분 로트, 작업 시각, 정지 사유, 이탈 사유).
   변수 카탈로그는 `app/core/batch_variables.py` (원료 시험 `api_*`, IPC `ipc_*`는 DB 항목 마스터에서 자동 생성).
-  IPC는 6M `측정`이고, 작업실 온도·상대습도·외기 상대습도(`ENVIRONMENT_IPC_ITEMS`)만 `환경`이다. 외기 온도는 데이터에 없다.
+  IPC는 6M `측정`이고, 작업실 온도·상대습도·외기 상대습도(`ENVIRONMENT_IPC_ITEMS`)는 `환경`, 용기 개방·대기 시간(`METHOD_IPC_ITEMS`)은
+  `방법`, 혼합분말 투입 수분(`MATERIAL_IPC_ITEMS`)은 `자재`다 (흡습은 분말 상태라 측정 관리 가설로 세우지 않는다). 외기 온도는 데이터에 없다.
 - CAPA 조치 후 배치처럼 기준 범위 밖 배치는 `build_context(..., include_order_ids=[...])`로 넣는다.
 - `build_batch_context(batch_nos)`(발생보고서 없이 배치 번호로): 처음 찾은 배치의 제품·공정(지정 공정 → 수율 기록 공정)이
   범위, 범위 안 요청 배치가 모두 `focus_row_ids`. DB에 없는 번호는 `missing_batch_nos`, 있지만 범위 밖(다른 제품·공정 기록 없음)은

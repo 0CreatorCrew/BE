@@ -80,10 +80,12 @@ async def test_without_lots_there_is_nothing_to_compare() -> None:
     assert rca_service.current_label("자재", ctx) == "이번"
 
 
-def test_environment_ipc_items_are_environment() -> None:
-    """작업실 온습도·외기 습도 IPC는 RCA 환경 칸, 나머지 IPC는 측정."""
+def test_ipc_items_are_split_into_environment_method_and_material() -> None:
+    """작업실 온습도·외기 습도 IPC는 환경, 용기 개방·대기는 방법, 투입 수분은 자재, 그 밖은 측정."""
     from app.core.batch_variables import ipc_variable
 
     assert ipc_variable("powder_room_temp", "작업실 온도", "°C").category_6m == "환경"
     assert ipc_variable("powder_outdoor_rh", "외기 상대습도", "%").category_6m == "환경"
-    assert ipc_variable("powder_container_moisture", "용기 투입 시 수분", "%").category_6m == "측정"
+    assert ipc_variable("powder_container_open", "용기 개방 시간", "분").category_6m == "방법"
+    assert ipc_variable("powder_container_moisture", "용기 투입 시 수분", "%").category_6m == "자재"
+    assert ipc_variable("weight_variation", "질량편차", "%").category_6m == "측정"

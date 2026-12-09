@@ -28,9 +28,12 @@ LITERATURE_HINT = (
 CATEGORY_PLAYBOOK: dict[Category6M, tuple[tuple[str, ...], str]] = {
     "자재": (
         ("find_batches", "compare_groups", "correlate_with_outcome", "search_literature"),
-        "주성분 로트·원료 시험값(api_*)을 본다. find_batches(material_lot=...)로 "
-        "같은 로트를 쓴 배치를 찾고 get_batch_values로 그 배치들의 수율·원료 시험값을 "
-        "견준다. 로트별 차이는 compare_groups로. 원료 수분·부형제가 타정에 미치는 메커니즘은 "
+        "주성분 로트·원료 시험값(api_*)과 혼합분말 투입 수분(ipc_powder_container_moisture)을 "
+        "본다. 투입 수분이 평소보다 높으면 분말이 흡습한 것이다 — compare_to_usual로 이번 값과 "
+        "평소 값을, correlate_with_outcome으로 수율과의 관계를 확인한다. find_batches"
+        "(material_lot=...)로 같은 로트를 쓴 배치를 찾고 get_batch_values로 그 배치들의 수율·"
+        "원료 시험값을 견준다. 로트별 차이는 compare_groups로. 분말 수분·부형제가 타정에 미치는 "
+        "메커니즘은 "
         f"{LITERATURE_HINT}",
     ),
     "설비": (
@@ -46,7 +49,8 @@ CATEGORY_PLAYBOOK: dict[Category6M, tuple[tuple[str, ...], str]] = {
     "측정": (
         ("detect_outliers", "correlate_with_outcome", "search_literature"),
         "IPC 값(ipc_*, 작업실 온습도·외기 습도는 환경)·정제 무게 편차·폐기 수를 본다. "
-        "detect_outliers로 이번 배치의 측정 이상을 찾는다. 분말 수분·정제 경도 같은 측정값이 "
+        "detect_outliers로 이번 배치의 측정 이상을 찾는다 (혼합분말 투입 수분은 자재 칸에서 "
+        "본다). 정제 경도 같은 측정값이 "
         f"수율과 이어지는 메커니즘은 {LITERATURE_HINT}",
     ),
     "인력": (
