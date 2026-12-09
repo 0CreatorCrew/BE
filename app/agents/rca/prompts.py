@@ -19,6 +19,13 @@ COMMON_TOOLS = (
     "search_regulation",
 )
 
+TRIAL_HINT = (
+    "개방/밀폐 대기 비교시험 값(ipc_powder_trial_open_* 대 ipc_powder_trial_closed_*, "
+    "list_variables의 방법 변수)이 있으면 get_batch_values로 조사 배치 값을 읽어 개방 대기가 "
+    "수분·배출력을 올렸는지 견준다. 같은 분말로 이 배치에서 직접 잰 값이라 흡습 경로의 확인 "
+    "근거가 된다 (비교 배치에는 없어 평소 값은 null이다)."
+)
+
 LITERATURE_HINT = (
     "search_literature(영어 키워드)로 논문을 찾아 근거로 덧붙인다. 논문은 일반 메커니즘일 뿐 "
     "이 배치의 사실이 아니므로, 이 배치에서 그 일이 일어났는지는 데이터 툴로 확인한다."
@@ -32,9 +39,8 @@ CATEGORY_PLAYBOOK: dict[Category6M, tuple[tuple[str, ...], str]] = {
         "본다. 투입 수분이 평소보다 높으면 분말이 흡습한 것이다 — compare_to_usual로 이번 값과 "
         "평소 값을, correlate_with_outcome으로 수율과의 관계를 확인한다. find_batches"
         "(material_lot=...)로 같은 로트를 쓴 배치를 찾고 get_batch_values로 그 배치들의 수율·"
-        "원료 시험값을 견준다. 로트별 차이는 compare_groups로. 분말 수분·부형제가 타정에 미치는 "
-        "메커니즘은 "
-        f"{LITERATURE_HINT}",
+        "원료 시험값을 견준다. 로트별 차이는 compare_groups로. "
+        f"{TRIAL_HINT} 분말 수분·부형제가 타정에 미치는 메커니즘은 {LITERATURE_HINT}",
     ),
     "설비": (
         ("find_batches", "detect_outliers", "compare_groups"),
@@ -43,7 +49,8 @@ CATEGORY_PLAYBOOK: dict[Category6M, tuple[tuple[str, ...], str]] = {
     ),
     "방법": (
         ("correlate_with_outcome", "rank_factors", "compare_groups"),
-        "셋업 시간·시운전 횟수·속도 변경처럼 작업 방법 변수를 본다. compare_to_usual로 이번 값과 "
+        "셋업 시간·시운전 횟수·속도 변경, 용기 개방·대기 시간처럼 작업 방법 변수를 본다. "
+        f"{TRIAL_HINT} compare_to_usual로 이번 값과 "
         "평소 값을, correlate_with_outcome으로 수율과의 관계를 확인한다.",
     ),
     "측정": (

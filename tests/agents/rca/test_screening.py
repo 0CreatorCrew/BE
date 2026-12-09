@@ -87,5 +87,8 @@ def test_ipc_items_are_split_into_environment_method_and_material() -> None:
     assert ipc_variable("powder_room_temp", "작업실 온도", "°C").category_6m == "환경"
     assert ipc_variable("powder_outdoor_rh", "외기 상대습도", "%").category_6m == "환경"
     assert ipc_variable("powder_container_open", "용기 개방 시간", "분").category_6m == "방법"
+    assert (
+        ipc_variable("powder_trial_open_moisture", "시험 개방 대기 수분", "%").category_6m == "방법"
+    )
     assert ipc_variable("powder_container_moisture", "용기 투입 시 수분", "%").category_6m == "자재"
     assert ipc_variable("weight_variation", "질량편차", "%").category_6m == "측정"
