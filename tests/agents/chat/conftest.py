@@ -14,7 +14,14 @@ from app.agents.tools import document_tools
 from app.core.batch_variables import FIXED_VARIABLES
 from app.schemas.chat import ChatResult, ChatSessionMemory
 from app.schemas.investigation import BatchContextSet, InvestigationContext
-from app.schemas.vector_search import ClauseContext, KgmpChunk, KgmpKind, KgmpSearchHit
+from app.schemas.vector_search import (
+    ClauseContext,
+    KgmpChunk,
+    KgmpKind,
+    KgmpSearchHit,
+    SopChunk,
+    SopSearchHit,
+)
 from tests.agents.chat.fake_model import ScriptedChatModel
 from tests.agents.tools.conftest import make_context
 
@@ -147,12 +154,33 @@ class ChatConversation:
         return dict(snapshot.values)
 
 
-# ── 가짜 KGMP 검색 ─────────────────────────────────────────────────────────────
+# ── 가짜 문서 검색 (KGMP·SOP) ──────────────────────────────────────────────────
+
+SOP_TITLE = "타정 수율 일탈 대응 표준작업절차서"
 
 
 class _FakeKgmp:
-    def __init__(self, chunk_ids: list[str]) -> None:
+    def __init__(self, chunk_ids: list[str], sop_ids: list[str] | None = None) -> None:
         self.chunk_ids = chunk_ids
+        self.sop_ids = sop_ids or []
+
+    async def search_sop(self, query, *, limit, score_threshold=None):
+        return [
+            SopSearchHit(
+                point_id=100 + i,
+                score=0.88 - i * 0.01,
+                chunk=SopChunk.model_validate(
+                    {
+                        "id": chunk_id,
+                        "kind": SOP_TITLE,
+                        "location": "3. 작업 절차 > 3.2 분말 대기·투입",
+                        "heading": "3.2 분말 대기·투입",
+                        "text": "호퍼가 준비되면 그때 뚜껑을 열고 바로 투입한다 (개방 3분 이내).",
+                    }
+                ),
+            )
+            for i, chunk_id in enumerate(self.sop_ids)
+        ]
 
     async def search_kgmp(self, query, *, limit, kinds=None, score_threshold=None):
         return [
@@ -173,7 +201,11 @@ class _FakeKgmp:
         ]
 
 
-def use_kgmp(monkeypatch: pytest.MonkeyPatch, chunk_ids: list[str]) -> None:
+def use_kgmp(
+    monkeypatch: pytest.MonkeyPatch, chunk_ids: list[str], sop_ids: list[str] | None = None
+) -> None:
     monkeypatch.setattr(
-        document_tools, "get_vector_search_repository", lambda _settings: _FakeKgmp(chunk_ids)
+        document_tools,
+        "get_vector_search_repository",
+        lambda _settings: _FakeKgmp(chunk_ids, sop_ids),
     )

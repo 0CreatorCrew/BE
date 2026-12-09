@@ -687,7 +687,7 @@ START → write(초안) → review ─승인→ write(평가 계획) → review 
 
 ## Chat Agent (물어보기) — `app/agents/chat/`, `app/services/chat_service.py`, `app/api/v1/chat.py`
 
-운영 값 조회·배치 간 비교·통계·전문 지식(KGMP) 질문에 답한다. 한 대화(thread) 안에서 배치 질문과 배치와 무관한
+운영 값 조회·배치 간 비교·통계·전문 지식(KGMP 규정·사내 SOP) 질문에 답한다. 한 대화(thread) 안에서 배치 질문과 배치와 무관한
 지식 질문을 섞어도 맥락이 이어지고, 여러 배치(여러 제품 포함)를 다룰 수 있다. 추천 질문은 범위 밖.
 
 ### 그래프
@@ -700,7 +700,7 @@ START → understand → resolve ─┬→ answer_directly ───────
 | `understand` | LLM 구조화 출력 `ChatPlan` (intent·질문에 **명시된** 배치·기준·공정·지표·원인 요인·`batch_ref`·확인 질문). 입력: 요약 + 최근 대화 + 세션. `SKIP_STREAM_TAG` |
 | `resolve` | 결정적 `targets.resolve_targets(plan, session, data)` → 대상 확정 + 배치 상태 issue + 활성 컨텍스트 + 경로 |
 | `answer_directly` | 결정적 문장을 `emit_answer`로 (확인 질문, 요청 배치가 모두 없음/범위 밖, 원인 요인 데이터 없음 → "확정할 수 없습니다") |
-| `agent` ⇄ `tools` | 공용 툴 12개 + `compare_across_products` + `search_regulation` ReAct (배치 데이터가 없으면 `search_regulation`만). 툴 루프는 `work`에 쌓는다. `SKIP_STREAM_TAG`, 툴 호출마다 `emit_step`. 예산 `CHAT_MAX_TOOL_CALLS` |
+| `agent` ⇄ `tools` | 공용 툴 12개 + `compare_across_products` + `get_past_cases` + `search_regulation` + `search_sop` ReAct (배치 데이터가 없으면 문서 검색 2개·`get_past_cases`만). 문서 검색 결과(KGMP·SOP)가 `sources`가 된다. 툴 루프는 `work`에 쌓는다. `SKIP_STREAM_TAG`, 툴 호출마다 `emit_step`. 예산 `CHAT_MAX_TOOL_CALLS` |
 | `respond` | 툴 결과로 최종 답 LLM 1회 — **이 노드 토큰만** SSE `delta`로 나간다 |
 | `finalize` | 결정적. 성공한 툴 결과에서 `sources`·`issues`·`comparisons` → `ChatResult`, 세션 갱신(`update_session`), 대화에 질문·답 추가, 턴 임시 값 비우기 |
 | `compact` | 대화가 `CHAT_MEMORY_MAX_TOKENS`(근사)를 넘으면 최근 `CHAT_MEMORY_KEEP_TURNS`턴만 남기고 이전 대화를 기존 요약과 합쳐 다시 요약(LLM 1회, `SKIP_STREAM_TAG`) → 접은 메시지 `RemoveMessage`. 실패하면 경고 로그(`error_type`)만 남기고 다음 턴에 다시 시도. `result`를 비운다 |
@@ -734,7 +734,7 @@ START → understand → resolve ─┬→ answer_directly ───────
 | `batch_unchecked` | 질문에서 배치 번호로 인식하지 못해 DB를 확인하지 않은 배치 → 번호를 정확히 적어 달라고 한다 |
 | `missing_value` | 배치는 있지만 그 측정값 기록이 없음 — 값은 `null`, **0으로 계산하지 않는다** |
 | `unknown_metric` | 분석 데이터에 없는 지표 |
-| `no_documents` | 문헌 검색 결과 없음 (`no_results`) |
+| `no_documents` | 문헌 검색(규정·SOP) 결과 없음 (`no_results`). `tool`로 어느 검색인지 구별 |
 | `tool_failed` | 검색 저장소 장애, 예상 못한 툴 예외 (`ToolNode(handle_tool_errors=tool_error_message)` → `[tool_failed]`) |
 | `insufficient_evidence` | 원인 질문인데 그 요인 데이터가 없음 (예: 외기 온도. 작업실 온습도·외기 습도는 IPC `ipc_powder_room_*`·`ipc_powder_outdoor_rh`로 있다) → 원인을 확정하지 않는다 |
 
@@ -1520,7 +1520,7 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | 다른 트레이서(Langfuse 등) 추가           | `get_agent_service`에서 `AgentService(callbacks=[...])` |
 | 이상치·검정·변수 중요도 분석             | `app.core.stats.runner.run_*(FeatureTable, *Params)` |
 | RCA·CAPA 에이전트 입력 데이터            | `InvestigationContextService.build_context(incident_id)` |
-| 에이전트에 조회·통계·규정 검색 툴 붙이기   | `build_investigation_tools(context_key)` + `search_regulation` |
+| 에이전트에 조회·통계·규정 검색 툴 붙이기   | `build_investigation_tools(context_key)` + `search_regulation` (사내 SOP는 `search_sop`) |
 | RCA에 원인 논문 근거 붙이기                | `search_literature` (playbook 자재·측정·환경, `확인`에는 세지 않음) |
 | 에이전트 진행 단계 화면 갱신              | `emit_step(stage, text, **data)` (`app/agents/progress.py`) |
 | RCA 분석 시작·진행·결과                   | `POST /api/v1/rca/{id}` → `GET …/events`(SSE) → `GET /api/v1/rca/{id}` |

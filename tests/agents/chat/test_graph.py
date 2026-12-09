@@ -186,6 +186,36 @@ async def test_knowledge_search_unavailable_is_tool_failure() -> None:
     assert run.result.sources == []
 
 
+def _sop_model() -> ScriptedChatModel:
+    return ScriptedChatModel(
+        ChatPlan(intent="knowledge", batch_ref="none"),
+        one_call(lambda _t: call("search_sop", {"query": "분말 용기 개방 시간 기준"})),
+    )
+
+
+async def test_sop_question_cites_sop_sections(monkeypatch: pytest.MonkeyPatch) -> None:
+    use_kgmp(monkeypatch, [], sop_ids=["SOP-SOP-4"])
+
+    run = await run_chat(_sop_model(), make_chat_context(()), "SOP에서 용기 개방 시간 기준은?")
+
+    [source] = run.result.sources
+    assert source.chunk_id == "SOP-SOP-4"
+    assert source.document == "타정 수율 일탈 대응 표준작업절차서"
+    assert source.location == "3. 작업 절차 > 3.2 분말 대기·투입"
+    assert run.result.issues == []
+
+
+async def test_sop_no_results_is_no_documents(monkeypatch: pytest.MonkeyPatch) -> None:
+    use_kgmp(monkeypatch, [], sop_ids=[])
+
+    run = await run_chat(_sop_model(), make_chat_context(()), "SOP에서 타정기 색깔 기준은?")
+
+    [issue] = run.result.issues
+    assert (issue.kind, issue.tool) == ("no_documents", "search_sop")
+    assert "SOP" in issue.message
+    assert run.result.sources == []
+
+
 # ── 실패 유형 구별 ──────────────────────────────────────────────────────────────
 
 

@@ -112,7 +112,8 @@ async def test_knowledge_question_without_any_batch_data(monkeypatch: pytest.Mon
 
     run = await run_chat(model, None, "청소 밸리데이션 기준이 뭐야?")
 
-    assert model.bound_tools == ["get_past_cases", "search_regulation"]  # 배치 툴은 붙이지 않는다
+    # 배치 툴은 붙이지 않는다 (문서 검색·지난 사건만)
+    assert model.bound_tools == ["get_past_cases", "search_regulation", "search_sop"]
     assert [s.chunk_id for s in run.result.sources] == ["KGMP-p310-s1"]
     assert run.result.session.focus is None
 
