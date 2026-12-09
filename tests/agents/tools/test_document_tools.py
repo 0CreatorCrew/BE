@@ -1,19 +1,22 @@
-"""규정·논문 검색 툴. 결과 변환은 가짜 repository로, 미설정 시 동작은 실제 홀더로 확인
+"""규정·논문·SOP 검색 툴. 결과 변환은 가짜 repository로, 미설정 시 동작은 실제 홀더로 확인
 (네트워크 없음).
 
-실제 Qdrant 검색은 tests/vector/test_regulation_tool.py·test_reason_search.py.
+실제 Qdrant 검색은 tests/vector/test_regulation_tool.py·test_reason_search.py·test_sop_search.py.
 """
 
 import pytest
 
-from app.agents.tools import parse_tool_error, search_literature, search_regulation
+from app.agents.tools import parse_tool_error, search_literature, search_regulation, search_sop
 from app.agents.tools.document_tools import (
     LITERATURE_NO_RESULTS_MESSAGE,
     LITERATURE_UNAVAILABLE_MESSAGE,
     NO_RESULTS_MESSAGE,
+    SOP_NO_RESULTS_MESSAGE,
+    SOP_UNAVAILABLE_MESSAGE,
     UNAVAILABLE_MESSAGE,
     search_literature_docs,
     search_regulation_docs,
+    search_sop_docs,
 )
 from app.schemas.vector_search import (
     ClauseContext,
@@ -22,6 +25,8 @@ from app.schemas.vector_search import (
     KgmpSearchHit,
     ReasonChunk,
     ReasonSearchHit,
+    SopChunk,
+    SopSearchHit,
 )
 
 pytestmark = pytest.mark.anyio
@@ -178,3 +183,95 @@ async def test_search_literature_without_vector_store_is_tool_failure() -> None:
     result = await search_literature.ainvoke({"query": "moisture"})
 
     assert parse_tool_error(result) == ("search_unavailable", LITERATURE_UNAVAILABLE_MESSAGE)
+
+
+# ── 사내 SOP (capa_sop) ───────────────────────────────────────────────────────
+
+
+SOP_TITLE = "타정 수율 일탈 대응 표준작업절차서"
+
+
+def _sop_chunk(
+    chunk_id: str, location: str, text: str = "혼합분말은 밀폐 용기로 대기한다."
+) -> SopChunk:
+    return SopChunk.model_validate(
+        {
+            "id": chunk_id,
+            "kind": SOP_TITLE,
+            "source": "data/SOP/SOP.docx",
+            "location": location,
+            "heading": location.rsplit(" > ", 1)[-1],
+            "scope": SOP_TITLE,
+            "text": text,
+            "warning": "",
+        }
+    )
+
+
+class _FakeSopRepository:
+    def __init__(self, *, empty: bool = False) -> None:
+        self.calls: list[dict] = []
+        self.empty = empty
+
+    async def search_sop(self, query, *, limit, score_threshold=None):
+        self.calls.append({"query": query, "limit": limit, "score_threshold": score_threshold})
+        if self.empty:
+            return []
+        return [
+            SopSearchHit(
+                point_id=3,
+                score=0.88123,
+                chunk=_sop_chunk("SOP-SOP-4", "3. 작업 절차 > 3.2 분말 대기·투입", "가" * 1000),
+            ),
+            SopSearchHit(
+                point_id=12,
+                score=0.87,
+                chunk=_sop_chunk("SOP-SOP-13", "4. 사례 1 — 제품 13 · 배치 851 > 4.3 CA·PA"),
+            ),
+        ]
+
+
+def test_sop_chunk_tells_case_sections_apart() -> None:
+    assert not _sop_chunk("a", "3. 작업 절차 > 3.6 CA·PA 작성 기준").is_case
+    assert _sop_chunk("b", "5. 사례 2 — 제품 17 · 배치 717 (종결)").is_case
+
+
+async def test_search_sop_docs_formats_hits() -> None:
+    repository = _FakeSopRepository()
+
+    result = await search_sop_docs(repository, "용기 개방", limit=2, score_threshold=0.8)
+
+    assert repository.calls == [{"query": "용기 개방", "limit": 2, "score_threshold": 0.8}]
+    assert (result["source"], result["status"]) == ("sop", "ok")
+    procedure, case = result["results"]
+    assert procedure["document"] == SOP_TITLE
+    assert procedure["location"] == "3. 작업 절차 > 3.2 분말 대기·투입"
+    assert procedure["heading"] == "3.2 분말 대기·투입"
+    assert procedure["section"] == "절차"
+    assert len(procedure["excerpt"]) == 400 and procedure["excerpt"].endswith("…")
+    assert procedure["score"] == 0.881
+    assert procedure["evidence"] == {
+        "kind": "document",
+        "label": SOP_TITLE,
+        "ref": "SOP-SOP-4",
+        "location": "3. 작업 절차 > 3.2 분말 대기·투입",
+    }
+    # 지난 일탈 사례는 절차와 구별된다 (CAPA는 참고 사례로만 인용)
+    assert case["section"] == "사례"
+
+
+async def test_search_sop_docs_no_results_is_not_a_failure() -> None:
+    result = await search_sop_docs(_FakeSopRepository(empty=True), "관계없는 질문")
+
+    assert result == {
+        "source": "sop",
+        "status": "no_results",
+        "results": [],
+        "message": SOP_NO_RESULTS_MESSAGE,
+    }
+
+
+async def test_search_sop_without_vector_store_is_tool_failure() -> None:
+    result = await search_sop.ainvoke({"query": "용기 개방 시간"})
+
+    assert parse_tool_error(result) == ("search_unavailable", SOP_UNAVAILABLE_MESSAGE)

@@ -5,12 +5,13 @@ from typing import Annotated
 from fastapi import APIRouter, Path, status
 
 from app.api.deps import CurrentProfileDep, DemoServiceDep
-from app.schemas.demo import ActionCode, DemoActionsPerformed, DemoBatchDeleted, DemoBatchLoaded
+from app.schemas.demo import DemoActionsPerformed, DemoBatchDeleted, DemoBatchLoaded
 from app.schemas.error import ErrorResponse
 
 router = APIRouter(prefix="/demo", tags=["demo"])
 
 BatchNo = Annotated[str, Path(max_length=50, description="시연 배치 번호", examples=["851"])]
+IncidentId = Annotated[int, Path(ge=1, description="시연 배치의 사건 ID (적재 응답의 incident_id)")]
 
 _ERRORS = {
     status.HTTP_401_UNAUTHORIZED: {"model": ErrorResponse, "description": "로그인 필요"},
@@ -66,19 +67,23 @@ async def delete_demo_batch(
 
 
 @router.post(
-    "/batches/{batch_no}/actions/{action_type}",
-    summary="시연 CAPA 조치 수행 (CA·PA)",
+    "/capa/{incident_id}/actions",
+    summary="시연 CAPA 조치 수행 (CA·PA 한 번에)",
     description=(
-        "CAPA 보고서를 승인한 뒤, 현장 대신 시정조치(CA) 또는 예방조치(PA)를 모두 완료로 기록한다 "
-        "(수행일·수행 증빙). 요청 본문은 없다. CA와 PA가 모두 끝나면 CAPA Agent가 "
-        "유효성 평가 초안을 쓰기 시작한다. "
-        "852를 먼저 적재하면 조치 후 배치로 평가한다."
+        "CAPA 보고서를 승인한 뒤, 현장 대신 이 사건의 시정조치(CA)·예방조치(PA)를 모두 완료로 "
+        "기록한다 (수행일·수행 증빙). 요청 본문은 없다. 커밋한 뒤 CAPA Agent가 유효성 평가 "
+        "초안을 쓰기 시작하고, 끝나면 공정 엔지니어·품질 담당자에게 알린다. "
+        "852를 먼저 적재하면 조치 후 배치로 평가한다. 그 배치의 담당자만 부를 수 있다."
     ),
     responses={
         **_ERRORS,
+        status.HTTP_403_FORBIDDEN: {
+            "model": ErrorResponse,
+            "description": "이 배치의 공정 엔지니어·품질 담당자가 아님",
+        },
         status.HTTP_404_NOT_FOUND: {
             "model": ErrorResponse,
-            "description": "시연 배치가 아님, 적재되지 않음, CAPA 보고서가 없음",
+            "description": "사건이 없음, 시연 배치의 사건이 아님, CAPA 보고서가 없음",
         },
         status.HTTP_409_CONFLICT: {
             "model": ErrorResponse,
@@ -87,9 +92,6 @@ async def delete_demo_batch(
     },
 )
 async def perform_demo_actions(
-    batch_no: BatchNo,
-    action_type: Annotated[ActionCode, Path(description="CA 시정조치 | PA 예방조치")],
-    profile: CurrentProfileDep,
-    service: DemoServiceDep,
+    incident_id: IncidentId, profile: CurrentProfileDep, service: DemoServiceDep
 ) -> DemoActionsPerformed:
-    return await service.perform_actions(batch_no, action_type)
+    return await service.perform_actions(incident_id, profile)

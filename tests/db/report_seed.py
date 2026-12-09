@@ -72,7 +72,7 @@ ENGINEER_ALERTS = [
     ("RCA 보고서 승인 완료", "rca"),
     ("CAPA 분석 완료", "capa"),
     ("CAPA 분석 승인 완료", "capa"),
-    ("조치 후 유효성 평가 완료", "effectiveness"),
+    ("조치 수행·유효성 평가 완료", "effectiveness"),
     ("CAPA 보고서 승인 완료", "capa"),
     ("완료보고서 승인 완료", "completion"),
 ]

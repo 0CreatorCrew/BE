@@ -20,7 +20,7 @@ class EjectionWindow:
 
     first_at: datetime
     last_at: datetime
-    chipped: int
+    rejected: int
 
 
 @dataclass(frozen=True)
@@ -32,7 +32,7 @@ class DraftFacts:
     upper: Decimal | None
     batch_size: int
     good_qty: int
-    chipped: int
+    rejected: int
     ejection_max: Decimal
     baseline_batch: str
     baseline_yield: Decimal
@@ -48,13 +48,14 @@ def draft_texts(f: DraftFacts) -> dict[str, str]:
         "occurrence_detail": (
             f"{f.process_name} 수율이 {_num(f.yield_pct)}%로 {deviation}. "
             f"제조지시 수량 {f.batch_size:,}정 중 양품은 {f.good_qty:,}정이고, "
-            f"깨짐 선별로 {f.chipped:,}정을 제외했다. "
+            f"외관 선별에서 불량 {f.rejected:,}정을 제외했다. "
             f"비교 배치 {f.baseline_batch}의 수율은 {_num(f.baseline_yield)}%다."
         ),
         "field_check_result": _record_check(f),
         "initial_assessment": (
-            f"{f.process_name} 수율이 {deviation}. 깨짐으로 선별한 {f.chipped:,}정은 양품에서 "
-            "제외했다. 남은 양품의 외관·경도에 미치는 영향은 시험으로 확인해야 하며, "
+            f"{f.process_name} 수율이 {deviation}. "
+            f"외관 선별에서 불량으로 제외한 {f.rejected:,}정은 양품에 넣지 않았다. "
+            "남은 양품의 외관·경도에 미치는 영향은 시험으로 확인해야 하며, "
             "원인은 RCA에서 조사한다."
         ),
         "initial_action": _action(f),
@@ -77,7 +78,7 @@ def _record_check(f: DraftFacts) -> str:
         return text + "비교 배치의 최대값을 넘은 구간은 없다."
     return text + (
         f"비교 배치의 최대값을 넘은 {_span(f.window)} 사이에 "
-        f"깨짐 {f.chipped:,}정 중 {f.window.chipped:,}정이 발생했다."
+        f"선별 불량 {f.rejected:,}정 중 {f.window.rejected:,}정이 발생했다."
     )
 
 

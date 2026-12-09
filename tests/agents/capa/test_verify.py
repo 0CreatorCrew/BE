@@ -19,6 +19,8 @@ from app.agents.capa.verify import (
 from app.agents.capa.verify import _values as verify_values
 from app.schemas.capa_agent import ActionDraft, CapaCause, CapaTask, PlanDraft
 
+SOP_TITLE = "타정 수율 일탈 대응 표준작업절차서"
+
 CAUSE = CapaCause(
     cause_no=1,
     category_6m="방법",
@@ -41,14 +43,33 @@ def _hit(chunk_id: str, *, warning: str | None = None, excerpt: str = "원문") 
     }
 
 
-def _search(call_id: str, *hits: dict, status: str = "ok") -> list:
-    body = {"source": "kgmp", "status": status, "results": list(hits)}
+def _sop_hit(chunk_id: str, *, section: str = "절차", excerpt: str = "원문") -> dict:
+    location = "3. 작업 절차 > 3.2 분말 대기·투입" if section == "절차" else "4. 사례 1 > 4.3 CA·PA"
+    return {
+        "document": SOP_TITLE,
+        "heading": location.rsplit(" > ", 1)[-1],
+        "location": location,
+        "section": section,
+        "excerpt": excerpt,
+        "score": 0.88,
+        "chunk_id": chunk_id,
+        "warning": None,
+        "evidence": {"kind": "document", "label": SOP_TITLE, "ref": chunk_id, "location": location},
+    }
+
+
+def _search(call_id: str, *hits: dict, status: str = "ok", tool: str = "search_regulation") -> list:
+    body = {
+        "source": "sop" if tool == "search_sop" else "kgmp",
+        "status": status,
+        "results": list(hits),
+    }
     return [
         AIMessage(
             content="",
             tool_calls=[
                 {
-                    "name": "search_regulation",
+                    "name": tool,
                     "args": {"query": "분말 대기"},
                     "id": call_id,
                     "type": "tool_call",
@@ -182,17 +203,16 @@ def test_no_citation_is_allowed_and_leaves_evidence_empty() -> None:
     assert verify_action(_action(), _task(), CAUSE, Sources()).evidence == []
 
 
-def test_reference_cases_are_preventive_only() -> None:
+def test_reference_cases_are_allowed_for_both_action_types() -> None:
     sources = _sources(_hit("k-1"))
-    with pytest.raises(DraftRejected, match="예방조치"):
-        verify_action(_action(reference_chunk_ids=["k-1"]), _task(), CAUSE, sources)
-    content = verify_action(
-        _action(action_type="예방조치", chunk_ids=[], reference_chunk_ids=["k-1"]),
-        _task(action_type="예방조치"),
-        CAUSE,
-        sources,
-    )
-    assert content.evidence[0].label.endswith("(참고 사례)")
+    for action_type in ("시정조치", "예방조치"):
+        content = verify_action(
+            _action(action_type=action_type, chunk_ids=[], reference_chunk_ids=["k-1"]),
+            _task(action_type=action_type),
+            CAUSE,
+            sources,
+        )
+        assert content.evidence[0].label.endswith("(참고 사례)")
 
 
 def test_reference_already_cited_directly_is_not_duplicated() -> None:
@@ -406,3 +426,77 @@ def test_sample_counts_and_ids_in_tool_results_are_not_inputs() -> None:
     )
     assert "Agent 제안 수치: 30분" in content.action_desc
     assert "92.3%" not in content.action_desc.split("(※")[-1]
+
+
+# ── 사내 SOP 인용 ────────────────────────────────────────────────────────────
+
+
+def _sop_sources(*hits: dict) -> Sources:
+    return collect_sources([HumanMessage("시작"), *_search("s1", *hits, tool="search_sop")])
+
+
+def test_sop_procedure_is_a_direct_document_source() -> None:
+    content = verify_action(
+        _action(chunk_ids=["SOP-SOP-4"]), _task(), CAUSE, _sop_sources(_sop_hit("SOP-SOP-4"))
+    )
+
+    [evidence] = content.evidence
+    assert (evidence.kind, evidence.ref, evidence.label) == ("document", "SOP-SOP-4", SOP_TITLE)
+    assert evidence.location == "3. 작업 절차 > 3.2 분말 대기·투입"
+
+
+def test_sop_and_kgmp_results_are_collected_together() -> None:
+    sources = collect_sources(
+        [*_search("c1", _hit("k-1")), *_search("s1", _sop_hit("SOP-SOP-4"), tool="search_sop")]
+    )
+    assert set(sources.cited) == {"k-1", "SOP-SOP-4"}
+
+
+@pytest.mark.parametrize("stage", ["초안", "평가 계획"])
+def test_sop_case_cannot_be_a_direct_source(stage: str) -> None:
+    sources = _sop_sources(_sop_hit("SOP-SOP-4"), _sop_hit("SOP-SOP-13", section="사례"))
+    draft = (
+        _action(chunk_ids=["SOP-SOP-13"]) if stage == "초안" else _plan(chunk_ids=["SOP-SOP-13"])
+    )
+    verify = verify_action if stage == "초안" else verify_plan
+
+    with pytest.raises(DraftRejected) as rejected:
+        verify(draft, _task(stage=stage), CAUSE, sources)
+
+    feedback = rejected.value.feedback
+    assert feedback["잘못 쓴 값"] == ["SOP-SOP-13"]
+    assert feedback["허용 값"] == ["SOP-SOP-4"]
+    assert "reference_chunk_ids" in feedback["사유"]
+
+
+def test_sop_case_as_reference_is_labelled_for_corrective_action() -> None:
+    content = verify_action(
+        _action(chunk_ids=["SOP-SOP-4"], reference_chunk_ids=["SOP-SOP-13"]),
+        _task(),
+        CAUSE,
+        _sop_sources(_sop_hit("SOP-SOP-4"), _sop_hit("SOP-SOP-13", section="사례")),
+    )
+
+    assert [(e.ref, e.label) for e in content.evidence] == [
+        ("SOP-SOP-4", SOP_TITLE),
+        ("SOP-SOP-13", f"{SOP_TITLE} (참고 사례)"),
+    ]
+
+
+def test_numbers_in_cited_sop_are_not_flagged() -> None:
+    sources = _sop_sources(
+        _sop_hit("SOP-SOP-4", excerpt="호퍼가 준비되면 열고 바로 투입한다 (개방 3분 이내).")
+    )
+    action = _action(
+        action_desc="용기는 닫아 대기시키고 개방 3분 이내에 투입한다", chunk_ids=["SOP-SOP-4"]
+    )
+
+    assert verify_action(action, _task(), CAUSE, sources).action_desc == action.action_desc
+    # 인용하지 않으면 같은 수치도 Agent 제안 수치다
+    uncited = verify_action(action.model_copy(update={"chunk_ids": []}), _task(), CAUSE, sources)
+    assert PROPOSAL_NOTE.format(numbers="3분") in uncited.action_desc
+
+
+def test_sop_search_results_are_not_investigation_data() -> None:
+    messages = _search("s1", _sop_hit("SOP-SOP-4", excerpt="개방 3분 이내"), tool="search_sop")
+    assert tool_data_texts(messages) == []

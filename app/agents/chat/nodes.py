@@ -76,8 +76,14 @@ CHARS_PER_TOKEN = 2.0
 
 STAGE_UNDERSTAND, STAGE_LOOKUP, STAGE_RESPOND = 1, 2, 3
 
-BATCHLESS_TOOLS = {"search_regulation", "get_past_cases"}
+BATCHLESS_TOOLS = {"search_regulation", "search_sop", "get_past_cases"}
 """배치 데이터 없이 쓸 수 있는 툴."""
+
+NO_DOCUMENT_MESSAGES: dict[str, str] = {
+    "search_regulation": "검색어와 맞는 규정 조항을 찾지 못했습니다.",
+    "search_sop": "검색어와 맞는 SOP 절을 찾지 못했습니다.",
+}
+"""출처가 되는 문서 검색 툴 → 결과 없음(`no_documents`) 문구."""
 
 TOOL_STATUS: dict[str, str] = {
     "get_focus_batch": "배치 정보를 확인하고 있어요",
@@ -94,6 +100,7 @@ TOOL_STATUS: dict[str, str] = {
     "compare_groups": "그룹을 비교하고 있어요",
     "rank_factors": "영향을 준 인자를 분석하고 있어요",
     "search_regulation": "규정 문서를 찾고 있어요",
+    "search_sop": "SOP를 찾고 있어요",
     "get_past_cases": "지난 사건의 원인과 CAPA를 찾고 있어요",
 }
 
@@ -161,7 +168,8 @@ def collect_tool_outcomes(
 ) -> tuple[list[ChatSource], list[ChatIssue], list[ChatComparison]]:
     """툴 호출 기록 → (문헌 출처, 데이터 상태, 비교 표).
 
-    - 출처: 성공한 search_regulation 결과 그대로 (chunk_id 중복 제거). 답이 인용할 수 있는 범위다.
+    - 출처: 성공한 문서 검색(search_regulation·search_sop) 결과 그대로 (chunk_id 중복 제거).
+      답이 인용할 수 있는 범위다.
     - 상태: 툴 오류 코드, 결과 없음, 누락값을 구별한다.
     """
     sources: dict[str, ChatSource] = {}
@@ -178,12 +186,12 @@ def collect_tool_outcomes(
             issues.append(ChatIssue(kind=kind, message=message, batches=batches, tool=name))
             continue
         body = _json_body(call["content"]) or {}
-        if name == "search_regulation":
+        if name in NO_DOCUMENT_MESSAGES:
             if body.get("status") == "no_results":
                 issues.append(
                     ChatIssue(
                         kind="no_documents",
-                        message="검색어와 맞는 규정 조항을 찾지 못했습니다.",
+                        message=NO_DOCUMENT_MESSAGES[name],
                         tool=name,
                     )
                 )
@@ -326,7 +334,8 @@ class ChatNodes:
         return {"answer": answer}
 
     def _tools_for(self, state: ChatState) -> list[BaseTool]:
-        """배치 데이터가 없으면 규정 검색·지난 사건만, 한 제품이면 다른 제품 비교 툴은 뺀다."""
+        """배치 데이터가 없으면 문서 검색(규정·SOP)·지난 사건만, 한 제품이면 다른 제품 비교 툴은
+        뺀다."""
         if state.get(CONTEXT_KEY) is None:
             return [t for t in self._tools if t.name in BATCHLESS_TOOLS]
         if len(state.get(CONTEXTS_KEY) or []) < 2:

@@ -103,7 +103,7 @@ app/
 │       ├── capa.py      # CAPA 보고서 편집·승인, 조치 이행 기록, 유효성 평가 (/capa/{id}…)
 │       ├── completion.py # 완료보고서 편집·작성 완료(사건 종결)
 │       ├── chat.py      # 물어보기 대화 만들기·다시 열기, 질문 POST /chat/threads/{id}/messages (SSE)
-│       ├── demo.py      # 라이브 시연: 배치 851·852 적재·삭제, CAPA 조치 수행 (local·dev에서만 등록)
+│       ├── demo.py      # 라이브 시연: 배치 851·852 적재·삭제, CAPA 조치 수행(사건 단위) (local·dev에서만 등록)
 │       ├── notifications.py # 알림: 감지 결과 → 수신자별 알림, 목록·미읽음 배지·읽음, 실시간 SSE
 │       └── {domain}.py  # 도메인 라우터
 ├── services/            # [Business] 도메인 로직
@@ -142,7 +142,7 @@ app/
 │   │   ├── stats_tools.py   # build_stats_tools(context_key) — InjectedState 래퍼 6개
 │   │   ├── lookup.py        # 조회·계산 툴 계산층 (배치 값·기록·같은 로트/설비 배치·배치 비교·집계)
 │   │   ├── context_tools.py # build_context_tools(context_key) — 조회·계산 툴 6개
-│   │   └── document_tools.py # search_regulation — KGMP 고시 검색, search_literature — 원인 논문 검색 (RCA 5 Why)
+│   │   └── document_tools.py # search_regulation — KGMP 고시 검색, search_literature — 원인 논문 검색 (RCA 5 Why), search_sop — 사내 SOP 검색 (CAPA·Chat)
 │   ├── rca/             # RCA Agent — 아래 "RCA Agent" 참고
 │   ├── capa/            # CAPA Agent — 아래 "CAPA Agent" 참고 (graph·state·nodes·write·verify·evaluation·prompts)
 │   │   ├── graph.py         # build_rca_graph(model_factory) / rca_graph
@@ -161,7 +161,7 @@ app/
 │   └── {agent_name}.py  # 에이전트 그래프
 ├── repositories/        # [Data Access] DB 쿼리. AsyncSession은 여기서만
 │   ├── product_repository.py  # 샘플 도메인
-│   ├── vector_search_repository.py  # Qdrant 검색 (범용 search + search_kgmp). 에이전트 Tool 공용
+│   ├── vector_search_repository.py  # Qdrant 검색 (범용 search + search_kgmp·search_reason·search_sop). 에이전트 Tool 공용
 │   ├── batch_analysis_repository.py # 배치 비교 분석 행 (focus 배치, 같은 제품·공정 배치, 원료 시험, IPC)
 │   ├── rca_repository.py # rca_agent_run·rca_report·가설·5 Why·근본원인·조사 데이터
 │   ├── capa_agent_repository.py # capa_agent_run·검토 이력(capa_action_revision)·확정·capa_eval_batch, 놓친 사건 조회
@@ -206,7 +206,7 @@ app/
     └── vector.py        # VectorDatabase 홀더 (AsyncQdrantClient) + vector_database 싱글톤
 data/
 ├── schema.sql           # PostgreSQL DDL 정본 (ERDCloud ERD261123에서 생성)
-├── dump.sql             # 시연 데이터: 716·717(종결)·718·850 + 과거 배치 24개. schema.sql 다음에 한 번, compose의 seed 서비스가 실행
+├── dump.sql             # 시연 데이터: 716·717(종결)·718·850 + 과거 배치 24개. 캠페인 143(704~715)·144(716~718)·920012(838~849) 종료, 920013(850~) 운영 중. schema.sql 다음에 한 번, compose의 seed 서비스가 실행
 └── csv/                 # 시연 타정 원본 (dump.sql과 시연 API가 같이 읽는다)
 compose.yaml             # 로컬 postgres:18
 tests/
@@ -398,6 +398,13 @@ chatbot = builder.compile()
     → `ReasonChunk`(`title`←`kind`, `authors`는 `heading`에서). `KgmpKind` 필터는 쓸 수 없다. 인덱스는 `kind`·`document_id`.
   - 점수가 0.9대에 몰려 하한은 `REASON_SEARCH_MIN_SCORE`로 따로 둔다. 영어 질의가 잘 찾힌다(툴 설명에 안내).
   - `tests/vector/test_reason_search.py`가 alias·차원·payload 모양·검색을 확인한다.
+- **사내 SOP 컬렉션** `QDRANT_COLLECTION_SOP`(alias `capa_sop`) → `search_sop` → 툴 `search_sop`(CAPA 초안·평가 계획, Chat).
+  - "타정 수율 일탈 대응 표준작업절차서" 15청크(한국어), KGMP와 같은 e5-small(384, Cosine). 인덱스는 `source`뿐이라 필터 없이 찾는다.
+  - payload: `kind`에 **SOP 제목**, `location`에 절 경로(`3. 작업 절차 > 3.6 …`), `document_id` 없음 → `SopChunk`(`title`←`kind`).
+  - 4·5장은 지난 일탈의 **사례**(851·717의 원인·CA·PA)다. `location`에 `사례`가 있으면 `SopChunk.is_case`, 툴 결과 `section: "사례"`
+    (아니면 `"절차"`). 이 배치의 사실이 아니므로 CAPA는 참고 사례로만 인용한다.
+  - SOP 본문은 '치핑'을 쓰지만 시연 데이터는 '선별 불량'이다 (적재 쪽 문서 그대로, 프롬프트에서 매핑). 하한은 `SOP_SEARCH_MIN_SCORE`.
+  - `tests/vector/test_sop_search.py`가 alias·차원·payload 모양(절차·사례 둘 다)·검색을 확인한다.
 
 ## Statistics — `app/core/stats/`, `app/schemas/stats.py`
 
@@ -451,7 +458,8 @@ Chat 서비스     ─ InvestigationContextService.build_batch_contexts(batch_no
   + `variables`(열 → 화면 이름·단위·6M·출처) + `scope`(비교 범위)
   + `records`(배치 번호 → 숫자가 아닌 기록: 설비, 주성분 로트, 작업 시각, 정지 사유, 이탈 사유).
   변수 카탈로그는 `app/core/batch_variables.py` (원료 시험 `api_*`, IPC `ipc_*`는 DB 항목 마스터에서 자동 생성).
-  IPC는 6M `측정`이고, 작업실 온도·상대습도·외기 상대습도(`ENVIRONMENT_IPC_ITEMS`)만 `환경`이다. 외기 온도는 데이터에 없다.
+  IPC는 6M `측정`이고, 작업실 온도·상대습도·외기 상대습도(`ENVIRONMENT_IPC_ITEMS`)는 `환경`, 용기 개방·대기 시간(`METHOD_IPC_ITEMS`)과
+  개방/밀폐 대기 비교시험(`ipc_powder_trial_*`, `TRIAL_IPC_PREFIX` — 일탈 배치에만 있어 평소 값 없음)은 `방법`, 혼합분말 투입 수분(`MATERIAL_IPC_ITEMS`)은 `자재`다 (흡습은 분말 상태라 측정 관리 가설로 세우지 않는다). 외기 온도는 데이터에 없다.
 - CAPA 조치 후 배치처럼 기준 범위 밖 배치는 `build_context(..., include_order_ids=[...])`로 넣는다.
 - `build_batch_context(batch_nos)`(발생보고서 없이 배치 번호로): 처음 찾은 배치의 제품·공정(지정 공정 → 수율 기록 공정)이
   범위, 범위 안 요청 배치가 모두 `focus_row_ids`. DB에 없는 번호는 `missing_batch_nos`, 있지만 범위 밖(다른 제품·공정 기록 없음)은
@@ -482,6 +490,7 @@ Chat 서비스     ─ InvestigationContextService.build_batch_contexts(batch_no
 | `compare_across_products` | 다른 제품·공정 배치와 **기록값만** 나란히 (`base_scope`·`scope`·`same_scope`). 평소 값·통계 없음 |
 | `search_regulation` | KGMP 고시 검색 — 문서 근거 (검색 문서·문서 위치·원문 발췌·chunk_id) |
 | `search_literature` | 수율 일탈 원인 논문 검색 (영어) — 메커니즘 근거 (논문 제목·저자·쪽·발췌·chunk_id). RCA 5 Why 자재·측정·환경 가설 전용 |
+| `search_sop` | 사내 SOP 검색 — 작업 절차·기준, 원인별 CA·PA 작성 기준 표, 유효성 판정 규칙 (SOP 제목·절 경로·`section`(절차·사례)·발췌·chunk_id). CAPA·Chat |
 
 ### 규칙
 - **에이전트 state는 에이전트마다 정의한다.** 공용 툴은 state에서 컨텍스트 키 하나만 읽는다:
@@ -498,9 +507,11 @@ Chat 서비스     ─ InvestigationContextService.build_batch_contexts(batch_no
   state에 컨텍스트가 없는 것은 그래프 구성 오류라 `RuntimeError`로 그대로 올린다.
 - `search_regulation`: 벡터 저장소 미설정·장애 → `ToolException("[search_unavailable] …")`(도구 실패),
   검색은 됐지만 맞는 조항 없음 → `status: "no_results"`(결과 없음), 있으면 `status: "ok"`.
-  `KGMP_SEARCH_MIN_SCORE`를 주면 그 미만 점수는 버린다. SOP·제조지시서는 아직 미적재.
+  `KGMP_SEARCH_MIN_SCORE`를 주면 그 미만 점수는 버린다. 제조지시서는 아직 미적재 (SOP는 `search_sop`).
 - `search_literature`: 같은 결과 형식·오류 규약(`source: "literature"`, `[search_unavailable]`, `no_results`), 하한 `REASON_SEARCH_MIN_SCORE`.
   CAPA·Chat에는 붙이지 않는다 (조치 근거 정본은 KGMP, 논문의 원인 설명은 RCA 결과로 넘어간다).
+- `search_sop`: 같은 결과 형식·오류 규약(`source: "sop"`, `[search_unavailable]`, `no_results`), 하한 `SOP_SEARCH_MIN_SCORE`.
+  결과마다 `section`(`절차` | `사례`). 사례는 지난 일탈의 기록이라 이 배치의 사실이 아니다.
 - 진행 단계는 노드에서 `emit_step(stage, text, **data)` — custom 스트림 → `AgentService`가 SSE `message`(type=custom)로 전달.
   백그라운드 실행(`AgentService.run_state`)은 `on_custom`으로 받아 이벤트마다 `rca_agent_run.steps`에 저장한다.
   반환된 `AgentStep`은 state(`steps`)에도 쌓는다. 로그에는 남기지 않는다.
@@ -532,6 +543,10 @@ START → gather(1) → hypothesize(2) ─Send×N→ five_why(3) → relate(4) �
 - 논문(`search_literature`, `LITERATURE_TOOLS`)은 document 근거로 붙어 보고서 `evidence_ref`에 나오지만 **`확인`에는 세지 않는다**
   (`five_why.confirms`). 논문은 일반 메커니즘이라 이 배치의 사실이 아니다 → 근거 점수(`n_confirmed`)도 오르지 않는다.
   툴은 playbook의 `자재`·`측정`·`환경`에만 준다 (논문이 습도·수분·부형제만 다룸).
+- 이 배치에서 직접 잰 비교시험 값(개방 대 밀폐 대기 수분·배출력)은 `TRIAL_HINT`로 `자재`·`방법` playbook에 안내한다.
+  `get_batch_values`로 읽은 성공 호출이라 흡습 경로의 `확인` 근거가 된다 (논문과 달리).
+- 표현 규칙 `CONFIRMED_CHAIN_RULE`(five_why·consolidate·prioritize·report 프롬프트 공용): 확인 Why로 이어진 고리는
+  '가능성'·'확정할 수 없다' 없이 단정형으로, 확인 못 한 점은 `stop_reason`·`limitations`에 따로. 판정 로직은 그대로다.
 - 판정 가드: 데이터 없음 → 미확인, `채택`은 확인 Why ≥ 1 그리고 점수 ≥ `ADOPT_THRESHOLD`(0.45), 근거 없는 `기각` → 보류.
   점수 가중치는 `scoring.WEIGHTS` (근거 .40, 이탈 .25, 수율 관계 .20, 중요도 .15).
 
@@ -600,7 +615,7 @@ START → write(초안) → review ─승인→ write(평가 계획) → review 
 | 부분 | 방식 |
 |---|---|
 | `write` 서브그래프 (`write.py`) | `research ⇄ tools`(단계별 툴만 bind, `CAPA_MAX_TOOL_CALLS_PER_ACTION`) → 구조화 출력 `*Draft` → `check`(결정적 검증). 거부되면 `feedback`을 달아 다시 (`MAX_ATTEMPTS`=3), 넘으면 실패 |
-| 툴 | 공용 `build_investigation_tools("capa_context")` + `search_regulation` |
+| 툴 | 공용 `build_investigation_tools("capa_context")` + `search_regulation` + `search_sop` (초안·평가 계획 단계) |
 | `review`·`hold`·`execute` | `interrupt()`로 멈춘다. 서비스가 `Command(resume=ReviewAnswer)`로 잇는다. 자동 흐름은 검토 대기를 바로 승인한다 (`reviewer_id` NULL) |
 | 유효성 평가 (`evaluation.py`) | 판정은 결정적: 조치 후 배치(같은 제품·공정, 일탈 배치 뒤, 최대 `MAX_EVAL_BATCHES`=5) 없음 → 판단 보류, 모두 하한 이상 + 평균 수율 > 일탈 배치 → 유효, 그 밖 → 미흡. LLM은 판정을 설명만 한다 |
 
@@ -609,11 +624,25 @@ START → write(초안) → review ─승인→ write(평가 계획) → review 
 - 흐름 위치는 thread가, 결정은 검토 이력(`capa_action_revision`)이 정본이다. 어긋나면(워커가 중간에 죽음) 다음 시작이 `plan_flow`로 맞춘다.
 
 ### 검증 규칙 (`verify.py`, 결정적)
-- 문서 근거: 인용한 `chunk_id`가 **이번 실행에서 성공한 `search_regulation` 결과**에 있을 때만 인정 (RCA `verify_chain`과 같은 원리).
-  라벨·위치는 서버가 붙인다. `warning` 구절은 인용 불가, 예방조치 참고 사례(`reference`)는 시정조치에 못 쓴다.
+- 문서 근거: 인용한 `chunk_id`가 **이번 실행에서 성공한 문서 검색(`search_regulation`·`search_sop`) 결과**에 있을 때만 인정
+  (RCA `verify_chain`과 같은 원리). 라벨·위치는 서버가 붙인다. `warning` 구절은 인용 불가.
+- SOP 사례 구역(`section: "사례"`, 지난 일탈 851·717의 원인·CA·PA)은 직접 근거(`chunk_ids`)로 쓸 수 없고(`DraftRejected`)
+  참고 사례(`reference_chunk_ids`, 라벨 `(참고 사례)`)로만 쓴다. 참고 사례는 시정조치·예방조치 모두 쓸 수 있다.
+  인용한 SOP 절차의 수치(예: 개방 3분 이내)는 근거 있는 값이라 "Agent 제안 수치"로 표시하지 않는다.
 - 수치: 입력(근거 원인·승인된 조치·인용 원문)에 없는 수치는 "Agent 제안 수치"로 표시한다 (프롬프트만으로 환각을 막을 수 없다).
   표시 문구는 `capa_action`에 복사돼도 사실이어야 하므로 상태("승인 대기")를 말하지 않는다.
 - 유효성 평가 판정은 `EvalFacts` 값을 그대로 쓴다. 틀린 인용·형식은 `DraftRejected` → `feedback`으로 다시 쓰게 한다.
+
+### 프롬프트 방향 (`prompts.py`)
+- 근거는 **사내 SOP 먼저**(`search_sop` — 원인별 CA·PA 작성 기준 표, 작업 절차), KGMP는 규정 보강용.
+- CA = 원인을 지금 없애거나 영향을 막는 **현장 행동**(①②③ 여러 단계 가능), PA = 다음 배치부터 **바꾸는 작업 방식**.
+  **기록 추가만으로 된 조치는 쓰지 않는다** (기록은 행동·작업 방식에 덧붙인다).
+- 채택된 원인의 유보 문구("가능성", "확정할 수 없다")는 조치 대상을 바꿀 이유가 아니다 (`CAUSE_NOTE`). 확인 안 된 점은 rationale에.
+- 이 배치의 개방/밀폐 비교시험 값(`ipc_powder_trial_*`)은 초안·평가 계획에서 `get_batch_values`로 읽어 risk_desc·rationale에
+  인용한다 (`TRIAL_NOTE`, 툴 결과라 Agent 제안 수치가 아니다). 원인 서술의 유보 문구는 risk_desc에 옮기지 않는다.
+- SOP의 '치핑' = 데이터의 '선별 불량' (`TERMS_NOTE`). SOP 사례 구역은 형식 참고, 인용은 참고 사례로만 (`CASE_NOTE`).
+- 평가 계획은 서버의 결정적 판정 규칙(`EVAL_RULE`, `evaluation.MAX_EVAL_BATCHES`)을 알고 수율 기준을 합격기준에 넣는다.
+  같은 문장이 수치 검증 입력(`evaluation_lines`)이라 그 수치는 Agent 제안 수치가 아니다.
 
 ### 실행 (자동 시작)
 ```
@@ -665,7 +694,7 @@ START → write(초안) → review ─승인→ write(평가 계획) → review 
 
 ## Chat Agent (물어보기) — `app/agents/chat/`, `app/services/chat_service.py`, `app/api/v1/chat.py`
 
-운영 값 조회·배치 간 비교·통계·전문 지식(KGMP) 질문에 답한다. 한 대화(thread) 안에서 배치 질문과 배치와 무관한
+운영 값 조회·배치 간 비교·통계·전문 지식(KGMP 규정·사내 SOP) 질문에 답한다. 한 대화(thread) 안에서 배치 질문과 배치와 무관한
 지식 질문을 섞어도 맥락이 이어지고, 여러 배치(여러 제품 포함)를 다룰 수 있다. 추천 질문은 범위 밖.
 
 ### 그래프
@@ -678,7 +707,7 @@ START → understand → resolve ─┬→ answer_directly ───────
 | `understand` | LLM 구조화 출력 `ChatPlan` (intent·질문에 **명시된** 배치·기준·공정·지표·원인 요인·`batch_ref`·확인 질문). 입력: 요약 + 최근 대화 + 세션. `SKIP_STREAM_TAG` |
 | `resolve` | 결정적 `targets.resolve_targets(plan, session, data)` → 대상 확정 + 배치 상태 issue + 활성 컨텍스트 + 경로 |
 | `answer_directly` | 결정적 문장을 `emit_answer`로 (확인 질문, 요청 배치가 모두 없음/범위 밖, 원인 요인 데이터 없음 → "확정할 수 없습니다") |
-| `agent` ⇄ `tools` | 공용 툴 12개 + `compare_across_products` + `search_regulation` ReAct (배치 데이터가 없으면 `search_regulation`만). 툴 루프는 `work`에 쌓는다. `SKIP_STREAM_TAG`, 툴 호출마다 `emit_step`. 예산 `CHAT_MAX_TOOL_CALLS` |
+| `agent` ⇄ `tools` | 공용 툴 12개 + `compare_across_products` + `get_past_cases` + `search_regulation` + `search_sop` ReAct (배치 데이터가 없으면 문서 검색 2개·`get_past_cases`만). 문서 검색 결과(KGMP·SOP)가 `sources`가 된다. 툴 루프는 `work`에 쌓는다. `SKIP_STREAM_TAG`, 툴 호출마다 `emit_step`. 예산 `CHAT_MAX_TOOL_CALLS` |
 | `respond` | 툴 결과로 최종 답 LLM 1회 — **이 노드 토큰만** SSE `delta`로 나간다 |
 | `finalize` | 결정적. 성공한 툴 결과에서 `sources`·`issues`·`comparisons` → `ChatResult`, 세션 갱신(`update_session`), 대화에 질문·답 추가, 턴 임시 값 비우기 |
 | `compact` | 대화가 `CHAT_MEMORY_MAX_TOKENS`(근사)를 넘으면 최근 `CHAT_MEMORY_KEEP_TURNS`턴만 남기고 이전 대화를 기존 요약과 합쳐 다시 요약(LLM 1회, `SKIP_STREAM_TAG`) → 접은 메시지 `RemoveMessage`. 실패하면 경고 로그(`error_type`)만 남기고 다음 턴에 다시 시도. `result`를 비운다 |
@@ -712,7 +741,7 @@ START → understand → resolve ─┬→ answer_directly ───────
 | `batch_unchecked` | 질문에서 배치 번호로 인식하지 못해 DB를 확인하지 않은 배치 → 번호를 정확히 적어 달라고 한다 |
 | `missing_value` | 배치는 있지만 그 측정값 기록이 없음 — 값은 `null`, **0으로 계산하지 않는다** |
 | `unknown_metric` | 분석 데이터에 없는 지표 |
-| `no_documents` | 문헌 검색 결과 없음 (`no_results`) |
+| `no_documents` | 문헌 검색(규정·SOP) 결과 없음 (`no_results`). `tool`로 어느 검색인지 구별 |
 | `tool_failed` | 검색 저장소 장애, 예상 못한 툴 예외 (`ToolNode(handle_tool_errors=tool_error_message)` → `[tool_failed]`) |
 | `insufficient_evidence` | 원인 질문인데 그 요인 데이터가 없음 (예: 외기 온도. 작업실 온습도·외기 습도는 IPC `ipc_powder_room_*`·`ipc_powder_outdoor_rh`로 있다) → 원인을 확정하지 않는다 |
 
@@ -816,7 +845,7 @@ GET  /notifications/events      SSE (DB 폴링, Last-Event-ID → after_id → �
 | RCA 발송 | `POST /rca/{id}/report/submit` | 공정 엔지니어 | → `RCA 보고서 검토 중` | `ended_at` |
 | RCA 승인 | `POST /rca/{id}/report/approve` | 품질 담당자 (`qa_id`) | → `CAPA 보고서 작성 중` | `RCA 승인` 알림(공정 엔지니어). **커밋 뒤** CAPA Agent 시작, 끝나면 `CAPA 완료` 알림 (CAPA 보고서가 생기기 전에는 CAPA API 404) |
 | CAPA 작성 완료 | `POST /capa/{id}/approve` | 품질 담당자 | → `CAPA 진행 중` | `capa_plan.approver_id`·`approved_date`, `CAPA 승인` 알림(공정 엔지니어) |
-| (조치 수행) | 시연: `POST /demo/batches/{batch_no}/actions/{CA\|PA}` | 현장 (DB에 `actual_done_date`) | `CAPA 진행 중` 그대로 | 모든 조치에 수행 기록 → CAPA Agent가 `capa_action.status = '완료'` → 유효성 평가 초안 + `유효성 평가` 알림(공정 엔지니어·품질 담당자) |
+| (조치 수행) | 시연: `POST /demo/capa/{incident_id}/actions` (CA·PA 한 번에) | 현장 (DB에 `actual_done_date`) | `CAPA 진행 중` 그대로 | 모든 조치에 수행 기록 → CAPA Agent가 `capa_action.status = '완료'` → 유효성 평가 초안 + `유효성 평가` 알림(공정 엔지니어·품질 담당자) |
 | 유효성 평가 승인 | `POST /capa/{id}/effectiveness/approve` | 품질 담당자 | → `완료보고서 작성 중` | `capa_effectiveness_review` 검토자·승인 일시, `completion_report` 초안 (`CR-` + 사건 번호) |
 | CAPA 보고서 승인 | `POST /capa/{id}/report/approve` | 품질 담당자 | `완료보고서 작성 중` 그대로 | `capa_plan.report_approver_id`·`report_approved_at`, `CAPA 보고서 승인` 알림(공정 엔지니어). 다시 요청하면 409 |
 | 완료보고서 작성 완료 | `POST /completion/{id}/approve` | 품질 담당자 | → `완료` (종결) | CAPA 보고서 승인 전이면 409 `capa_report_pending`. QA 승인자·승인 일시, `완료보고서 승인` 알림(공정 엔지니어). 이후 모든 보고서 읽기 전용 |
@@ -889,10 +918,17 @@ local·dev일 때만 라우터를 등록한다 (`app/main.py`).
   만들어 첫 SSE부터 `target.incident_id`가 있다. 초안은 5개 구역을 모두 채우고, 원인이나 현장 확인 사실을 지어내지 않는다.
 - **삭제**: 사건을 `FOR UPDATE`로 잠그고 `manufacturing_order`에서 FK로 이어지는 모든 표를 자식부터 지운다 (표 목록을 코드에 적지 않는다).
   커밋 뒤 이 워커의 RCA·CAPA 실행을 취소한다. 다른 워커의 실행은 결과 저장 때 사건이 없어 버려진다. 851을 지우면 852도 지운다.
-- **조치 수행**: `POST /demo/batches/{batch_no}/actions/{action_type}`이 그 유형(CA·PA)의 남은 조치에 수행일·증빙·`완료`를 쓴다.
-  CA·PA가 모두 끝나면 커밋한 뒤 `CapaAgentService.start_evaluation` (같은 트랜잭션이면 사건 잠금을 기다려 교착).
-  `CAPA 진행 중`이 아니거나 이미 수행했으면 409, CAPA 보고서가 없으면 404.
+- **조치 수행**: `POST /demo/capa/{incident_id}/actions`가 그 사건의 남은 조치 전부(CA·PA 구분 없음)에 수행일·증빙·`완료`를 쓰고,
+  커밋한 뒤 `CapaAgentService.start_evaluation`을 부른다 (같은 트랜잭션이면 사건 잠금을 기다려 교착). 평가 초안이 끝나면
+  공정 엔지니어·품질 담당자에게 `유효성 평가` 알림(화면 `조치 수행·유효성 평가 완료` — 조치 수행과 평가 완료를 한 알림으로)이 간다.
+  - **배치가 아니라 사건 단위**다. 조치는 CAPA 보고서(사건마다 1개)에 딸리고, 한 배치에 사건이 여럿일 수 있다
+    ((배치, 공정) UNIQUE 없음). 다른 보고서 API(`/capa/{incident_id}/…`)와 같이 사건 ID로 대상을 정한다.
+  - 검사: 사건 없음·시연 배치(851·852)의 사건이 아님 404 → 그 배치의 공정 엔지니어·품질 담당자가 아님 403
+    (현장 대신 누르는 버튼이라 역할은 묻지 않음) → CAPA 보고서 없음 404 → `CAPA 진행 중`이 아님·이미 수행 409.
 - 배포 이미지에는 `data/csv/13_powder_trace.csv`만 들어간다 (`Dockerfile`, `.dockerignore`).
+- **전체 시연 검증**: `DEMO_PRO_PASSWORD=… DEMO_QA_PASSWORD=… uv run python scripts/demo_scenario.py` — 실행 중인 로컬 서버에
+  851 적재부터 종결까지 API로 실행(실제 LLM)하고 응답을 `scripts/out/<시각>/`에 남긴 뒤 프롬프트 목표(유보 문구·비교시험 값 인용·
+  유효성 판정·알림 수)를 PASS/FAIL로 출력한다. 프롬프트를 바꾼 뒤 다시 돌려 비교한다.
 
 ## SSE — `app/api/sse.py`
 
@@ -1498,7 +1534,7 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | 다른 트레이서(Langfuse 등) 추가           | `get_agent_service`에서 `AgentService(callbacks=[...])` |
 | 이상치·검정·변수 중요도 분석             | `app.core.stats.runner.run_*(FeatureTable, *Params)` |
 | RCA·CAPA 에이전트 입력 데이터            | `InvestigationContextService.build_context(incident_id)` |
-| 에이전트에 조회·통계·규정 검색 툴 붙이기   | `build_investigation_tools(context_key)` + `search_regulation` |
+| 에이전트에 조회·통계·규정 검색 툴 붙이기   | `build_investigation_tools(context_key)` + `search_regulation` (사내 SOP는 `search_sop`) |
 | RCA에 원인 논문 근거 붙이기                | `search_literature` (playbook 자재·측정·환경, `확인`에는 세지 않음) |
 | 에이전트 진행 단계 화면 갱신              | `emit_step(stage, text, **data)` (`app/agents/progress.py`) |
 | RCA 분석 시작·진행·결과                   | `POST /api/v1/rca/{id}` → `GET …/events`(SSE) → `GET /api/v1/rca/{id}` |
@@ -1514,7 +1550,7 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | 과거 이력 조회 | `GET /api/v1/campaigns/history?product_code=&period=3m\|6m\|1y\|all` (또는 `date_from`·`date_to`). 기간 안에 완료 배치가 하나라도 있는 캠페인(운영 중·종료)의 완료 배치 전부, 기간은 가장 최근 완료일 기준 |
 | 수율 대시보드 배치 카드 | `GET /api/v1/batches/{batch_no}/card` (공정 상태는 `mo_step` + `br_step` + 열린 사건, 비교는 같은 주성분 로트 배치 평균) |
 | 라이브 시연 배치 적재·초기화 | `POST` · `DELETE /api/v1/demo/batches/851` |
-| 라이브 시연 CAPA 조치 수행 | `POST /api/v1/demo/batches/851/actions/CA` · `…/PA` |
+| 라이브 시연 CAPA 조치 수행 | `POST /api/v1/demo/capa/{incident_id}/actions` (CA·PA 한 번에) |
 | 유효성 평가 저장·승인 | `PATCH /api/v1/capa/{id}/effectiveness` · `POST …/effectiveness/approve` |
 | CAPA 보고서 승인 (유효성 평가 뒤) | `POST /api/v1/capa/{id}/report/approve` |
 | 보고서 진행 알림 만들기 | `notification_service.notify_report(...)` — 상태 변경과 같은 트랜잭션 |

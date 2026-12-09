@@ -22,6 +22,7 @@ from app.agents.tools import (
     build_cross_scope_tools,
     build_investigation_tools,
     search_regulation,
+    search_sop,
     tool_error_message,
 )
 from app.core.llm import get_model
@@ -29,12 +30,13 @@ from app.core.llm import get_model
 
 def build_chat_tools():
     """조회·계산 6 + 통계 6 (활성 컨텍스트) + 다른 제품 비교 1 (컨텍스트 목록) + 지난 사건 1
-    + 규정 검색 1."""
+    + 문서 검색 2 (규정·SOP)."""
     return [
         *build_investigation_tools(CONTEXT_KEY),
         *build_cross_scope_tools(CONTEXTS_KEY),
         *build_case_tools(PAST_CASES_KEY),
         search_regulation,
+        search_sop,
     ]
 
 

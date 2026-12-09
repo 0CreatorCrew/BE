@@ -23,6 +23,7 @@ from app.services.demo_service import _get_baseline, _insert_batch
 from app.services.demo_source import _rows, read_trace
 from app.services.rca_service import rca_runs
 from tests.agents.capa.fake_model import ScriptedCapaModel, capa_registry
+from tests.db import accounts
 from tests.db import report_seed as seed
 from tests.db.test_capa import _action, _evaluate, _no_search, _plan
 from tests.db.test_rca import (
@@ -43,6 +44,12 @@ from tests.db.test_seed import (
 pytestmark = pytest.mark.anyio
 
 URL = "/api/v1/demo/batches"
+
+
+def _actions_url(incident_id: int) -> str:
+    """시연 조치 수행 (사건 단위, CA·PA 한 번에)."""
+    return f"/demo/capa/{incident_id}/actions"
+
 
 CSV_TABLES = {
     "br_tableting_log": "true",
@@ -354,8 +361,7 @@ async def _close_851(client: AsyncClient, db: SeedDb) -> None:
     capa = f"/capa/{incident_id}"
 
     await _load(client, "852")  # 조치 후 배치
-    for code in ("CA", "PA"):
-        await _ok(client, "POST", f"/demo/batches/851/actions/{code}")
+    await _ok(client, "POST", _actions_url(incident_id))
     await capa_runs.wait(rca_id)
 
     review = await _ok(client, "GET", f"{capa}/effectiveness")
@@ -413,29 +419,24 @@ async def test_rehearse_whole_scenario_twice(
         assert _all_rows(seed_db) == before
 
 
-async def test_perform_actions_starts_the_evaluation_after_both_types(
+async def test_perform_actions_completes_ca_and_pa_and_starts_evaluation(
     client: AsyncClient,
     seed_db: SeedDb,  # noqa: F811
     seed_database: Database,  # noqa: F811
     demo_registry: AgentRegistry,
 ) -> None:
+    """한 번 호출로 사건의 CA·PA가 모두 완료되고 유효성 평가가 시작된다. 평가가 끝나면
+    공정 엔지니어·품질 담당자가 함께 알림을 받는다."""
     seed_db.load()
     incident_id, rca_id = await _approve_capa(client, seed_db)
     effectiveness = f"/capa/{incident_id}/effectiveness"
 
-    body = await _ok(client, "POST", "/demo/batches/851/actions/CA")
-    assert (body["incident_id"], body["action_type"]) == (incident_id, "CA")
-    assert body["actions"] and all(a.startswith("CA-") for a in body["actions"])
-    assert body["pending_actions"] and all(a.startswith("PA-") for a in body["pending_actions"])
-    assert body["evaluation_started"] is False
-    view = await _ok(client, "GET", effectiveness)
-    assert view["pending_actions"] == body["pending_actions"]
-    restart = await client.post(f"/api/v1/capa/{incident_id}")
-    assert (restart.status_code, restart.json()["code"]) == (409, "capa_actions_pending")
-    assert (await client.post(f"{URL}/851/actions/CA")).status_code == 409  # 이미 수행
-
-    body = await _ok(client, "POST", "/demo/batches/851/actions/PA")
-    assert (body["pending_actions"], body["evaluation_started"]) == ([], True)
+    body = await _ok(client, "POST", _actions_url(incident_id))
+    assert (body["incident_id"], body["batch_no"]) == (incident_id, "851")
+    assert sorted(a[:3] for a in body["actions"]) == ["CA-", "PA-"]
+    assert body["evaluation_started"] is True
+    again = await client.post(f"/api/v1{_actions_url(incident_id)}")
+    assert again.status_code == 409, again.text  # 이미 모두 수행
     await capa_runs.wait(rca_id)
 
     actions = (await _ok(client, "GET", f"/capa/{incident_id}/actions"))["items"]
@@ -443,14 +444,21 @@ async def test_perform_actions_starts_the_evaluation_after_both_types(
         assert (action["status"], len(action["execution_evidence"])) == ("완료", 1)
         assert action["actual_done_date"] is not None
     view = await _ok(client, "GET", effectiveness)
-    assert (view["status"], view["actions_done"]) == (wf.CAPA_RUNNING, True)
+    assert (view["status"], view["actions_done"], view["pending_actions"]) == (
+        wf.CAPA_RUNNING,
+        True,
+        [],
+    )
     # 852를 적재하지 않아 조치 후 배치가 없다 → 판단을 미룬다
     assert view["review"]["overall_judgment"] == "추가 관찰"
-    notices = (await client.get("/api/v1/notifications")).json()["items"]
-    assert [(n["notification_type"], n["target"]["report"]) for n in notices[:2]] == [
-        ("유효성 평가", "effectiveness"),
-        ("CAPA 완료", "capa"),
-    ]
+    for login_id in ("qa", "pro"):
+        await _login(client, login_id)
+        latest = (await _ok(client, "GET", "/notifications"))["items"][0]
+        assert (latest["notification_type"], latest["target"]["report"]) == (
+            "유효성 평가",
+            "effectiveness",
+        )
+        assert latest["target"]["incident_id"] == incident_id
 
 
 async def test_perform_actions_errors(
@@ -460,20 +468,32 @@ async def test_perform_actions_errors(
     demo_registry: AgentRegistry,
 ) -> None:
     seed_db.load()
-    assert (await client.post(f"{URL}/851/actions/CA")).status_code == 401
+    [[closed_717]] = seed_db.rows(
+        "SELECT incident_id FROM incident_report JOIN manufacturing_order USING (order_id)"
+        " WHERE batch_no = '717'"
+    )
+    assert (await client.post(f"/api/v1{_actions_url(1)}")).status_code == 401
 
     await _login(client, "qa")
-    for batch_no in ("850", "851"):  # 시연 배치가 아님, 적재 전
-        assert (await client.post(f"{URL}/{batch_no}/actions/CA")).status_code == 404
-    assert (await client.post(f"{URL}/851/actions/XA")).status_code == 422
+    for incident_id in (999, int(closed_717)):  # 없는 사건, 시연 배치가 아닌 사건
+        response = await client.post(f"/api/v1{_actions_url(incident_id)}")
+        assert response.status_code == 404, response.text
+    assert (await client.post("/api/v1/demo/capa/0/actions")).status_code == 422
 
-    await _write_capa(client, seed_db)
-    conflict = await client.post(f"{URL}/851/actions/CA")  # CAPA 보고서 승인 전
+    draft = (await _load(client))["incident_id"]
+    no_report = await client.post(f"/api/v1{_actions_url(draft)}")  # CAPA 보고서 전
+    assert no_report.status_code == 404, no_report.text
+    assert (await client.delete(f"{URL}/851")).status_code == 200
+
+    incident_id, _ = await _write_capa(client, seed_db)
+    conflict = await client.post(f"/api/v1{_actions_url(incident_id)}")  # CAPA 승인 전
     assert conflict.status_code == 409, conflict.text
     assert wf.CAPA_WRITING in conflict.json()["detail"]
-    await _load(client, "852")
-    missing = await client.post(f"{URL}/852/actions/CA")  # 정상 배치라 CAPA가 없다
-    assert missing.status_code == 404, missing.text
+
+    await accounts.add_accounts(seed_database, 990, role="공정 엔지니어")
+    await accounts.login(client, 990)  # 같은 역할이지만 이 배치의 담당자가 아님
+    forbidden = await client.post(f"/api/v1{_actions_url(incident_id)}")
+    assert forbidden.status_code == 403, forbidden.text
 
 
 async def test_delete_stops_running_rca(
@@ -549,4 +569,5 @@ async def test_demo_routes_are_hidden_in_prod(
     )
     paths = main.create_app().openapi()["paths"]
     assert ("/api/v1/demo/batches/{batch_no}" in paths) is exposed
-    assert ("/api/v1/demo/batches/{batch_no}/actions/{action_type}" in paths) is exposed
+    assert ("/api/v1/demo/capa/{incident_id}/actions" in paths) is exposed
+    assert "/api/v1/demo/batches/{batch_no}/actions/{action_type}" not in paths

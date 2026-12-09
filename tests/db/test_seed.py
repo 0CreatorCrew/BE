@@ -106,6 +106,10 @@ COUNTS = (
 
 
 HISTORY = [*map(str, range(704, 716)), *map(str, range(838, 850))]
+CAMPAIGNS = (
+    "SELECT c.campaign_no, c.status, min(o.batch_no), max(o.batch_no), count(*)"
+    " FROM manufacturing_order o JOIN campaign c USING (campaign_id) GROUP BY 1, 2 ORDER BY 1"
+)
 
 
 def test_schema_then_dump_prepares_everything(seed_db: SeedDb) -> None:
@@ -120,6 +124,13 @@ def test_schema_then_dump_prepares_everything(seed_db: SeedDb) -> None:
     assert seed_db.rows(BATCHES) == [[",".join(batches)]]
     assert seed_db.rows(INCIDENTS) == [["717", wf.CLOSED]]
     assert seed_db.rows(UNREAD) == []
+    # 과거 배치는 기준 배치(716·850)의 바로 앞 캠페인이다
+    assert seed_db.rows(CAMPAIGNS) == [
+        ["143", "종료", "704", "715", "12"],
+        ["144", "종료", "716", "718", "3"],
+        ["920012", "종료", "838", "849", "12"],
+        ["920013", "운영 중", "850", "850", "1"],
+    ]
 
     before = seed_db.rows(COUNTS)
     code, output = seed_db.run("dump.sql")
@@ -182,18 +193,19 @@ async def test_closed_717_reports(
     assert [s["state"] for s in lifecycle["stages"]] == ["done"] * 4
 
     # 보고서 본문에 적은 수치가 CSV에서 적재한 기록과 같다
-    [[yield_pct, good, chipped, window]] = seed_db.rows(
+    [[yield_pct, good, rejected, window]] = seed_db.rows(
         "SELECT s.yield_pct, s.actual_output::int, l.loss_qty::int,"
-        " (SELECT sum(r.measured_value)::int FROM br_ipc_result r JOIN ipc_item i"
+        " (SELECT sum((r.result_text::jsonb->>'reject_qty_interval')::int)"
+        "  FROM br_ipc_result r JOIN ipc_item i"
         "  USING (ipc_item_id) WHERE r.order_id = o.order_id"
-        "  AND i.item_code = 'powder_interval_chipped'"
+        "  AND i.item_code = 'powder_tableting_raw'"
         "  AND r.tested_at >= '2020-08-26 11:20' AND r.tested_at < '2020-08-26 12:50')"
         " FROM manufacturing_order o JOIN br_step s USING (order_id)"
         " JOIN br_step_loss l USING (order_id, step_no)"
-        " WHERE o.batch_no = '717' AND l.loss_type = '깨짐'"
+        " WHERE o.batch_no = '717' AND l.loss_type = '선별 불량'"
     )
     detail = closing["sections"]["yield_detail"]["occurrence_detail"]
-    for text in (f"{yield_pct}%", f"{int(chipped):,}정", f"{int(window):,}정"):
+    for text in (f"{yield_pct}%", f"{int(rejected):,}정", f"{int(window):,}정"):
         assert text in detail
     assert good == "94217"
 
@@ -235,10 +247,11 @@ async def test_851_from_alert_to_rca_approval(
 async def test_active_campaigns_follow_demo_batches(
     client: AsyncClient, seed_db: SeedDb, seed_database: Database
 ) -> None:
-    """수율 대시보드: 제품 13은 적재할 때마다 배치가 늘고, 제품 17은 끝난 캠페인이라 비어 있다."""
+    """수율 대시보드: 제품 13은 운영 중인 920013(850~)만, 적재할 때마다 배치가 는다.
+    제품 17은 끝난 캠페인뿐이라 비어 있다. 과거 배치 838~849는 끝난 920012에 있다."""
     seed_db.load()
     await _login(client, "pro")
-    expected = [(str(n), "정상") for n in range(838, 851)]
+    expected = [("850", "정상")]
     for batch_no, state in ((None, None), ("851", "조치 필요"), ("852", "정상")):
         if batch_no is not None:
             await _load_demo(client, batch_no)
@@ -252,6 +265,25 @@ async def test_active_campaigns_follow_demo_batches(
 
     body = await _ok(client, "GET", "/campaigns/active?product_code=17")
     assert body["campaigns"] == []
+
+
+async def test_history_splits_past_batches_into_previous_campaign(
+    client: AsyncClient, seed_db: SeedDb, seed_database: Database
+) -> None:
+    """과거 이력: 제품마다 기준 배치의 캠페인과 과거 배치의 앞 캠페인이 최근 완료순으로 나뉜다."""
+    seed_db.load()
+    await _login(client, "pro")
+    expected = {
+        "13": [("920013", "운영 중", ["850"]), ("920012", "종료", HISTORY[12:])],
+        "17": [("144", "종료", ["716", "717", "718"]), ("143", "종료", HISTORY[:12])],
+    }
+    for code, campaigns in expected.items():
+        body = await _ok(client, "GET", f"/campaigns/history?product_code={code}&period=all")
+        got = [
+            (c["campaign_no"], c["status"], [b["batch_no"] for b in c["batches"]])
+            for c in body["campaigns"]
+        ]
+        assert got == campaigns
 
 
 async def test_851_card_compares_with_same_lot_average(
