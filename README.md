@@ -102,11 +102,11 @@ docker compose run --rm seed     # data/dump.sql
 uv run uvicorn app.main:app      # 서버 실행
 ```
 
-| 들어가는 배치 | 내용 |
-|---|---|
-| 716·717·718 (제품 17) | 717은 발생부터 종결까지 끝난 일탈 사건 |
-| 850 (제품 13) | 시연 배치 851·852의 비교 기준 |
-| 704~715 (제품 17), 838~849 (제품 13) | RCA 통계 비교용 과거 배치 24개 (합성) |
+| 들어가는 배치 | 캠페인 | 내용 |
+|---|---|---|
+| 716·717·718 (제품 17) | 144 (종료) | 717은 발생부터 종결까지 끝난 일탈 사건 |
+| 850 (제품 13) | 920013 (운영 중) | 시연 배치 851·852의 비교 기준. 851·852도 이 캠페인에 들어간다 |
+| 704~715 (제품 17), 838~849 (제품 13) | 143, 920012 (종료) | RCA 통계 비교용 과거 배치 24개 (합성) |
 
 3. 시연은 Swagger(<http://localhost:8000/docs>)에서 아래 순서로 진행합니다.
    알림의 `target.incident_id`·`target.report`(`incident`·`rca`·`capa`·`effectiveness`·`completion`)로 열 보고서 화면을 정합니다.
@@ -323,7 +323,7 @@ data: {"type":"notification","content":{"notification_id":3,"recipient_id":7,"ty
   "product_name": "...",
   "campaigns": [
     {
-      "campaign_id": 1, "campaign_no": "920013", "status": "운영 중",
+      "campaign_id": 4, "campaign_no": "920013", "status": "운영 중",
       "started_at": "2026-11-24T08:54:00+09:00",
       "yield_lower_limit": "95.000", "yield_upper_limit": "100.000",
       "batch_count": 2, "measured_count": 2, "below_limit_count": 1, "needs_action": true,

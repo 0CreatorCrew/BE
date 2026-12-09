@@ -2,6 +2,7 @@
 --   docker compose up -d && docker compose run --rm seed
 --   psql로 직접: data 폴더에서 SEED_ENGINEER_PWD_HASH·SEED_QA_PWD_HASH를 환경변수로 주고 psql -X -f dump.sql
 -- 넣는 배치: 제품 17의 716·717(종결된 수율 일탈)·718, 제품 13의 850, 통계 비교용 과거 배치 704~715·838~849.
+-- 캠페인: 704~715 = 143(종료), 716~718 = 144(종료), 838~849 = 920012(종료), 850~852 = 920013(운영 중).
 -- 851·852는 시연 API(POST /api/v1/demo/batches/{배치})가 같은 CSV로 넣는다. 배치 기록 규칙을 바꾸면
 -- app/services/demo_source.py·demo_service.py도 같이 바꾼다 (tests/db/test_demo.py가 대조한다).
 -- 전체가 한 트랜잭션이라 실패하면 아무것도 남지 않고, 이미 적재한 DB에서는 아무것도 하지 않는다.
@@ -273,10 +274,15 @@ SELECT code, '테스트 제품 ' || code, '정제', '적재 검증용' FROM (SEL
 INSERT INTO product_standard (product_id, indications, dosage_admin, standard_batch_size, batch_size_unit, written_date)
 SELECT DISTINCT p.product_id, '테스트', '테스트', b.batch_size, '정', DATE '2020-01-01'
 FROM batch b JOIN product p ON p.product_code = b.code ORDER BY p.product_id;
--- 제품 17의 144는 끝난 캠페인, 제품 13의 920013은 운영 중인 캠페인이다 (수율 대시보드는 운영 중만 보여 준다).
+-- CSV의 캠페인(144·920013)과 과거 배치(704~715·838~849)가 속한 바로 앞 캠페인(143·920012).
+-- 앞 캠페인과 제품 17의 144는 끝났고, 제품 13의 920013만 운영 중이다 (수율 대시보드는 운영 중만 보여 준다).
 INSERT INTO campaign (campaign_no, status)
-SELECT campaign, CASE campaign WHEN '144' THEN '종료' ELSE '운영 중' END
-FROM (SELECT DISTINCT campaign FROM batch) c ORDER BY campaign;
+SELECT campaign_no, status FROM (
+    SELECT DISTINCT campaign AS campaign_no, CASE campaign WHEN '144' THEN '종료' ELSE '운영 중' END AS status
+    FROM batch
+    UNION ALL
+    SELECT DISTINCT (campaign::bigint - 1)::text, '종료' FROM batch WHERE batch IN ('850','716')
+) c ORDER BY campaign_no;
 INSERT INTO ipc_item (item_code, item_name, unit, process_id)
 VALUES ('powder_tableting_raw','타정 관측 원본',NULL,1),
        ('powder_container_moisture','용기 투입 시 수분','%',1),
@@ -588,6 +594,7 @@ $closed$;
 
 -- ── 통계 비교용 과거 배치 ─────────────────────────────────────────────────────
 -- 정상 배치 850·716마다 앞선 배치 12개(838~849, 704~715)를 기준 배치 값에 작은 편차를 더해 만든다.
+-- 과거 배치는 기준 배치의 바로 앞 캠페인(920012, 143)에 속한다.
 -- 편차는 배치 번호로 정해지는 -1~1 값이라 다시 만들어도 같다. 작업 내용에 '(합성 이력)'을 붙여 구별한다.
 -- 타정 기록·손실·로트·사건은 만들지 않고 수율, 타정 요약, IPC 평균만 넣는다.
 -- 배치마다 흡습 노출 정도 h(0~1)를 둔다. h가 클수록 작업실·외기 습도, 용기 개방·대기 시간, 투입 수분이
@@ -597,7 +604,8 @@ CREATE FUNCTION pg_temp.noise(text) RETURNS numeric LANGUAGE sql IMMUTABLE AS
 $$ SELECT (hashtextextended($1, 0) % 2001) / 2000.0 $$;
 
 CREATE TEMP TABLE history ON COMMIT DROP AS
-SELECT (b.batch::integer - g)::text AS batch_no, b.order_id AS base_order, b.first_at AS base_start, b.batch_size,
+SELECT (b.batch::integer - g)::text AS batch_no, b.order_id AS base_order, (b.campaign::bigint - 1)::text AS campaign_no,
+       b.first_at AS base_start, b.batch_size,
        x.start_at, x.start_at + (b.last_at - b.first_at) AS end_at,
        round(b.yield_pct - 1.0 * x.h + 0.1 * pg_temp.noise((b.batch::integer - g)::text || 'yield'), 3) AS yield_pct,
        x.h, NULL::integer AS order_id
@@ -613,9 +621,10 @@ WITH inserted AS (
     INSERT INTO manufacturing_order
         (batch_no, campaign_id, ps_id, batch_size, batch_size_unit, source_type, instructor_id, instructed_date,
          engineer_id, qa_id)
-    SELECT h.batch_no, o.campaign_id, o.ps_id, o.batch_size, o.batch_size_unit, o.source_type, o.instructor_id,
+    SELECT h.batch_no, c.campaign_id, o.ps_id, o.batch_size, o.batch_size_unit, o.source_type, o.instructor_id,
            h.start_at::date - 1, o.engineer_id, o.qa_id
     FROM history h JOIN manufacturing_order o ON o.order_id = h.base_order
+    JOIN campaign c ON c.campaign_no = h.campaign_no
     ORDER BY h.batch_no
     RETURNING batch_no, order_id
 )

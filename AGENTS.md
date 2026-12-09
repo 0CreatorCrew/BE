@@ -206,7 +206,7 @@ app/
     └── vector.py        # VectorDatabase 홀더 (AsyncQdrantClient) + vector_database 싱글톤
 data/
 ├── schema.sql           # PostgreSQL DDL 정본 (ERDCloud ERD261123에서 생성)
-├── dump.sql             # 시연 데이터: 716·717(종결)·718·850 + 과거 배치 24개. schema.sql 다음에 한 번, compose의 seed 서비스가 실행
+├── dump.sql             # 시연 데이터: 716·717(종결)·718·850 + 과거 배치 24개. 캠페인 143(704~715)·144(716~718)·920012(838~849) 종료, 920013(850~) 운영 중. schema.sql 다음에 한 번, compose의 seed 서비스가 실행
 └── csv/                 # 시연 타정 원본 (dump.sql과 시연 API가 같이 읽는다)
 compose.yaml             # 로컬 postgres:18
 tests/
