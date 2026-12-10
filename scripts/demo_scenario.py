@@ -5,8 +5,9 @@
 
 - 공정 엔지니어(pro)·품질 담당자(qa) 세션을 따로 연다 (쿠키 분리, 로그인 전환 없음).
 - 순서는 `tests/db/test_demo.py::_close_851`과 같다: 851 삭제·적재 → 발생 승인(RCA) → 발송
-  → RCA 승인(CAPA) → CAPA 승인 → 852 적재 → 조치 수행(CA·PA 한 번에 → 유효성 평가) → 평가 승인
-  → CAPA 보고서 승인 → 완료보고서 승인.
+  → RCA 승인(CAPA) → CAPA 승인 → 조치 수행(CA·PA 한 번에, 조치 후 배치 852가 없으면 이 호출이 적재)
+  → 852로 유효성 평가 → 평가 승인 → CAPA 보고서 승인 → 완료보고서 승인.
+  852를 따로 적재하지 않는다 — 조치 수행 → 조치 후 배치 생산 → 유효성 평가 순서를 확인하기 위해서다.
 - RCA·CAPA·유효성 평가는 실제 LLM으로 돈다 (수 분). 단계마다 응답을 `--out`에 JSON으로 남기고,
   끝에 프롬프트 목표(유보 문구, 비교시험 값 인용 등)를 PASS/FAIL로 출력한다.
   검사가 실패해도 실행은 멈추지 않는다.
@@ -135,12 +136,11 @@ class Scenario:
         self.save("capa", capa)
         self.log("qa", "CAPA 보고서 초안", f"조치 {len(capa['sections']['plan']['actions'])}건")
 
-        # 5. CAPA 승인 → 6. 조치 후 배치 → 7. 조치 수행 → 유효성 평가 초안
+        # 5. CAPA 승인 → 6. 조치 수행 (조치 후 배치 852 적재) → 7. 852로 유효성 평가 초안
         await self.call(qa, "POST", f"/capa/{incident_id}/approve")
         self.log("qa", "CAPA 승인 → CAPA 진행 중")
-        await self.call(pro, "POST", f"/demo/batches/{AFTER_BATCH}", expect=(201,))
-        self.log("pro", f"{AFTER_BATCH} 적재 (조치 후 배치)")
-        # 조치 수행은 사건 단위: CA·PA를 한 번에 완료하고 유효성 평가가 바로 시작된다
+        # 조치 수행은 사건 단위: CA·PA를 한 번에 완료하고, 852가 없으면 이 호출이 적재한 뒤
+        # 유효성 평가를 시작한다 (852를 따로 적재하지 않는다)
         done = await self.call(pro, "POST", f"/demo/capa/{incident_id}/actions")
         self.save("actions_performed", done)
         self.log(
@@ -148,6 +148,12 @@ class Scenario:
             "조치 수행 (CA·PA)",
             f"{', '.join(done['actions'])}, 평가 시작={done['evaluation_started']}",
         )
+        if after := done.get("loaded_batch"):
+            self.log(
+                "pro",
+                f"{after['batch_no']} 적재 (조치 후 배치)",
+                f"수율 {after['yield_pct']}%, {after['judgment']}",
+            )
         effectiveness = await self.poll(
             "evaluation",
             lambda: self.call(qa, "GET", f"/capa/{incident_id}/effectiveness"),
@@ -255,6 +261,12 @@ def checks(saved: dict[str, Any]) -> list[tuple[str, bool, str]]:
         add("조치 수행 한 번에 CA·PA 완료 + 평가 시작",
             codes == ["CA", "PA"] and performed["evaluation_started"],
             f"{performed['actions']}, 평가 시작={performed['evaluation_started']}")  # fmt: skip
+        after = performed.get("loaded_batch") or {}
+        add(f"조치 수행이 조치 후 배치 {AFTER_BATCH} 적재 (하한 이상)",
+            after.get("batch_no") == AFTER_BATCH
+            and float(after["yield_pct"]) >= float(after["yield_lower_limit"]),
+            f"적재={after.get('batch_no')}, 수율={after.get('yield_pct')}, "
+            f"판정={after.get('judgment')}")  # fmt: skip
     for who in ("pro", "qa"):
         items = saved.get(f"notifications_{who}")
         if items is not None:

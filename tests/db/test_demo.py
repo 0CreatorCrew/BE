@@ -379,8 +379,8 @@ async def _close_851(client: AsyncClient, db: SeedDb) -> None:
     incident_id, rca_id = await _approve_capa(client, db)
     capa = f"/capa/{incident_id}"
 
-    await _load(client, "852")  # 조치 후 배치
-    await _ok(client, "POST", _actions_url(incident_id))
+    performed = await _ok(client, "POST", _actions_url(incident_id))
+    assert performed["loaded_batch"]["batch_no"] == "852"  # 조치 후 배치는 조치 수행이 적재
     await capa_runs.wait(rca_id)
 
     review = await _ok(client, "GET", f"{capa}/effectiveness")
@@ -444,15 +444,23 @@ async def test_perform_actions_completes_ca_and_pa_and_starts_evaluation(
     seed_database: Database,  # noqa: F811
     demo_registry: AgentRegistry,
 ) -> None:
-    """한 번 호출로 사건의 CA·PA가 모두 완료되고 유효성 평가가 시작된다. 평가가 끝나면
-    공정 엔지니어·품질 담당자가 함께 알림을 받는다."""
+    """한 번 호출로 사건의 CA·PA가 모두 완료되고, 없던 조치 후 배치 852가 적재된 뒤 유효성 평가가
+    시작된다. 평가가 끝나면 공정 엔지니어·품질 담당자가 함께 알림을 받는다."""
     seed_db.load()
     incident_id, rca_id = await _approve_capa(client, seed_db)
     effectiveness = f"/capa/{incident_id}/effectiveness"
+    assert _order_count(seed_db, "852") == 0
 
     body = await _ok(client, "POST", _actions_url(incident_id))
     assert (body["incident_id"], body["batch_no"]) == (incident_id, "851")
     assert sorted(a[:3] for a in body["actions"]) == ["CA-", "PA-"]
+    loaded = body["loaded_batch"]
+    assert (loaded["batch_no"], loaded["yield_pct"], loaded["judgment"]) == (
+        "852",
+        "98.300",
+        "범위 내",
+    )
+    assert (loaded["incident_id"], loaded["notified"]) == (None, [])
     assert body["evaluation_started"] is True
     again = await client.post(f"/api/v1{_actions_url(incident_id)}")
     assert again.status_code == 409, again.text  # 이미 모두 수행
@@ -468,8 +476,9 @@ async def test_perform_actions_completes_ca_and_pa_and_starts_evaluation(
         True,
         [],
     )
-    # 852를 적재하지 않아 조치 후 배치가 없다 → 판단을 미룬다
-    assert view["review"]["overall_judgment"] == "추가 관찰"
+    # 조치 수행이 적재한 852가 조치 후 배치다 → 하한 이상·일탈 배치보다 높아 효과적
+    assert [p["batch_no"] for p in view["yield_chart"] if p["phase"] == "조치 후"] == ["852"]
+    assert view["review"]["overall_judgment"] == "효과적"
     for login_id in ("qa", "pro"):
         await _login(client, login_id)
         latest = (await _ok(client, "GET", "/notifications"))["items"][0]
@@ -478,6 +487,32 @@ async def test_perform_actions_completes_ca_and_pa_and_starts_evaluation(
             "effectiveness",
         )
         assert latest["target"]["incident_id"] == incident_id
+
+
+async def test_perform_actions_uses_already_loaded_852(
+    client: AsyncClient,
+    seed_db: SeedDb,  # noqa: F811
+    seed_database: Database,  # noqa: F811
+    demo_registry: AgentRegistry,
+) -> None:
+    """852를 먼저 적재했으면 다시 적재하지 않고 그 배치로 평가한다."""
+    seed_db.load()
+    incident_id, rca_id = await _approve_capa(client, seed_db)
+    await _load(client, "852")
+
+    body = await _ok(client, "POST", _actions_url(incident_id))
+    assert body["loaded_batch"] is None
+    assert body["evaluation_started"] is True
+    await capa_runs.wait(rca_id)
+    assert _order_count(seed_db, "852") == 1
+    view = await _ok(client, "GET", f"/capa/{incident_id}/effectiveness")
+    assert [p["batch_no"] for p in view["yield_chart"] if p["phase"] == "조치 후"] == ["852"]
+    assert view["review"]["overall_judgment"] == "효과적"
+
+
+def _order_count(db: SeedDb, batch_no: str) -> int:
+    [[count]] = db.rows(f"SELECT count(*) FROM manufacturing_order WHERE batch_no = '{batch_no}'")
+    return int(count)
 
 
 async def test_perform_actions_errors(
@@ -513,6 +548,7 @@ async def test_perform_actions_errors(
     await accounts.login(client, 990)  # 같은 역할이지만 이 배치의 담당자가 아님
     forbidden = await client.post(f"/api/v1{_actions_url(incident_id)}")
     assert forbidden.status_code == 403, forbidden.text
+    assert _order_count(seed_db, "852") == 0  # 거절되면 조치 후 배치도 적재하지 않는다
 
 
 async def test_delete_stops_running_rca(
