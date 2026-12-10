@@ -1,6 +1,7 @@
 """시연 배치 적재·삭제. 값은 서비스가 만들고 여기서는 넣고 지우기만 한다."""
 
 from collections.abc import Sequence
+from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
@@ -93,6 +94,12 @@ class DemoRepository:
             .where(BrStepEquipment.order_id == order_id, BrStepEquipment.step_no == step_no)
             .order_by(BrStepEquipment.equipment_id)
             .limit(1)
+        )
+
+    async def get_step_end(self, order_id: int, step_no: int) -> datetime | None:
+        """공정 작업 종료 일시."""
+        return await self._session.scalar(
+            select(BrStep.work_end).where(BrStep.order_id == order_id, BrStep.step_no == step_no)
         )
 
     async def get_yield(self, order_id: int, step_no: int) -> Decimal | None:

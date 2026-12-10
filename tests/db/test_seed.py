@@ -138,6 +138,24 @@ def test_schema_then_dump_prepares_everything(seed_db: SeedDb) -> None:
         ["920012", "종료", "838", "849", "12"],
         ["920013", "운영 중", "850", "861", "12"],
     ]
+    # 시연(12월 11일) 전날 850을 생산했다. 예정 배치의 지시일은 850 지시일 + (번호 − 850)일
+    tableting = (
+        "SELECT min(s.work_start)::date, max(s.work_end)::date FROM br_step s"
+        " JOIN manufacturing_order o USING (order_id) JOIN mo_step m USING (order_id, step_no)"
+        " JOIN process p USING (process_id) WHERE p.process_name = '타정' AND o.batch_no IN ({})"
+    )
+    assert seed_db.rows(tableting.format("'850'")) == [["2026-12-10", "2026-12-10"]]
+    assert seed_db.rows(tableting.format(",".join(map(repr, HISTORY[12:])))) == [
+        ["2026-11-28", "2026-12-09"]
+    ]
+    assert seed_db.rows(
+        "SELECT r.mfg_date FROM batch_record r JOIN manufacturing_order o USING (order_id)"
+        " WHERE o.batch_no = '850'"
+    ) == [["2026-12-10"]]
+    assert seed_db.rows(
+        "SELECT string_agg(instructed_date::text, ',' ORDER BY batch_no) FROM manufacturing_order"
+        " WHERE batch_no BETWEEN '850' AND '861'"
+    ) == [[",".join(f"2026-12-{d:02d}" for d in range(9, 21))]]
 
     before = seed_db.rows(COUNTS)
     code, output = seed_db.run("dump.sql")
@@ -346,14 +364,14 @@ async def test_demo_batch_cards_show_tableting(
         filled = {k: v for k, v in current.items() if k not in ("shortfall_pct", "excess_pct")}
         assert None not in filled.values(), (batch_no, filled)
         assert current["equipment"] == ["TP-01 회전식 타정기"]
-        assert current["material_lots"] == ["AP13-2610-001"]
+        assert current["material_lots"] == ["AP13-2611-001"]
         assert [s["process_name"] for s in card["steps"] if s["is_current"]] == ["타정"]
         rows = card["lot_comparison"]["rows"]
         assert rows and all(r["average"] is not None for r in rows), batch_no
         assert rows[0]["n_used"] >= 13
 
     past = await _ok(client, "GET", "/batches/849/card")
-    assert past["current"]["material_lots"] == ["AP13-2610-001"]
+    assert past["current"]["material_lots"] == ["AP13-2611-001"]
     planned = await _ok(client, "GET", "/batches/853/card")
     assert (planned["current"], {s["state"] for s in planned["steps"]}) == (None, {"수행 전"})
 

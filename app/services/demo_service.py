@@ -18,7 +18,7 @@
 
 import logging
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -32,6 +32,7 @@ from app.core.exceptions import (
     NotFoundError,
     PermissionDeniedError,
 )
+from app.core.timezone import KST, to_naive_kst
 from app.db import Database
 from app.models import (
     BrIpcResult,
@@ -54,7 +55,7 @@ from app.schemas.incident import YieldJudgment
 from app.schemas.notification import DEVIATION, YieldEventRequest
 from app.services import report_workflow as wf
 from app.services.capa_agent_service import CapaAgentService, capa_runs
-from app.services.demo_source import DemoTrace, read_trace
+from app.services.demo_source import DemoTrace, read_trace, shift_trace
 from app.services.incident_draft import DEVIATED, DraftFacts, EjectionWindow, draft_texts
 from app.services.incident_report_service import judge
 from app.services.notification_service import notify_yield
@@ -74,6 +75,8 @@ NEXT_BATCH = {
 TABLETING = "타정"
 EARLIER_STEP_HOURS = {1: (6, 5), 2: (4, 1)}
 """타정 전에 끝난 공정(칭량·혼합)의 시작·종료가 타정 시작 몇 시간 전인지."""
+PREVIOUS_GAP = timedelta(minutes=1)
+"""앞 배치의 타정 종료와 이 배치의 타정 시작 사이 최소 간격 (같은 타정기)."""
 PLANNED_TABLES = (ManufacturingOrder.__table__, MoStep.__table__)
 """삭제해도 남기는 표. 제조지시·공정 기준만 남으면 예정 배치다."""
 
@@ -209,6 +212,7 @@ async def _load_batch(
     if await _loaded_order(repo, previous) is None:
         raise DemoConflictError(f"배치 {previous}을 먼저 적재해 주세요.")
     base = await _get_baseline(repo)
+    trace = await _stamp_load_time(repo, previous, trace, base.step_no)
     order_id = await _insert_batch(repo, batch_no, trace, base)
     judgment = judge(trace.yield_pct, trace.lower_limit, base.yield_upper_limit)
     incident_id: int | None = None
@@ -236,6 +240,21 @@ async def _load_batch(
         incident_id=incident_id,
         notified=notified,
     )
+
+
+async def _stamp_load_time(
+    repo: DemoRepository, previous: str, trace: DemoTrace, step_no: int
+) -> DemoTrace:
+    """기록의 모든 일시를 적재 시각 기준으로 옮긴다: 타정 종료 = 지금(분 단위).
+
+    같은 타정기라 타정 시작이 앞 배치의 타정 종료보다 이르면 앞 배치 종료 1분 뒤에 시작하게 민다
+    (이때만 종료가 지금보다 늦다)."""
+    end_at = to_naive_kst(datetime.now(KST)).replace(second=0, microsecond=0)
+    order = await repo.get_order(previous)
+    previous_end = await repo.get_step_end(order.order_id, step_no) if order else None
+    if previous_end is not None:
+        end_at = max(end_at, previous_end + PREVIOUS_GAP + (trace.last_at - trace.first_at))
+    return shift_trace(trace, end_at)
 
 
 async def _loaded_order(repo: DemoRepository, batch_no: str) -> ManufacturingOrder | None:
@@ -363,7 +382,7 @@ async def _insert_batch(
 ) -> int:
     """배치 기록 전부. 제조 ID를 돌려준다.
 
-    예정 제조지시가 있으면 그것을 채운다 (캠페인 그대로, 배치 크기·지시일·하한은 CSV 값으로,
+    예정 제조지시가 있으면 그것을 채운다 (캠페인·지시일 그대로, 배치 크기·하한은 CSV 값으로,
     상한은 850의 기준으로 맞춘다).
     없으면 850의 캠페인으로 제조지시·공정 기준부터 만든다."""
     base, steps = baseline.order, baseline.steps
@@ -373,10 +392,7 @@ async def _insert_batch(
     if unknown:
         raise DemoConflictError("시연 IPC 항목이 없습니다. data/dump.sql을 먼저 실행해 주세요.")
 
-    from_csv = {
-        "batch_size": trace.batch_size,
-        "instructed_date": trace.first_at.date() - timedelta(days=1),
-    }
+    from_csv = {"batch_size": trace.batch_size}
     limits = {
         s["step_no"]: {
             "yield_lower_limit": trace.lower_limit,
@@ -387,13 +403,14 @@ async def _insert_batch(
     planned = await repo.get_order(batch_no)
     if planned is not None:
         order_id = planned.order_id
-        await repo.update_order(order_id, from_csv)
+        await repo.update_order(order_id, from_csv)  # 지시일은 dump.sql의 예정 값 그대로
         for no, values in limits.items():
             await repo.update_step(order_id, no, values)
     else:
         order_id = await repo.insert_order(
             {
                 **from_csv,
+                "instructed_date": trace.first_at.date() - timedelta(days=1),
                 "batch_no": batch_no,
                 "campaign_id": base.campaign_id,
                 "ps_id": base.ps_id,

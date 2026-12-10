@@ -360,7 +360,7 @@ FROM batch b CROSS JOIN LATERAL (VALUES
 -- 같은 제품의 배치는 같은 주성분 로트를 쓴다 (원료 로트 차이 가설을 기각하는 근거).
 INSERT INTO material (material_name, is_active_ingredient)
 SELECT format('주성분 (제품 %s)', code), true FROM (SELECT DISTINCT code FROM batch) c ORDER BY code DESC;
--- 로트 번호: AP(주성분) + 제품 코드 + 입고 연월(제품의 첫 배치 한 달 전) + 일련번호. 예: AP13-2610-001
+-- 로트 번호: AP(주성분) + 제품 코드 + 입고 연월(제품의 첫 배치 한 달 전) + 일련번호. 예: AP13-2611-001
 CREATE TEMP TABLE seed_lot ON COMMIT DROP AS
 SELECT code, format('AP%s-%s-001', code, to_char(min(first_at) - interval '1 month', 'YYMM')) AS material_lot_no
 FROM batch GROUP BY code;
@@ -727,22 +727,22 @@ CROSS JOIN LATERAL (SELECT pg_temp.noise(h.batch_no || i.item_code) AS v) n;
 
 -- ── 운영 중 캠페인 920013의 예정 배치 851~861 ─────────────────────────────────
 -- 캠페인은 850~861 12배치다. 예정 배치는 제조지시와 공정 기준만 있고 작업 기록이 없다 (수율 대시보드 '예정').
--- 851·852는 시연 API가 같은 CSV로 기록을 채우므로 배치 크기·지시일·하한을 API와 같은 규칙으로 CSV에서 계산한다.
--- 853~861은 850의 배치 크기·하한을 따르고 지시일은 852 다음 날부터 하루씩이다.
+-- 851·852는 시연 API가 같은 CSV로 기록을 채우므로 배치 크기·하한을 API와 같은 규칙으로 CSV에서 계산한다.
+-- 853~861은 850의 배치 크기·하한을 따른다. 지시일은 모두 850 지시일 + (번호 − 850)일이다 (시연 API는 바꾸지 않는다).
 CREATE TEMP TABLE planned ON COMMIT DROP AS
 WITH demo AS (
-    SELECT DISTINCT ON (batch) batch, (raw->>'produced')::numeric::integer + (raw->>'waste')::numeric::integer AS batch_size,
-           min(observed_at) OVER (PARTITION BY batch) AS first_at
+    SELECT DISTINCT ON (batch) batch, (raw->>'produced')::numeric::integer + (raw->>'waste')::numeric::integer AS batch_size
     FROM trace WHERE code = '13' AND batch IN ('851','852') AND record_type = 'tableting'
     ORDER BY batch, (raw->>'sample_seq')::integer DESC
+), sized AS (
+    SELECT d.batch AS batch_no, d.batch_size, pg_temp.num(p.raw->>'approved_yield_lower_pct') AS lower_limit
+    FROM demo d JOIN trace p ON p.batch = d.batch AND p.record_type = 'production'
+    UNION ALL
+    SELECT g::text, b.batch_size, b.lower_limit
+    FROM batch b CROSS JOIN generate_series(853, 861) g WHERE b.batch = '850'
 )
-SELECT d.batch AS batch_no, d.batch_size, d.first_at::date - 1 AS instructed_date,
-       pg_temp.num(p.raw->>'approved_yield_lower_pct') AS lower_limit
-FROM demo d JOIN trace p ON p.batch = d.batch AND p.record_type = 'production'
-UNION ALL
-SELECT g::text, b.batch_size, d.first_at::date - 1 + (g - 852), b.lower_limit
-FROM batch b CROSS JOIN generate_series(853, 861) g JOIN demo d ON d.batch = '852'
-WHERE b.batch = '850';
+SELECT s.batch_no, s.batch_size, b.first_at::date - 1 + (s.batch_no::integer - 850) AS instructed_date, s.lower_limit
+FROM sized s CROSS JOIN batch b WHERE b.batch = '850';
 
 WITH orders AS (
     INSERT INTO manufacturing_order
