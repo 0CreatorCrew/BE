@@ -1,4 +1,4 @@
-"""CAPA 보고서·조치 이행 기록 DTO (화면: CAPA 보고서, 조치 이행 기록 모달).
+"""CAPA 보고서·조치 이행 기록 DTO (화면: CAPA 분석·보고서, 조치 이행 기록 모달).
 
 조치 ID는 저장하지 않고 유형 + 원인 번호로 만든다 (시정조치 R1 → CA-R1-01, 예방조치 → PA-R1-01).
 """
@@ -9,6 +9,7 @@ from decimal import Decimal
 from pydantic import BaseModel, Field
 
 from app.schemas.base import CustomModel
+from app.schemas.capa_agent import DocumentSource
 from app.schemas.incident import PersonRef, ReportDocument, ReportUpdate
 
 
@@ -28,6 +29,9 @@ class CapaActionPlan(BaseModel):
     risk_desc: str = Field(description="연계 원인 / 위험")
     action_desc: str
     scope: str
+    rationale: str | None = Field(
+        description="도출 이유 (CAPA Agent가 승인된 초안에 쓴 근거). 초안 이력이 없으면 null"
+    )
     department: str
     due_date: date
     eval_metric: str
@@ -89,6 +93,52 @@ class CapaReportSections(BaseModel):
     effectiveness: EffectivenessSummary
 
 
+class CapaDocumentEvidence(BaseModel):
+    """CAPA 분석 '문서 근거' 한 건: 검색 문서 / 문서 위치 / 원문 발췌.
+
+    승인된 초안·평가 계획이 인용한 문서 구절이다. 같은 구절은 한 번만 나오고 인용한 조치를 모은다.
+    """
+
+    source: DocumentSource = Field(description="sop (사내 SOP) | kgmp (관련 기준, KGMP 고시)")
+    document: str = Field(description="검색 문서 (SOP 제목, KGMP 고시 이름)")
+    location: str | None = Field(description="문서 위치 (SOP 절 경로, KGMP 조항·PDF 쪽)")
+    excerpt: str | None = Field(
+        description="원문 발췌. 발췌를 저장하기 전에 쓴 초안이면 null "
+        "(CAPA Agent를 다시 돌리면 채워짐)"
+    )
+    chunk_id: str = Field(description="검색 청크 ID")
+    reference: bool = Field(description="참고 사례(지난 일탈의 SOP 사례 구역)로만 인용함")
+    action_ids: list[str] = Field(description="이 구절을 인용한 조치 (CA-R1-01 …)")
+
+
+class CapaSimilarAction(BaseModel):
+    """유사 사례의 조치 카드: 조치 내용 / 적용 범위 / 도출 이유."""
+
+    action_id: str = Field(description="CA-R1-01 | PA-R1-01")
+    action_type: str = Field(description="시정조치 | 예방조치")
+    cause_label: str
+    action_desc: str = Field(description="조치 내용")
+    scope: str = Field(description="적용 범위")
+    rationale: str | None = Field(description="도출 이유. 승인된 초안 이력이 없으면 null")
+
+
+class CapaSimilarCase(BaseModel):
+    """CAPA 분석 '유사 사례' 한 건: 종결된 지난 사건의 근본원인과 CA·PA."""
+
+    incident_id: int
+    incident_no: str
+    batch_no: str
+    product_code: str
+    product_name: str
+    process_name: str
+    capa_no: str | None
+    matched_categories: list[str] = Field(
+        description="이 사건의 근본원인과 겹치는 6M (겹치는 사례가 앞에 온다)"
+    )
+    root_causes: list[LinkedCause]
+    actions: list[CapaSimilarAction]
+
+
 class CapaReportResponse(CustomModel):
     incident_id: int
     capa_id: int
@@ -108,6 +158,13 @@ class CapaReportResponse(CustomModel):
     missing_fields: list[str] = Field(description="작성 완료 전에 채워야 하는 칸 중 빈 칸")
     documents: list[ReportDocument]
     sections: CapaReportSections
+    similar_cases: list[CapaSimilarCase] = Field(
+        description="CAPA 분석 '유사 사례' 선택 목록 — 종결 사건, 근본원인 6M이 겹치는 사건 먼저, "
+        "그다음 최신 순, 최대 5건. 없으면 빈 목록"
+    )
+    document_evidence: list[CapaDocumentEvidence] = Field(
+        description="CAPA 분석 '문서 근거' — SOP 먼저, 그다음 KGMP. 인용이 없으면 빈 목록"
+    )
 
 
 class CapaActionUpdate(BaseModel):

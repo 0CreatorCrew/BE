@@ -168,7 +168,10 @@ async def test_closed_717_reports(
 
     await _ok(client, "GET", f"/incidents/{incident_id}/report")
     await _ok(client, "GET", f"/rca/{incident_id}/report")
-    await _ok(client, "GET", f"/capa/{incident_id}")
+    capa = await _ok(client, "GET", f"/capa/{incident_id}")
+    assert capa["similar_cases"] == []  # 종결된 사건은 717뿐이고 자신은 후보가 아니다
+    # 도출 이유는 dump.sql의 초안 검토 이력 (851의 유사 사례 화면이 읽는 값)
+    assert all(a["rationale"] for a in capa["sections"]["plan"]["actions"])
     await _ok(client, "GET", f"/capa/{incident_id}/actions")
     for category in ("자재", "설비", "방법", "측정", "인력", "환경"):
         await _ok(client, "GET", f"/rca/{incident_id}/evidence?category_6m={category}")

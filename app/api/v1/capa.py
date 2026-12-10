@@ -23,7 +23,10 @@ router = APIRouter(prefix="/capa", tags=["capa"])
     summary="CAPA 보고서 상세",
     description=(
         "1 CAPA 조치 계획(시정·예방조치, 연계 원인 R*, 평가 계획), 2 실행 추적 및 이행 확인, "
-        "3 유효성 평가 및 종결(요약). CAPA 초안이 없으면 404."
+        "3 유효성 평가 및 종결(요약). CAPA 분석 화면 값도 함께 준다: 조치의 도출 이유"
+        "(`sections.plan.actions[].rationale`), 유사 사례(`similar_cases` — 종결 사건의 CA·PA, "
+        "근본원인 6M이 겹치는 사건 먼저, 최대 5건), 문서 근거(`document_evidence` — SOP → KGMP, "
+        "검색 문서·문서 위치·원문 발췌). CAPA 초안이 없으면 404."
     ),
     responses=report_docs.responses(report_docs.READ),
 )

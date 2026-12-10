@@ -168,6 +168,20 @@ class EvalDraft(_Draft):
 # ── 검증을 거친 결과 ──────────────────────────────────────────────────────────
 
 
+type DocumentSource = Literal["kgmp", "sop"]
+
+
+class CapaEvidence(EvidenceRef):
+    """CAPA 문서 근거. 검색 결과의 출처·원문 발췌를 같이 저장한다 (CAPA 분석 화면 '문서 근거').
+
+    Qdrant 컬렉션은 strict mode라 인덱스 없는 `chunk_id`로 원문을 다시 찾을 수 없다. 그래서
+    인용할 때 검색 결과의 발췌를 남긴다. 이 칸이 생기기 전에 저장한 근거는 둘 다 null이다.
+    """
+
+    source: DocumentSource | None = Field(default=None, description="kgmp | sop")
+    excerpt: str | None = Field(default=None, description="원문 발췌 (검색 결과 그대로)")
+
+
 class ActionContent(BaseModel):
     """초안 단계의 저장값 (`capa_action_revision`의 초안 칸)."""
 
@@ -176,7 +190,7 @@ class ActionContent(BaseModel):
     scope: str
     containment_proposal: str | None = None
     rationale: str
-    evidence: list[EvidenceRef] = Field(default_factory=list)
+    evidence: list[CapaEvidence] = Field(default_factory=list)
 
 
 class PlanContent(BaseModel):
@@ -187,7 +201,7 @@ class PlanContent(BaseModel):
     eval_period: str
     acceptance_criteria: str
     rationale: str
-    evidence: list[EvidenceRef] = Field(default_factory=list)
+    evidence: list[CapaEvidence] = Field(default_factory=list)
 
 
 class EvalContent(BaseModel):
@@ -198,7 +212,7 @@ class EvalContent(BaseModel):
     judgment_basis: str
     eval_batches: list[EvalBatch] = Field(default_factory=list)
     rationale: str
-    evidence: list[EvidenceRef] = Field(default_factory=list)
+    evidence: list[CapaEvidence] = Field(default_factory=list)
 
 
 class CapaItemResult(BaseModel):

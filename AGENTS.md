@@ -196,7 +196,7 @@ app/
 │   ├── demo.py          # 시연 배치 적재·삭제·조치 수행 응답
 │   ├── batch.py         # 배치 카드 (BatchStep, CurrentStep, LotComparison)
 │   ├── campaign.py      # 운영 중인 캠페인 (CampaignBatch, ActiveCampaign)
-│   ├── capa.py          # CAPA 보고서·조치 이행 기록
+│   ├── capa.py          # CAPA 보고서(CAPA 분석 화면의 도출 이유·유사 사례·문서 근거 포함)·조치 이행 기록
 │   ├── effectiveness.py # 유효성 평가 (수율 차트, 지표 카드, 근거, 평가)
 │   ├── completion.py    # 완료보고서
 │   └── {domain}.py
@@ -220,6 +220,7 @@ tests/
 ├── test_response_time.py # 응답 시각 +09:00, CustomModel 누락 검사 (DB 불필요)
 ├── test_notification_text.py # 알림 제목·요약·부족분(%p), SSE id 줄 (DB 불필요)
 ├── test_report_workflow.py # 보고서 상태 전이·권한·문서 상태 문구 (DB 불필요)
+├── test_capa_similar.py / test_capa_document_evidence.py # CAPA 분석 유사 사례 순위·문서 근거 묶기 (DB 불필요)
 ├── stats/               # app/core/stats 단위 테스트 (합성 데이터, 외부 의존 없음)
 ├── agents/              # 공용 툴·progress 테스트 (합성 InvestigationContext, 외부 의존 없음)
 │   ├── rca/             # RCA 그래프 — 대본 모델(fake_model.ScriptedModel) + 실제 툴·통계
@@ -626,6 +627,8 @@ START → write(초안) → review ─승인→ write(평가 계획) → review 
 ### 검증 규칙 (`verify.py`, 결정적)
 - 문서 근거: 인용한 `chunk_id`가 **이번 실행에서 성공한 문서 검색(`search_regulation`·`search_sop`) 결과**에 있을 때만 인정
   (RCA `verify_chain`과 같은 원리). 라벨·위치는 서버가 붙인다. `warning` 구절은 인용 불가.
+  근거는 `CapaEvidence`(= `EvidenceRef` + `source`(kgmp | sop)·`excerpt`)로 저장한다. Qdrant strict mode라 인덱스 없는
+  `chunk_id`로 원문을 다시 찾을 수 없어서, CAPA 분석 화면 '문서 근거'의 원문 발췌는 인용할 때 남긴 값이 정본이다.
 - SOP 사례 구역(`section: "사례"`, 지난 일탈 851·717의 원인·CA·PA)은 직접 근거(`chunk_ids`)로 쓸 수 없고(`DraftRejected`)
   참고 사례(`reference_chunk_ids`, 라벨 `(참고 사례)`)로만 쓴다. 참고 사례는 시정조치·예방조치 모두 쓸 수 있다.
   인용한 SOP 절차의 수치(예: 개방 3분 이내)는 근거 있는 값이라 "Agent 제안 수치"로 표시하지 않는다.
@@ -894,6 +897,15 @@ GET  /notifications/events      SSE (DB 폴링, Last-Event-ID → after_id → �
   자동 시작이 실패하면 `POST /capa/{id}`. 지표 카드는 채택 원인(R*)과 연결된 `rca_data_source` 변수를
   `InvestigationContext`(평가 배치 포함)에서 일탈 배치 값 → 조치 후 배치 값으로 보여 준다. 합격기준 충족(`met`)은 자동 판정하지 않는다(null).
 - 응답의 `documents`(보고서 5종 상태 문구·문서 번호)는 `wf.report_documents(row)` 하나로 만든다.
+- **CAPA 분석 화면 값**(`GET /capa/{id}`, 같은 응답을 돌려주는 PATCH·승인 포함): 모두 CAPA Agent의 **승인된 버전**에서 읽는다
+  (`CapaRepository.approved_revisions` — 승인 행은 버전 번호만 있고 내용은 같은 버전의 검토 대기 행에 있다).
+  - 도출 이유 `sections.plan.actions[].rationale`: 승인된 '초안'의 rationale. 이력이 없으면 null.
+  - 문서 근거 `document_evidence`: 승인된 '초안'·'평가 계획'이 인용한 구절(유효성 평가 근거 제외). 청크마다 1건으로 인용 조치를
+    모으고 SOP → KGMP 순(`capa_service.document_evidence`). 출처를 저장하기 전 근거는 청크 ID 접두사(`SOP-`·`KGMP-`)로 출처를
+    정하고 발췌는 null. 한 조치라도 직접 인용했으면 `reference`(참고 사례)가 아니다.
+  - 유사 사례 `similar_cases`: 이 사건을 뺀 **종결('완료') 사건** 중 CAPA 조치가 있는 것(최근 20건에서). 근본원인 6M이 많이
+    겹치는 사건 먼저, 같으면 최신 순, 최대 5건 (`capa_service.rank_similar_cases`). 제품은 달라도 된다. CA·PA마다 조치 내용·
+    적용 범위·도출 이유(그 사건의 승인된 '초안'). 시연 데이터의 717 도출 이유는 `dump.sql`의 초안 검토 이력이다.
 - 오류: `PermissionDeniedError` 403, `ReportNotFoundError` 404, `ReportConflictError` 409, `ReportIncompleteError`·`ReportInputError` 422.
   Swagger 오류 응답은 `app/api/report_docs.py`의 `responses(READ)` / `responses(WRITE)`로 붙인다.
 - 로그: 고정 메시지 + `incident_id`·`status`·`fields`(칸 수)만. 보고서 본문은 남기지 않는다.

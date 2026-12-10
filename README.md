@@ -380,7 +380,7 @@ data: {"type":"notification","content":{"notification_id":3,"recipient_id":7,"ty
 | GET · PATCH | `/api/v1/rca/{id}/report` | RCA 보고서 상세(칸별 editable·edited·locked) · 편집 (공정 엔지니어) |
 | POST | `/api/v1/rca/{id}/report/submit` | 품질 담당자에게 보내기 |
 | POST | `/api/v1/rca/{id}/report/approve` | RCA 승인 (품질 담당자) → CAPA 보고서 작성 중 |
-| GET · PATCH | `/api/v1/capa/{id}` | CAPA 보고서 상세 · 편집 (품질 담당자, 초안이 없으면 404) |
+| GET · PATCH | `/api/v1/capa/{id}` | CAPA 보고서 상세 · 편집 (품질 담당자, 초안이 없으면 404). CAPA 분석 화면의 조치 도출 이유(`rationale`)·유사 사례(`similar_cases`, 종결 사건의 CA·PA)·문서 근거(`document_evidence`, 검색 문서·문서 위치·원문 발췌)도 이 응답에 있다 |
 | POST | `/api/v1/capa/{id}/approve` | CAPA 분석 승인 → CAPA 진행 중 (조치 시작) |
 | GET | `/api/v1/capa/{id}/actions` · `/actions/{action_id}` | 조치 이행 기록 (`CA-R1-01` 등) |
 | GET · PATCH | `/api/v1/capa/{id}/effectiveness` | 유효성 평가 보고서 (수율 차트·지표 카드·근거·평가) · 임시 저장 (품질 담당자) |

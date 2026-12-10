@@ -355,6 +355,25 @@ async def _write_capa(client: AsyncClient, db: SeedDb) -> tuple[int, int]:
     return incident_id, int(rca_id)
 
 
+async def test_851_capa_report_offers_717_as_similar_case(
+    client: AsyncClient,
+    seed_db: SeedDb,  # noqa: F811
+    seed_database: Database,  # noqa: F811
+    demo_registry: AgentRegistry,
+) -> None:
+    """CAPA 분석 화면: 851(제품 13)의 유사 사례로 종결된 717(제품 17)의 CA·PA와 도출 이유."""
+    seed_db.load()
+    incident_id, _ = await _write_capa(client, seed_db)
+
+    report = await _ok(client, "GET", f"/capa/{incident_id}")
+
+    [case] = report["similar_cases"]
+    assert (case["batch_no"], case["product_code"]) == ("717", "17")
+    assert [a["action_id"] for a in case["actions"]] == ["CA-R1-01", "PA-R1-01"]
+    assert all(a["action_desc"] and a["scope"] and a["rationale"] for a in case["actions"])
+    assert all(a["rationale"] for a in report["sections"]["plan"]["actions"])
+
+
 async def _close_851(client: AsyncClient, db: SeedDb) -> None:
     """851 적재부터 사건 종결까지 시연 순서대로. API만 쓴다."""
     incident_id, rca_id = await _approve_capa(client, db)
