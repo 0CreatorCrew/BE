@@ -202,7 +202,7 @@ async def test_closed_717_reports(
         "  FROM br_ipc_result r JOIN ipc_item i"
         "  USING (ipc_item_id) WHERE r.order_id = o.order_id"
         "  AND i.item_code = 'powder_tableting_raw'"
-        "  AND r.tested_at >= '2020-08-26 11:20' AND r.tested_at < '2020-08-26 12:50')"
+        "  AND r.tested_at >= '2026-08-26 11:20' AND r.tested_at < '2026-08-26 12:50')"
         " FROM manufacturing_order o JOIN br_step s USING (order_id)"
         " JOIN br_step_loss l USING (order_id, step_no)"
         " WHERE o.batch_no = '717' AND l.loss_type = '선별 불량'"

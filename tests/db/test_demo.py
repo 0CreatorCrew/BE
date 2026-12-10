@@ -113,7 +113,7 @@ async def test_api_and_dump_sql_make_the_same_records(
         assert rows, table
         assert actual[table] == rows, table
     lots = "SELECT material_lot_no FROM br_material_usage JOIN batch_record USING (record_id)"
-    assert seed_db.rows(f"{lots} WHERE order_id = {copied}") == [["DEMO-13-API-01"]]
+    assert seed_db.rows(f"{lots} WHERE order_id = {copied}") == [["AP13-2610-001"]]
 
 
 async def test_every_csv_value_is_stored(
