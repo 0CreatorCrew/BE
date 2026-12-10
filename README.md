@@ -471,6 +471,19 @@ uv run ruff check .
 uv run ruff format .
 ```
 
+### 부하 테스트 (k6)
+
+`tests/load/tc04.js` — 동시 50명이 화면별 API를 30회씩 조회해 P95 3초 이하인지 봅니다 (조회만, LLM 안 씀, 약 3분).
+"시연 환경 만들기"의 1·2번을 마치고 서버를 띄운 뒤 실행합니다. k6는 설치하지 않고 Docker로 돌립니다.
+
+```bash
+PRO_PW=<pro 비밀번호> QA_PW=<qa 비밀번호> \
+  docker run --rm -i -e PRO_PW -e QA_PW grafana/k6 run - < tests/load/tc04.js
+# 사용자 수·서버: -e VUS=2 -e BASE_URL=http://host.docker.internal:8010
+```
+
+종료 코드가 0이 아니면 P95가 낮아도 실패입니다 (로그인에 실패하면 바로 멈춥니다).
+
 ## 의존성 추가
 
 ```bash
