@@ -7,8 +7,10 @@
 한 번의 호출이 트랜잭션 하나라, 실패하면 아무것도 남지 않는다.
 
 조치 수행은 CAPA 보고서(사건) 단위다: 현장 대신 그 사건의 CA·PA를 한 번에 모두 완료로 기록하고,
-커밋한 뒤 CAPA Agent의 유효성 평가를 시작한다. 한 배치에 사건이 여럿일 수 있어 배치 번호가 아니라
-사건 ID로 대상을 정한다 (다른 보고서 API `/capa/{incident_id}/…`와 같다).
+조치 후 배치(851 사건이면 852)가 아직 없으면 같은 트랜잭션에서 적재한다. 커밋한 뒤 CAPA Agent의
+유효성 평가를 시작한다 — 시연 순서가 '조치 수행 → 조치 후 배치 생산 → 유효성 평가'가 되도록.
+한 배치에 사건이 여럿일 수 있어 배치 번호가 아니라 사건 ID로 대상을 정한다
+(다른 보고서 API `/capa/{incident_id}/…`와 같다).
 """
 
 import logging
@@ -19,6 +21,7 @@ from typing import Any
 
 import anyio
 from sqlalchemy import func
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import (
     DemoBatchNotFoundError,
@@ -61,6 +64,10 @@ BASELINE_BATCH = "850"
 INCIDENT_BATCH = "851"
 PREVIOUS_BATCH = {INCIDENT_BATCH: BASELINE_BATCH, "852": INCIDENT_BATCH}
 """시연 배치 → 먼저 적재돼 있어야 하는 배치. 여기 있는 배치만 적재·삭제할 수 있다."""
+NEXT_BATCH = {
+    previous: batch for batch, previous in PREVIOUS_BATCH.items() if previous in PREVIOUS_BATCH
+}
+"""사건 배치 → 조치 후 배치 (조치를 수행할 때 없으면 적재한다)."""
 TABLETING = "타정"
 EARLIER_STEP_HOURS = {1: (6, 5), 2: (4, 1)}
 """타정 전에 끝난 공정(칭량·혼합)의 시작·종료가 타정 시작 몇 시간 전인지."""
@@ -73,51 +80,15 @@ class DemoService:
 
     async def load(self, batch_no: str) -> DemoBatchLoaded:
         _require_demo_batch(batch_no)
-        trace = await anyio.to_thread.run_sync(
-            lambda: read_trace(batch_no, with_trial=batch_no == INCIDENT_BATCH)
-        )
+        trace = await _read_trace(batch_no)
         async with self._database.transaction() as session:
             repo = DemoRepository(session)
             await repo.lock()
-            if await repo.get_order(batch_no) is not None:
-                raise DemoConflictError(
-                    f"배치 {batch_no}은 이미 적재되어 있습니다. 먼저 삭제해 주세요."
-                )
-            previous = PREVIOUS_BATCH[batch_no]
-            if await repo.get_order(previous) is None:
-                raise DemoConflictError(f"배치 {previous}을 먼저 적재해 주세요.")
-            base = await _get_baseline(repo)
-            order_id = await _insert_batch(repo, batch_no, trace, base)
-            judgment = judge(trace.yield_pct, trace.lower_limit, base.yield_upper_limit)
-            incident_id: int | None = None
-            notified: list[int] = []
-            if judgment in DEVIATED:
-                # 발생보고서를 먼저 만들어 알림의 target.incident_id가 처음부터 있게 한다
-                incident_id = await _insert_incident(
-                    repo, batch_no, order_id, trace, base, judgment
-                )
-                result = await notify_yield(
-                    NotificationRepository(session),
-                    YieldEventRequest(
-                        notification_type=DEVIATION,
-                        order_id=order_id,
-                        step_no=base.step_no,
-                        yield_pct=trace.yield_pct,
-                    ),
-                )
-                notified = [n.recipient_id for n in result.notifications]
-        logger.info("demo batch loaded", extra={"batch_no": batch_no, "incident_id": incident_id})
-        return DemoBatchLoaded(
-            batch_no=batch_no,
-            order_id=order_id,
-            process_name=TABLETING,
-            yield_pct=trace.yield_pct,
-            yield_lower_limit=trace.lower_limit,
-            yield_upper_limit=base.yield_upper_limit,
-            judgment=judgment,
-            incident_id=incident_id,
-            notified=notified,
+            loaded = await _load_batch(session, repo, batch_no, trace)
+        logger.info(
+            "demo batch loaded", extra={"batch_no": batch_no, "incident_id": loaded.incident_id}
         )
+        return loaded
 
     async def delete(self, batch_no: str) -> DemoBatchDeleted:
         """배치와 그 배치에서 생긴 알림·보고서를 모두 지운다. 뒤 배치도 함께 지운다."""
@@ -141,13 +112,17 @@ class DemoService:
         return DemoBatchDeleted(batch_nos=[o.batch_no for o in orders], deleted=deleted)
 
     async def perform_actions(self, incident_id: int, profile: UserProfile) -> DemoActionsPerformed:
-        """이 사건의 남은 CA·PA를 모두 완료로 기록하고, 커밋한 뒤 유효성 평가를 시작한다.
+        """이 사건의 남은 CA·PA를 모두 완료로 기록하고, 조치 후 배치(`NEXT_BATCH`)가 없으면
+        같은 트랜잭션에서 적재한다. 커밋한 뒤 유효성 평가를 시작한다.
 
         검사 순서: 사건 없음·시연 배치가 아님 404 → 담당자가 아님 403 → CAPA 보고서 없음 404
         → 'CAPA 진행 중'이 아님·이미 수행함 409. 현장 대신 누르는 시연 버튼이라 역할은 묻지 않는다
         (그 배치의 공정 엔지니어·품질 담당자 모두 가능)."""
         async with self._database.transaction() as session:
             incidents, capa = IncidentRepository(session), CapaRepository(session)
+            demo = DemoRepository(session)
+            # 잠금 순서: 시연 데이터 → 사건 (delete와 같다. 반대로 잡으면 교착)
+            await demo.lock()
             incident = await incidents.lock(incident_id)
             row = await incidents.get_row(incident_id) if incident is not None else None
             if incident is None or row is None or row["batch_no"] not in PREVIOUS_BATCH:
@@ -184,8 +159,18 @@ class DemoService:
                     },
                 )
             await incidents.update_incident(incident_id, {})
+            # 유효성 평가가 볼 조치 후 배치. 이미 적재했으면 그대로 쓴다
+            loaded: DemoBatchLoaded | None = None
+            after = NEXT_BATCH.get(row["batch_no"])
+            if after is not None and await demo.get_order(after) is None:
+                loaded = await _load_batch(session, demo, after, await _read_trace(after))
         logger.info(
-            "demo capa actions performed", extra={"incident_id": incident_id, "count": len(ids)}
+            "demo capa actions performed",
+            extra={
+                "incident_id": incident_id,
+                "count": len(ids),
+                "loaded_batch_no": loaded.batch_no if loaded else None,
+            },
         )
         # 커밋 뒤에 시작한다 (같은 트랜잭션이면 사건 잠금을 기다려 교착)
         started = await self._capa.start_evaluation(incident_id)
@@ -193,8 +178,58 @@ class DemoService:
             incident_id=incident_id,
             batch_no=row["batch_no"],
             actions=ids,
+            loaded_batch=loaded,
             evaluation_started=started,
         )
+
+
+async def _read_trace(batch_no: str) -> DemoTrace:
+    """CSV 읽기는 스레드에서 (이벤트 루프를 막지 않게)."""
+    return await anyio.to_thread.run_sync(
+        lambda: read_trace(batch_no, with_trial=batch_no == INCIDENT_BATCH)
+    )
+
+
+async def _load_batch(
+    session: AsyncSession, repo: DemoRepository, batch_no: str, trace: DemoTrace
+) -> DemoBatchLoaded:
+    """시연 잠금(`repo.lock()`)을 잡은 트랜잭션 안에서 배치 하나를 적재한다.
+
+    배치 기록 → 수율 판정 → 벗어나면 발생보고서 초안 → 알림. 초안을 먼저 만들어
+    알림의 target.incident_id가 처음부터 있다."""
+    if await repo.get_order(batch_no) is not None:
+        raise DemoConflictError(f"배치 {batch_no}은 이미 적재되어 있습니다. 먼저 삭제해 주세요.")
+    previous = PREVIOUS_BATCH[batch_no]
+    if await repo.get_order(previous) is None:
+        raise DemoConflictError(f"배치 {previous}을 먼저 적재해 주세요.")
+    base = await _get_baseline(repo)
+    order_id = await _insert_batch(repo, batch_no, trace, base)
+    judgment = judge(trace.yield_pct, trace.lower_limit, base.yield_upper_limit)
+    incident_id: int | None = None
+    notified: list[int] = []
+    if judgment in DEVIATED:
+        incident_id = await _insert_incident(repo, batch_no, order_id, trace, base, judgment)
+        result = await notify_yield(
+            NotificationRepository(session),
+            YieldEventRequest(
+                notification_type=DEVIATION,
+                order_id=order_id,
+                step_no=base.step_no,
+                yield_pct=trace.yield_pct,
+            ),
+        )
+        notified = [n.recipient_id for n in result.notifications]
+    return DemoBatchLoaded(
+        batch_no=batch_no,
+        order_id=order_id,
+        process_name=TABLETING,
+        yield_pct=trace.yield_pct,
+        yield_lower_limit=trace.lower_limit,
+        yield_upper_limit=base.yield_upper_limit,
+        judgment=judgment,
+        incident_id=incident_id,
+        notified=notified,
+    )
 
 
 def _require_demo_batch(batch_no: str) -> None:
