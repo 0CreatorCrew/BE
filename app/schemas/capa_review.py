@@ -10,8 +10,7 @@ from typing import Annotated, Self
 
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
-from app.schemas.capa_agent import ActionType, Effectiveness, EvalBatch
-from app.schemas.investigation import EvidenceRef
+from app.schemas.capa_agent import ActionType, CapaEvidence, Effectiveness, EvalBatch
 from app.schemas.rca import RcaRun
 
 TrimmedText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -53,7 +52,7 @@ class RevisionFields(BaseModel):
         default=None, description="평가에 쓴 조치 후 배치 (수율·하한·하한 이상 여부)"
     )
     rationale: str | None = Field(default=None, description="제안 이유")
-    evidence: list[EvidenceRef] = Field(default_factory=list, description="문서 근거")
+    evidence: list[CapaEvidence] = Field(default_factory=list, description="문서 근거")
 
 
 class FinalizeActionRequest(BaseModel):

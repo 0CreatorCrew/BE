@@ -226,6 +226,7 @@ class IncidentRepository:
                 ca.c.action_type,
                 ca.c.cause_no,
                 ca.c.action_desc,
+                ca.c.scope,
                 ca.c.status,
                 ca.c.actual_done_date,
                 ca.c.execution_evidence,

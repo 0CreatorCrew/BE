@@ -180,6 +180,20 @@ def test_verified_citation_gets_label_and_location_from_search_result() -> None:
     assert content.evidence[0].label == "의약품 제조 및 품질관리에 관한 규정"
 
 
+def test_citation_keeps_source_and_excerpt_of_search_result() -> None:
+    """CAPA 분석 화면 '문서 근거'(검색 문서·문서 위치·원문 발췌)는 저장한 근거만으로 그린다."""
+    content = verify_action(
+        _action(chunk_ids=["k-1"]),
+        _task(),
+        CAUSE,
+        _sources(_hit("k-1", excerpt="5) 모든 공정 중 관리에 대한 지시사항")),
+    )
+
+    [evidence] = content.evidence
+    assert (evidence.source, evidence.excerpt) == ("kgmp", "5) 모든 공정 중 관리에 대한 지시사항")
+    assert evidence.model_dump()["excerpt"] == "5) 모든 공정 중 관리에 대한 지시사항"
+
+
 def test_unknown_chunk_id_is_rejected_with_feedback() -> None:
     with pytest.raises(DraftRejected) as caught:
         verify_action(_action(chunk_ids=["made-up"]), _task(), CAUSE, _sources(_hit("k-1")))
@@ -481,6 +495,16 @@ def test_sop_case_as_reference_is_labelled_for_corrective_action() -> None:
         ("SOP-SOP-4", SOP_TITLE),
         ("SOP-SOP-13", f"{SOP_TITLE} (참고 사례)"),
     ]
+    assert [(e.source, e.excerpt) for e in content.evidence] == [("sop", "원문"), ("sop", "원문")]
+
+
+def test_mixed_search_results_keep_their_own_source() -> None:
+    sources = collect_sources(
+        [*_search("c1", _hit("k-1")), *_search("s1", _sop_hit("SOP-SOP-4"), tool="search_sop")]
+    )
+    content = verify_action(_action(chunk_ids=["SOP-SOP-4", "k-1"]), _task(), CAUSE, sources)
+
+    assert [(e.ref, e.source) for e in content.evidence] == [("SOP-SOP-4", "sop"), ("k-1", "kgmp")]
 
 
 def test_numbers_in_cited_sop_are_not_flagged() -> None:

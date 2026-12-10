@@ -5,7 +5,7 @@ from httpx import AsyncClient
 from sqlalchemy import select, update
 
 from app.db import Database
-from app.models import CapaAction, CapaPlan, IncidentReport
+from app.models import CapaAction, CapaPlan, IncidentReport, RcaRootCause
 from app.services import report_workflow as wf
 from tests.db import report_seed as seed
 from tests.db.accounts import login
@@ -67,10 +67,187 @@ async def test_get_capa_report(client: AsyncClient, database: Database) -> None:
     tracking = body["sections"]["tracking"]
     assert (tracking["done_count"], tracking["total"]) == (0, 2)
     assert body["sections"]["effectiveness"]["status_label"] == "작성 전"
+    assert [a["rationale"] for a in plan["actions"]] == [None, None]  # 검토 이력 없음
+    assert body["document_evidence"] == []
 
     await login(client, seed.ENGINEER)
     body = await _report(client)
     assert (body["can_edit"], body["can_approve"]) == (False, False)
+
+
+def _doc(source: str, chunk_id: str, label: str, excerpt: str | None = "원문") -> dict:
+    evidence = {"kind": "document", "label": label, "ref": chunk_id, "location": f"{chunk_id} 위치"}
+    return {**evidence, "source": source, "excerpt": excerpt}
+
+
+SOP = "타정 수율 일탈 대응 표준작업절차서"
+KGMP = "의약품 제조 및 품질관리에 관한 규정"
+
+
+async def test_capa_report_rationale_and_document_evidence(
+    client: AsyncClient, database: Database
+) -> None:
+    """CAPA 분석 화면: 조치의 도출 이유 + 문서 근거(검색 문서·문서 위치·원문 발췌)."""
+    await _prepare(database)
+    add = seed.add_capa_revision
+    # 시정조치 초안: 1버전은 승인되지 않음 → 2버전이 승인됨
+    rejected = [_doc("sop", "SOP-9", SOP)]
+    await add(database, rationale="반려된 이유", approved=False, evidence=rejected)
+    await add(
+        database,
+        revision=2,
+        rationale="개방 대기 중 흡습과 배출력 증가가 확인됐다",
+        evidence=[
+            _doc("sop", "SOP-SOP-4", SOP, "호퍼가 준비되면 열고 바로 투입한다"),
+            _doc("kgmp", "KGMP-p311-s5", KGMP, "5) 모든 공정 중 관리에 대한 지시사항"),
+        ],
+    )
+    # 시정조치 평가 계획: 출처·발췌를 저장하기 전의 근거 (청크 ID로 출처를 정함, 모르면 뺌)
+    old = {"kind": "document", "label": KGMP, "ref": "KGMP-p111-s4", "location": "PDF 111쪽"}
+    unknown = {"kind": "document", "label": "?", "ref": "X-1", "location": None}
+    await add(database, stage="평가 계획", evidence=[old, unknown])
+    # 시정조치 유효성 평가 근거는 CAPA 분석 화면에 넣지 않는다
+    await add(database, stage="유효성 평가", evidence=[_doc("kgmp", "KGMP-p999-s1", KGMP)])
+    # 예방조치 초안: 같은 SOP 절 + 참고 사례
+    await add(
+        database,
+        action_type="예방조치",
+        rationale="유사 품목에서 개방 대기 중 흡습을 예방한다",
+        evidence=[
+            _doc("sop", "SOP-SOP-4", SOP),
+            _doc("sop", "SOP-SOP-13", f"{SOP} (참고 사례)", "사례 1 CA·PA"),
+        ],
+    )
+    # 예방조치 평가 계획은 아직 검토 대기 (승인 전)
+    await add(
+        database,
+        action_type="예방조치",
+        stage="평가 계획",
+        approved=False,
+        evidence=[_doc("sop", "SOP-SOP-7", SOP)],
+    )
+    await login(client, seed.QA)
+
+    body = await _report(client)
+
+    actions = body["sections"]["plan"]["actions"]
+    assert [(a["action_id"], a["rationale"]) for a in actions] == [
+        ("CA-R1-01", "개방 대기 중 흡습과 배출력 증가가 확인됐다"),
+        ("PA-R1-01", "유사 품목에서 개방 대기 중 흡습을 예방한다"),
+    ]
+    assert body["document_evidence"] == [
+        {
+            "source": "sop",
+            "document": SOP,
+            "location": "SOP-SOP-4 위치",
+            "excerpt": "호퍼가 준비되면 열고 바로 투입한다",
+            "chunk_id": "SOP-SOP-4",
+            "reference": False,
+            "action_ids": ["CA-R1-01", "PA-R1-01"],
+        },
+        {
+            "source": "sop",
+            "document": SOP,
+            "location": "SOP-SOP-13 위치",
+            "excerpt": "사례 1 CA·PA",
+            "chunk_id": "SOP-SOP-13",
+            "reference": True,
+            "action_ids": ["PA-R1-01"],
+        },
+        {
+            "source": "kgmp",
+            "document": KGMP,
+            "location": "KGMP-p311-s5 위치",
+            "excerpt": "5) 모든 공정 중 관리에 대한 지시사항",
+            "chunk_id": "KGMP-p311-s5",
+            "reference": False,
+            "action_ids": ["CA-R1-01"],
+        },
+        {
+            "source": "kgmp",
+            "document": KGMP,
+            "location": "PDF 111쪽",
+            "excerpt": None,
+            "chunk_id": "KGMP-p111-s4",
+            "reference": False,
+            "action_ids": ["CA-R1-01"],
+        },
+    ]
+
+
+async def _past_case(
+    db: Database, incident_id: int, *, status: str = wf.CLOSED, capa: bool = True
+) -> None:
+    """같은 시드 배치에 지난 사건 + RCA(R1 설비) + (capa면) CAPA 조치 2건."""
+    await seed.add_incident(
+        db, incident_id, incident_id + 3, incident_no=f"INC-PAST-{incident_id}", status=status
+    )
+    await seed.add_rca(db, incident_id=incident_id, rca_id=incident_id, rca_no=f"RCA-{incident_id}")
+    if capa:
+        await seed.add_capa(
+            db, rca_id=incident_id, capa_id=incident_id, capa_no=f"CAPA-PAST-{incident_id}"
+        )
+
+
+async def test_capa_report_similar_cases(client: AsyncClient, database: Database) -> None:
+    """CAPA 분석 '유사 사례': 종결된 다른 사건의 CA·PA, 근본원인 6M이 겹치는 사건 먼저."""
+    await _prepare(database)  # 이 사건 R1 = 설비
+    await _past_case(database, 2)  # 종결, R1 설비
+    await seed.add_capa_revision(database, rca_id=2, rationale="지난 사례의 도출 이유")
+    await _past_case(database, 3, capa=False)  # 종결이지만 CAPA 조치 없음 → 제외
+    await _past_case(database, 4, status=wf.CAPA_RUNNING)  # 종결 전 → 제외
+    await _past_case(database, 5)  # 종결, 더 최근이지만 R1 환경 → 겹치는 사건 뒤
+    async with database.transaction() as session:
+        await session.execute(
+            update(RcaRootCause).where(RcaRootCause.rca_id == 5).values(category_6m="환경")
+        )
+    await login(client, seed.QA)
+
+    body = await _report(client)
+
+    cases = body["similar_cases"]
+    assert [(c["incident_id"], c["matched_categories"]) for c in cases] == [(2, ["설비"]), (5, [])]
+    first = cases[0]
+    assert (first["incident_no"], first["capa_no"], first["batch_no"]) == (
+        "INC-PAST-2",
+        "CAPA-PAST-2",
+        "B5",
+    )
+    assert [c["label"] for c in first["root_causes"]] == ["R1"]
+    assert first["actions"] == [
+        {
+            "action_id": "CA-R1-01",
+            "action_type": "시정조치",
+            "cause_label": "R1",
+            "action_desc": "펀치 셋업 절차 개정",
+            "scope": "타정기 2",
+            "rationale": "지난 사례의 도출 이유",
+        },
+        {
+            "action_id": "PA-R1-01",
+            "action_type": "예방조치",
+            "cause_label": "R1",
+            "action_desc": "셋업 시간 모니터링",
+            "scope": "타정기 2",
+            "rationale": None,  # 검토 이력 없음
+        },
+    ]
+
+    # 종결된 사건 자신은 후보가 아니다
+    async with database.transaction() as session:
+        await session.execute(
+            update(IncidentReport)
+            .where(IncidentReport.incident_id == seed.INCIDENT)
+            .values(status=wf.CLOSED)
+        )
+    assert [c["incident_id"] for c in (await _report(client))["similar_cases"]] == [2, 5]
+
+
+async def test_capa_report_without_similar_cases(client: AsyncClient, database: Database) -> None:
+    await _prepare(database)
+    await _past_case(database, 2, status=wf.COMPLETION_WRITING)
+    await login(client, seed.QA)
+    assert (await _report(client))["similar_cases"] == []
 
 
 async def test_edit_capa_report(client: AsyncClient, database: Database) -> None:

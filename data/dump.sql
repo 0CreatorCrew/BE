@@ -576,6 +576,25 @@ BEGIN
          '예방조치 이행을 확인했다. 장기 재발 여부는 이후 배치의 선별 불량 폐기량과 수율로 추적한다.', inc.engineer_id);
     INSERT INTO capa_eval_batch (action_type, cause_no, rca_id, step_no, order_id)
     VALUES ('시정조치', 1, rca, 1, followup_order);
+    -- CAPA 초안 검토 이력: 안의 내용(도출 이유 포함)은 검토 대기 행, 승인 행은 그 버전만 가리킨다.
+    -- CAPA 분석 화면의 '유사 사례'가 조치 내용·적용 범위·도출 이유를 여기서 읽는다.
+    INSERT INTO capa_action_revision (
+        action_type, cause_no, rca_id, stage, seq, revision, status,
+        risk_desc, action_desc, scope, rationale, reviewer_id, recorded_at
+    )
+    SELECT a.action_type, a.cause_no, a.rca_id, '초안', 1, 1, '검토 대기',
+           a.risk_desc, a.action_desc, a.scope, r.rationale, NULL, timestamp '2020-08-31 09:00'
+    FROM capa_action a
+    JOIN (VALUES
+        ('시정조치', '대기 방식만 달리한 비교시험에서 개방 조건의 투입 수분은 3.6%, 최대 배출력은 228 N으로 밀폐 조건(3.1%, 153 N)보다 높았다. 분말이 개방된 채 대기하는 시간을 없애야 흡습과 선별 불량을 막을 수 있다.'),
+        ('예방조치', '개방 노출시간과 투입 직전 수분을 기록하지 않아 개방 대기한 용기 B·C의 흡습(3.60%·4.06%)을 타정 전에 알아차리지 못했다. 두 값을 제조기록에 남겨 이후 배치에서 같은 흡습을 미리 확인한다.')
+    ) AS r(action_type, rationale) ON r.action_type = a.action_type
+    WHERE a.rca_id = rca
+    UNION ALL
+    SELECT a.action_type, a.cause_no, a.rca_id, '초안', 2, 1, '승인',
+           NULL, NULL, NULL, NULL, inc.qa_id, timestamp '2020-08-31 10:00'
+    FROM capa_action a
+    WHERE a.rca_id = rca;
 
     -- 4. 유효성 평가
     INSERT INTO capa_effectiveness_review (capa_id, evidence_summary, review_opinion, overall_judgment, reviewer_id, approved_at, updated_at)

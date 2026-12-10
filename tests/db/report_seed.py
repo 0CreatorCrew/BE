@@ -5,13 +5,14 @@
 
 from datetime import date, datetime, timedelta
 
-from sqlalchemy import insert, select, update
+from sqlalchemy import func, insert, select, update
 
 from app.db import Database
 from app.models import (
     BatchRecord,
     BrStep,
     CapaAction,
+    CapaActionRevision,
     CapaEvalBatch,
     CapaPlan,
     IncidentReport,
@@ -230,6 +231,51 @@ async def add_capa(
                 strict=True,
             )
         )
+
+
+async def add_capa_revision(
+    db: Database,
+    *,
+    action_type: str = "시정조치",
+    stage: str = "초안",
+    revision: int = 1,
+    rationale: str = "셋업 장기화가 확인됐다",
+    evidence: list[dict] | None = None,
+    approved: bool = True,
+    rca_id: int = RCA,
+    cause_no: int = 1,
+) -> None:
+    """CAPA Agent 검토 이력 한 버전: 검토 대기(내용) 행 + (approved면) 승인 행.
+
+    실제 흐름처럼 승인 행에는 내용이 없고 같은 revision만 가리킨다.
+    """
+    async with db.transaction() as session:
+        seq = (
+            await session.scalar(
+                select(func.count()).where(
+                    CapaActionRevision.rca_id == rca_id,
+                    CapaActionRevision.cause_no == cause_no,
+                    CapaActionRevision.action_type == action_type,
+                    CapaActionRevision.stage == stage,
+                )
+            )
+            or 0
+        )
+        key = {"rca_id": rca_id, "cause_no": cause_no, "action_type": action_type, "stage": stage}
+        session.add(
+            CapaActionRevision(
+                **key,
+                seq=seq + 1,
+                revision=revision,
+                status="검토 대기",
+                action_desc="펀치 셋업 절차 개정",
+                scope="타정기 2",
+                rationale=rationale,
+                evidence=evidence or [],
+            )
+        )
+        if approved:
+            session.add(CapaActionRevision(**key, seq=seq + 2, revision=revision, status="승인"))
 
 
 FOLLOWUP_ORDER = 9

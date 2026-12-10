@@ -3,9 +3,11 @@
 CAPA는 RCA를 거쳐 사건에 붙는다 (capa_plan.rca_id → rca_report.incident_id).
 """
 
+from collections.abc import Sequence
 from typing import Any
 
 from sqlalchemy import and_, case, func, select, update
+from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -13,6 +15,7 @@ from sqlalchemy.orm import aliased
 from app.models import (
     BrStep,
     CapaAction,
+    CapaActionRevision,
     CapaEffectivenessReview,
     CapaEvalBatch,
     CapaPlan,
@@ -22,6 +25,7 @@ from app.models import (
     ProductStandard,
     RcaReport,
 )
+from app.models.incident import CAPA_REVISION_APPROVED, CAPA_REVISION_WAITING
 
 type Row = dict[str, Any]
 
@@ -76,6 +80,58 @@ class CapaRepository:
                 CapaAction.cause_no == cause_no,
             )
             .values(**values)
+        )
+
+    # ── 검토 이력 ────────────────────────────────────────────────────────────
+
+    async def approved_revisions(
+        self, rca_ids: Sequence[int], stages: Sequence[str]
+    ) -> list[CapaActionRevision]:
+        """조치·단계마다 마지막으로 승인된 버전의 내용 행 (검토 대기 행).
+
+        승인 행에는 내용이 없고 버전 번호만 있다. 같은 버전의 검토 대기 행이 여럿이면 마지막 seq.
+        승인된 적이 없는 조치·단계는 없다. 순서: rca_id → 원인 번호 → 시정·예방 → 단계.
+        """
+        if not rca_ids or not stages:
+            return []
+        rev = CapaActionRevision
+        keys = (rev.rca_id, rev.cause_no, rev.action_type, rev.stage)
+        approved = (
+            select(*keys, func.max(rev.revision).label("revision"))
+            .where(
+                rev.rca_id.in_(rca_ids),
+                rev.stage.in_(stages),
+                rev.status == CAPA_REVISION_APPROVED,
+            )
+            .group_by(*keys)
+            .subquery()
+        )
+        stmt = (
+            select(rev)
+            .join(
+                approved,
+                and_(
+                    approved.c.rca_id == rev.rca_id,
+                    approved.c.cause_no == rev.cause_no,
+                    approved.c.action_type == rev.action_type,
+                    approved.c.stage == rev.stage,
+                    approved.c.revision == rev.revision,
+                ),
+            )
+            .where(rev.status == CAPA_REVISION_WAITING)
+            .ext(distinct_on(*keys))
+            .order_by(*keys, rev.seq.desc())
+        )
+        rows = list(await self._session.scalars(stmt))
+        stage_order = {s: i for i, s in enumerate(stages)}
+        return sorted(
+            rows,
+            key=lambda r: (
+                r.rca_id,
+                r.cause_no,
+                0 if r.action_type == "시정조치" else 1,
+                stage_order[r.stage],
+            ),
         )
 
     async def list_eval_batches(self, rca_id: int) -> list[Row]:
