@@ -67,6 +67,42 @@ class Resolution(BaseModel):
     direct_answer: str | None = None
 
 
+FOCUS_FIELDS: frozenset[str] = frozenset(
+    "".join(name.split()).lower()
+    for name in (
+        "batch_size",
+        "제조지시 수량",
+        "지시 수량",
+        "제조 수량",
+        "배치 크기",
+        "배치 수량",
+        "배치 사이즈",
+        "yield_lower_limit",
+        "수율 하한",
+        "하한",
+        "shortfall_pct",
+        "부족분",
+        "work_start",
+        "work_end",
+        "작업 시작",
+        "작업 종료",
+        "작업 시각",
+        "타정 시작",
+        "타정 종료",
+        "equipment_name",
+        "설비",
+        "material_lots",
+        "주성분 로트",
+    )
+)
+"""분석 변수가 아니라 배치 기본 정보(`get_focus_batch`)인 값. 지표로 읽혀도 '분석 데이터에 없는
+지표'(unknown_metric)로 알리지 않는다 — 그렇게 알리면 답이 '기록 없음'이 된다 (TC-05 ②)."""
+
+
+def is_focus_field(name: str) -> bool:
+    return "".join(name.split()).lower() in FOCUS_FIELDS
+
+
 def _batches_text(batches: list[str]) -> str:
     return ", ".join(f"{b}번" for b in batches)
 
@@ -200,6 +236,7 @@ def resolve_targets(
     metrics, unknown_metrics = (
         _resolve_variables(active, metric_names) if active is not None else ([], [])
     )
+    unknown_metrics = [m for m in unknown_metrics if not is_focus_field(m)]
     if unknown_metrics:
         issues.append(
             ChatIssue(
