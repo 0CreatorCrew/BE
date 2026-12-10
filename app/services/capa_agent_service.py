@@ -84,6 +84,7 @@ from app.schemas.capa_agent import (
     ActionContent,
     ActionType,
     CapaCause,
+    CapaEvidence,
     CapaItemResult,
     EvalContent,
     FlowPause,
@@ -99,7 +100,6 @@ from app.schemas.capa_review import (
     FinalizeRequest,
     RevisionFields,
 )
-from app.schemas.investigation import EvidenceRef
 from app.schemas.notification import CAPA_DONE, EFFECTIVENESS_REPORT
 from app.services import report_workflow as wf
 from app.services.agent_service import AgentService, ThreadState
@@ -1141,7 +1141,7 @@ def _item_fields(pause: FlowPause) -> tuple[dict[str, str | None], list[dict[str
 def _revision_fields(row: CapaActionRevision) -> RevisionFields:
     return RevisionFields(
         **{k: getattr(row, k) for k in CONTENT_FIELDS},
-        evidence=[EvidenceRef.model_validate(e) for e in row.evidence or []],
+        evidence=[CapaEvidence.model_validate(e) for e in row.evidence or []],
     )
 
 

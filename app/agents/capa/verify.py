@@ -3,7 +3,8 @@
 
 - 문서 근거: LLM이 인용한 `chunk_id`가 **이번 실행에서 성공한 문서 검색(`search_regulation`·
   `search_sop`) 결과**에 있을 때만 인정한다 (RCA `verify_chain`의 tool_call_id 규칙과 같은 원리).
-  라벨·위치는 검색 결과에서 서버가 붙인다. `warning`이 달린 구절은 인용에서 제외한다.
+  라벨·위치·출처(kgmp | sop)·원문 발췌는 검색 결과에서 서버가 붙인다 (`CapaEvidence`, CAPA 분석
+  화면 '문서 근거'). `warning`이 달린 구절은 인용에서 제외한다.
 - 참고 사례: SOP의 사례 구역(`section: "사례"` — 지난 일탈의 원인·CA·PA)은 이 배치의 사실이 아니라
   직접 근거(`chunk_ids`)로 쓸 수 없고 참고 사례(`reference_chunk_ids`, 라벨 `(참고 사례)`)로만 쓴다.
   참고 사례는 시정조치·예방조치 모두 쓸 수 있다.
@@ -29,16 +30,18 @@ from app.schemas.capa_agent import (
     ActionContent,
     ActionDraft,
     CapaCause,
+    CapaEvidence,
     CapaTask,
     EvalContent,
     EvalDraft,
     PlanContent,
     PlanDraft,
 )
-from app.schemas.investigation import EvidenceRef
 
 SEARCH_TOOLS = frozenset({"search_regulation", "search_sop"})
 """인용할 수 있는 결과를 내는 문서 검색 툴 (KGMP 고시, 사내 SOP)."""
+DOCUMENT_SOURCES = frozenset({"kgmp", "sop"})
+"""검색 결과의 `source` 중 `CapaEvidence.source`로 저장하는 값."""
 CASE_SECTION = "사례"
 """SOP 검색 결과의 `section` 값 중 지난 일탈 사례. 참고 사례로만 인용한다."""
 REFERENCE_SUFFIX = " (참고 사례)"
@@ -63,7 +66,7 @@ class Sources:
     """이번 실행에서 문서 검색(`SEARCH_TOOLS`)이 돌려준 구절. chunk_id로 찾는다."""
 
     cited: dict[str, dict[str, Any]] = field(default_factory=dict)
-    """인용할 수 있는 구절 (chunk_id → 검색 결과 항목)."""
+    """인용할 수 있는 구절 (chunk_id → 검색 결과 항목 + 검색 결과의 `source`)."""
     excluded: dict[str, str] = field(default_factory=dict)
     """검색은 됐지만 인용에서 뺀 구절 (chunk_id → 사유). `warning`이 달린 구절."""
     search_failed: bool = False
@@ -81,9 +84,10 @@ def collect_sources(messages: Sequence[AnyMessage]) -> Sources:
         if call["error"]:
             failed = True
             continue
-        results = _search_results(call["content"])
-        if results is None:
+        found = _search_results(call["content"])
+        if found is None:
             continue
+        source, results = found
         for item in results:
             chunk_id = item.get("chunk_id")
             if not isinstance(chunk_id, str) or not chunk_id:
@@ -93,11 +97,12 @@ def collect_sources(messages: Sequence[AnyMessage]) -> Sources:
                 excluded[chunk_id] = f"‘{warning}’ 경고가 있어 인용에서 제외했습니다."
                 cited.pop(chunk_id, None)
             elif chunk_id not in excluded:
-                cited[chunk_id] = item
+                cited[chunk_id] = {**item, "source": source}
     return Sources(cited=cited, excluded=excluded, search_failed=failed)
 
 
-def _search_results(content: Any) -> list[dict[str, Any]] | None:
+def _search_results(content: Any) -> tuple[str | None, list[dict[str, Any]]] | None:
+    """검색 툴 결과 → (출처 `kgmp`·`sop`, 결과 항목). 성공한 검색 결과가 아니면 None."""
     if not isinstance(content, str):
         return None
     try:
@@ -107,7 +112,10 @@ def _search_results(content: Any) -> list[dict[str, Any]] | None:
     if not isinstance(data, dict) or data.get("status") not in ("ok", "no_results"):
         return None
     results = data.get("results") or []
-    return [r for r in results if isinstance(r, dict)]
+    source = data.get("source")
+    return (source if isinstance(source, str) else None), [
+        r for r in results if isinstance(r, dict)
+    ]
 
 
 class DraftRejected(ValueError):
@@ -132,17 +140,19 @@ class DraftRejected(ValueError):
         super().__init__(f"{task.action_type} 원인 {task.cause_no} · {field_name}: {reason}")
 
 
-def _evidence(chunk_ids: Sequence[str], sources: Sources, *, reference: bool) -> list[EvidenceRef]:
+def _evidence(chunk_ids: Sequence[str], sources: Sources, *, reference: bool) -> list[CapaEvidence]:
     suffix = REFERENCE_SUFFIX if reference else ""
-    refs: list[EvidenceRef] = []
+    refs: list[CapaEvidence] = []
     for chunk_id in dict.fromkeys(chunk_ids):
         hit = sources.cited[chunk_id]
         refs.append(
-            EvidenceRef(
+            CapaEvidence(
                 kind="document",
                 label=f"{hit.get('document') or 'KGMP'}{suffix}",
                 ref=chunk_id,
                 location=hit.get("location") or None,
+                source=hit.get("source") if hit.get("source") in DOCUMENT_SOURCES else None,
+                excerpt=hit.get("excerpt") or None,
             )
         )
     return refs
