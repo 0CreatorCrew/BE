@@ -67,6 +67,9 @@ CAPA_REVISION_STAGES = ("초안", "평가 계획", "유효성 평가")
 
 CAPA_REVISION_STATUSES = ("검토 대기", "승인", "반려")
 """capa_action_revision.status 값."""
+CAPA_REVISION_WAITING, CAPA_REVISION_APPROVED, _ = CAPA_REVISION_STATUSES
+"""안의 내용(조치 칸·rationale·evidence)은 검토 대기 행에만 있다.
+승인 행은 내용 없이 그 버전(revision)을 가리킨다."""
 
 CAPA_EFFECTIVENESS = ("유효", "미흡", "판단 보류")
 """capa_action_revision.effectiveness 값 (capa_action.effectiveness와 같다)."""

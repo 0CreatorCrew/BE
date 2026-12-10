@@ -67,10 +67,112 @@ async def test_get_capa_report(client: AsyncClient, database: Database) -> None:
     tracking = body["sections"]["tracking"]
     assert (tracking["done_count"], tracking["total"]) == (0, 2)
     assert body["sections"]["effectiveness"]["status_label"] == "작성 전"
+    assert [a["rationale"] for a in plan["actions"]] == [None, None]  # 검토 이력 없음
+    assert body["document_evidence"] == []
 
     await login(client, seed.ENGINEER)
     body = await _report(client)
     assert (body["can_edit"], body["can_approve"]) == (False, False)
+
+
+def _doc(source: str, chunk_id: str, label: str, excerpt: str | None = "원문") -> dict:
+    evidence = {"kind": "document", "label": label, "ref": chunk_id, "location": f"{chunk_id} 위치"}
+    return {**evidence, "source": source, "excerpt": excerpt}
+
+
+SOP = "타정 수율 일탈 대응 표준작업절차서"
+KGMP = "의약품 제조 및 품질관리에 관한 규정"
+
+
+async def test_capa_report_rationale_and_document_evidence(
+    client: AsyncClient, database: Database
+) -> None:
+    """CAPA 분석 화면: 조치의 도출 이유 + 문서 근거(검색 문서·문서 위치·원문 발췌)."""
+    await _prepare(database)
+    add = seed.add_capa_revision
+    # 시정조치 초안: 1버전은 승인되지 않음 → 2버전이 승인됨
+    rejected = [_doc("sop", "SOP-9", SOP)]
+    await add(database, rationale="반려된 이유", approved=False, evidence=rejected)
+    await add(
+        database,
+        revision=2,
+        rationale="개방 대기 중 흡습과 배출력 증가가 확인됐다",
+        evidence=[
+            _doc("sop", "SOP-SOP-4", SOP, "호퍼가 준비되면 열고 바로 투입한다"),
+            _doc("kgmp", "KGMP-p311-s5", KGMP, "5) 모든 공정 중 관리에 대한 지시사항"),
+        ],
+    )
+    # 시정조치 평가 계획: 출처·발췌를 저장하기 전의 근거 (청크 ID로 출처를 정함, 모르면 뺌)
+    old = {"kind": "document", "label": KGMP, "ref": "KGMP-p111-s4", "location": "PDF 111쪽"}
+    unknown = {"kind": "document", "label": "?", "ref": "X-1", "location": None}
+    await add(database, stage="평가 계획", evidence=[old, unknown])
+    # 시정조치 유효성 평가 근거는 CAPA 분석 화면에 넣지 않는다
+    await add(database, stage="유효성 평가", evidence=[_doc("kgmp", "KGMP-p999-s1", KGMP)])
+    # 예방조치 초안: 같은 SOP 절 + 참고 사례
+    await add(
+        database,
+        action_type="예방조치",
+        rationale="유사 품목에서 개방 대기 중 흡습을 예방한다",
+        evidence=[
+            _doc("sop", "SOP-SOP-4", SOP),
+            _doc("sop", "SOP-SOP-13", f"{SOP} (참고 사례)", "사례 1 CA·PA"),
+        ],
+    )
+    # 예방조치 평가 계획은 아직 검토 대기 (승인 전)
+    await add(
+        database,
+        action_type="예방조치",
+        stage="평가 계획",
+        approved=False,
+        evidence=[_doc("sop", "SOP-SOP-7", SOP)],
+    )
+    await login(client, seed.QA)
+
+    body = await _report(client)
+
+    actions = body["sections"]["plan"]["actions"]
+    assert [(a["action_id"], a["rationale"]) for a in actions] == [
+        ("CA-R1-01", "개방 대기 중 흡습과 배출력 증가가 확인됐다"),
+        ("PA-R1-01", "유사 품목에서 개방 대기 중 흡습을 예방한다"),
+    ]
+    assert body["document_evidence"] == [
+        {
+            "source": "sop",
+            "document": SOP,
+            "location": "SOP-SOP-4 위치",
+            "excerpt": "호퍼가 준비되면 열고 바로 투입한다",
+            "chunk_id": "SOP-SOP-4",
+            "reference": False,
+            "action_ids": ["CA-R1-01", "PA-R1-01"],
+        },
+        {
+            "source": "sop",
+            "document": SOP,
+            "location": "SOP-SOP-13 위치",
+            "excerpt": "사례 1 CA·PA",
+            "chunk_id": "SOP-SOP-13",
+            "reference": True,
+            "action_ids": ["PA-R1-01"],
+        },
+        {
+            "source": "kgmp",
+            "document": KGMP,
+            "location": "KGMP-p311-s5 위치",
+            "excerpt": "5) 모든 공정 중 관리에 대한 지시사항",
+            "chunk_id": "KGMP-p311-s5",
+            "reference": False,
+            "action_ids": ["CA-R1-01"],
+        },
+        {
+            "source": "kgmp",
+            "document": KGMP,
+            "location": "PDF 111쪽",
+            "excerpt": None,
+            "chunk_id": "KGMP-p111-s4",
+            "reference": False,
+            "action_ids": ["CA-R1-01"],
+        },
+    ]
 
 
 async def test_edit_capa_report(client: AsyncClient, database: Database) -> None:

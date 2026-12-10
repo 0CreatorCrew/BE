@@ -10,15 +10,20 @@
   두고 승인자·승인 일시 + 공정 엔지니어에게 `CAPA 보고서 승인` 알림. 완료보고서 승인 전에 필요하다.
 
 응답의 updated_at은 사건(`incident_report.updated_at`)의 것이다 (보고서 관리 공통 규칙).
+
+CAPA 분석 화면(5-3)의 값도 이 응답에 있다. 둘 다 CAPA Agent의 승인된 검토 이력에서 읽는다.
+- 조치의 도출 이유(`rationale`): 승인된 '초안' 버전의 rationale
+- 문서 근거(`document_evidence`): 승인된 '초안'·'평가 계획' 버전이 인용한 문서 구절 (SOP → KGMP)
 """
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agents.capa.verify import REFERENCE_SUFFIX
 from app.core.exceptions import (
     ReportConflictError,
     ReportIncompleteError,
@@ -26,7 +31,7 @@ from app.core.exceptions import (
     ReportNotFoundError,
 )
 from app.db import Database
-from app.models import CapaAction, CapaPlan, IncidentReport
+from app.models import CapaAction, CapaActionRevision, CapaPlan, IncidentReport
 from app.models.incident import CAPA_ACTION_DONE
 from app.repositories.capa_repository import CapaRepository
 from app.repositories.incident_repository import IncidentRepository
@@ -37,6 +42,7 @@ from app.schemas.capa import (
     CapaActionPlan,
     CapaActionRecord,
     CapaActionTracking,
+    CapaDocumentEvidence,
     CapaPlanSection,
     CapaReportResponse,
     CapaReportSections,
@@ -46,6 +52,7 @@ from app.schemas.capa import (
     EvalBatch,
     LinkedCause,
 )
+from app.schemas.capa_agent import DRAFT, PLAN, CapaEvidence, DocumentSource
 from app.schemas.incident import PersonRef
 from app.schemas.notification import CAPA_APPROVED, CAPA_REPORT_APPROVED
 from app.services import report_workflow as wf
@@ -65,6 +72,13 @@ ACTION_TEXT_FIELDS = (
     "acceptance_criteria",
 )
 """조치의 NOT NULL 글 칸. 비워 둘 수 없고, 작성 완료 전에 모두 채워져 있어야 한다."""
+
+EVIDENCE_STAGES = (DRAFT, PLAN)
+"""CAPA 분석 화면이 보여 주는 단계. 유효성 평가의 근거는 유효성 평가 보고서에서 본다."""
+SOURCE_ORDER: tuple[DocumentSource, ...] = ("sop", "kgmp")
+"""문서 근거 순서: 사내 SOP(작업 절차) → 관련 기준(KGMP)."""
+CHUNK_PREFIXES: dict[str, DocumentSource] = {"SOP-": "sop", "KGMP-": "kgmp"}
+"""출처를 저장하기 전의 근거는 청크 ID 형식(`app/schemas/vector_search.py`)으로 출처를 정한다."""
 
 _EDIT = wf.EDIT_STEPS["capa"]
 _APPROVE = wf.APPROVE_STEPS["capa.approve"]
@@ -303,6 +317,10 @@ class CapaService:
         rca = await self._rca(session).get_report(incident.incident_id)
         assert rca is not None
         review = await capa.get_review(plan.capa_id)
+        revisions = await capa.approved_revisions([plan.rca_id], EVIDENCE_STAGES)
+        rationales = {
+            (r.action_type, r.cause_no): r.rationale for r in revisions if r.stage == DRAFT
+        }
         documents = wf.report_documents(row)
         assignees = {"engineer_id": incident.engineer_id, "qa_id": incident.qa_id}
         owner_name = await incidents.person_name(plan.owner_id)
@@ -359,6 +377,7 @@ class CapaService:
                             risk_desc=a.risk_desc,
                             action_desc=a.action_desc,
                             scope=a.scope,
+                            rationale=rationales.get((a.action_type, a.cause_no)),
                             department=a.department,
                             due_date=a.due_date,
                             eval_metric=a.eval_metric,
@@ -402,6 +421,7 @@ class CapaService:
                     approved_at=review["review"].approved_at if review else None,
                 ),
             ),
+            document_evidence=document_evidence(revisions),
         )
 
 
@@ -416,3 +436,41 @@ def _missing(plan: CapaPlan, actions: list[CapaAction]) -> list[str]:
             f"{code}.{f}" for f in wf.missing({f: getattr(a, f) for f in ACTION_TEXT_FIELDS})
         ]
     return missing
+
+
+def document_evidence(revisions: Iterable[CapaActionRevision]) -> list[CapaDocumentEvidence]:
+    """승인된 버전들이 인용한 문서 구절 → '문서 근거' (청크마다 1건, SOP → KGMP, 처음 인용 순).
+
+    한 조치라도 직접 근거로 인용했으면 참고 사례가 아니다. 출처를 알 수 없는 근거는 뺀다.
+    """
+    found: dict[str, CapaDocumentEvidence] = {}
+    for row in revisions:
+        action_id = wf.action_code(row.action_type, row.cause_no)
+        for raw in row.evidence or []:
+            evidence = CapaEvidence.model_validate(raw)
+            source = evidence.source or _chunk_source(evidence.ref)
+            if evidence.kind != "document" or source is None:
+                continue
+            reference = evidence.label.endswith(REFERENCE_SUFFIX)
+            item = found.get(evidence.ref)
+            if item is None:
+                found[evidence.ref] = CapaDocumentEvidence(
+                    source=source,
+                    document=evidence.label.removesuffix(REFERENCE_SUFFIX),
+                    location=evidence.location,
+                    excerpt=evidence.excerpt,
+                    chunk_id=evidence.ref,
+                    reference=reference,
+                    action_ids=[action_id],
+                )
+                continue
+            item.reference = item.reference and reference
+            item.excerpt = item.excerpt or evidence.excerpt
+            item.location = item.location or evidence.location
+            if action_id not in item.action_ids:
+                item.action_ids.append(action_id)
+    return sorted(found.values(), key=lambda e: SOURCE_ORDER.index(e.source))
+
+
+def _chunk_source(chunk_id: str) -> DocumentSource | None:
+    return next((s for p, s in CHUNK_PREFIXES.items() if chunk_id.startswith(p)), None)
