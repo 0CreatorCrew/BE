@@ -15,15 +15,20 @@
 - 여러 제품·공정: 대상이 든 컨텍스트를 이번 턴의 활성 컨텍스트로 고른다
   (기준 배치 → 대상이 많은 쪽).
   대상이 둘 이상의 그룹에 걸치면 `cross_scope`.
+- 지난 사건 질문(intent history: '저번에 수율이 떨어졌을 때 원인')은 배치 데이터 없이 사건 툴로
+  답한다. 질문에 쓴 배치가 있으면 그 배치의 사건, 없으면 원인이 확정된 가장 최근 사건이고
+  지금 보던 배치(focus)의 사건은 뺀다(`case_exclude`). 세션의 focus·관심 배치는 바꾸지 않는다.
 - 경로 `direct`: LLM 없이 정해진 문장 (확인 질문, 대상 배치가 모두 없음,
   데이터가 필요한데 범위를 모름, 원인 질문인데 지목한 요인이 분석 데이터에 하나도 없음).
   그 밖은 `agent`(툴 루프).
 
 세션 규칙 (`update_session`)
 - 이번에 다룬 배치는 관심 배치에 추가·갱신 (최대 `MAX_INTEREST_BATCHES`, 오래 안 본 것부터 뺀다).
-- focus는 배치를 다룬 턴에만 바뀐다. 지식 질문·확인 질문 턴은 이전 focus를 유지한다.
+- focus는 배치를 다룬 턴에만 바뀐다. 지식 질문·지난 사건 질문·확인 질문 턴은 이전 focus를
+  유지한다.
 """
 
+import re
 from collections import Counter
 
 from pydantic import BaseModel
@@ -47,7 +52,15 @@ from app.schemas.chat_agent import ChatPlan, ChatTargets
 from app.schemas.investigation import BatchContextSet, InvestigationContext
 
 MAX_INTEREST_BATCHES = 20
-BATCHLESS_INTENTS: frozenset[ChatIntent] = frozenset({"knowledge", "other"})
+BATCHLESS_INTENTS: frozenset[ChatIntent] = frozenset({"knowledge", "history", "other"})
+SESSION_KEEPING_INTENTS: frozenset[ChatIntent] = frozenset({"history"})
+"""배치를 말해도 세션 대상(focus·관심 배치)을 바꾸지 않는 의도. 지난 사건 717을 물은 뒤에도
+'그럼 수분은?'은 보던 배치(851)를 가리켜야 한다."""
+
+_PAST_WORDS = re.compile(
+    r"저번|지난\s*번|지난\s*사건|지난\s*일탈|예전|전에도|이전에|과거\s*(?:사건|일탈|사례)"
+)
+"""지난 사건을 가리키는 표현. understand가 cause로 읽어도 지난 사건 질문으로 바로잡는다."""
 DATA_INTENTS: frozenset[ChatIntent] = frozenset({"lookup", "compare", "analysis", "cause"})
 
 NEEDS_BATCH_PROMPT = "어느 배치를 볼까요? 배치 번호를 알려 주세요. (예: 851번)"
@@ -65,6 +78,7 @@ class Resolution(BaseModel):
     route: ChatRoute = "agent"
     needs_clarification: bool = False
     direct_answer: str | None = None
+    case_exclude: list[str] = []
 
 
 FOCUS_FIELDS: frozenset[str] = frozenset(
@@ -195,12 +209,40 @@ def _undetermined_answer(batches: list[str], factors: list[str]) -> str:
     )
 
 
+def apply_history_hint(plan: ChatPlan, question: str) -> ChatPlan:
+    """배치를 쓰지 않은 원인 질문인데 '저번에·지난번' 같은 말이 있으면 지난 사건 질문이다.
+
+    '저번에 수율이 떨어졌을 때 원인이 뭐였어?'를 cause로 읽으면 '어느 배치를 볼까요?'로
+    되묻게 되므로(지금 볼 배치가 없을 때) 결정적으로 바로잡는다.
+    """
+    if plan.intent == "cause" and not plan.batch_nos and _PAST_WORDS.search(question):
+        return plan.model_copy(update={"intent": "history", "factors": []})
+    return plan
+
+
+def _resolve_history(plan: ChatPlan, session: ChatSessionMemory, explicit: list[str]) -> Resolution:
+    """지난 사건 질문: 배치 데이터 없이 사건 툴. 배치를 쓰지 않았으면 보던 배치의 사건을 뺀다."""
+    targets = ChatTargets(intent="history", batch_nos=explicit[:MAX_CONTEXT_BATCHES])
+    if plan.clarification:
+        return Resolution(
+            targets=targets,
+            route="direct",
+            needs_clarification=True,
+            direct_answer=plan.clarification,
+        )
+    focus = session.focus
+    exclude = [] if explicit or focus is None else list(focus.batch_nos)
+    return Resolution(targets=targets, case_exclude=exclude)
+
+
 def resolve_targets(
     plan: ChatPlan, session: ChatSessionMemory, data: BatchContextSet
 ) -> Resolution:
     focus = session.focus
     intent = plan.intent
     explicit = list(dict.fromkeys(normalize_batch_no(b) for b in plan.batch_nos if b.strip()))
+    if intent == "history":
+        return _resolve_history(plan, session, explicit)
     carried = False
     if explicit:
         requested = explicit
@@ -312,7 +354,8 @@ def update_session(
 ) -> ChatSessionMemory:
     turn = session.turn + 1
     interest = {b.batch_no: b for b in session.interest}
-    for batch in targets.batch_nos:
+    keep_targets = targets.intent in SESSION_KEEPING_INTENTS
+    for batch in [] if keep_targets else targets.batch_nos:
         ctx = data.context_of(batch)
         previous = interest.get(batch)
         interest[batch] = InterestBatch(
@@ -326,7 +369,7 @@ def update_session(
     ordered = [b for b in interest.values() if b.batch_no in keep]
 
     focus = session.focus
-    if targets.batch_nos and not needs_clarification:
+    if targets.batch_nos and not needs_clarification and not keep_targets:
         metrics = targets.metrics or list(dict.fromkeys(c.variable for c in comparisons))
         focus = ChatFocus(
             batch_nos=targets.batch_nos,

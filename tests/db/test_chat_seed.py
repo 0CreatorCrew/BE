@@ -1,0 +1,50 @@
+"""물어보기 × 시연 데이터(dump.sql) — 지난 사건("저번에…")을 실제 사건 데이터로 고르는지.
+
+빈 postgres:18에 schema.sql → dump.sql을 넣고(717 종결) 시연 API로 851을 적재한 상태에서,
+서비스가 그래프에 넘기는 사건 목록과 사건 툴의 선택을 확인한다 (LLM 없음).
+"""
+
+from typing import Any
+
+import pytest
+from httpx import AsyncClient
+
+from app.agents.tools.case_tools import find_cases
+from app.db import Database
+from app.repositories.incident_repository import IncidentRepository
+from app.services import chat_service
+from tests.db.test_seed import SeedDb, _load_demo, _login, seed_database, seed_db  # noqa: F401
+
+pytestmark = pytest.mark.anyio
+
+
+async def _cases(db: Database) -> list[dict[str, Any]]:
+    async for session in db.session():
+        return await chat_service.load_cases(IncidentRepository(session))
+    raise AssertionError("no session")
+
+
+async def test_last_deviation_is_717_while_851_is_open(
+    client: AsyncClient,
+    seed_db: SeedDb,  # noqa: F811 (fixture)
+    seed_database: Database,  # noqa: F811 (fixture)
+) -> None:
+    """'저번에 수율이 떨어졌을 때 원인이 뭐였어?' — 851을 보던 중이어도 종결된 717을 고르고,
+    851이 진행 중임을 함께 넘긴다."""
+    seed_db.load()
+    await _login(client, "pro")
+    await _load_demo(client, "851")
+
+    cases = await _cases(seed_database)
+    result = find_cases(cases, exclude_batches=["851"])
+
+    [case] = result["cases"]
+    assert (case["incident_no"], case["batch_no"]) == ("INC-SIM-17-717", "717")
+    assert case["occurred_at"].startswith("2026-08-26")
+    assert (case["yield_pct"], case["yield_lower_limit"]) == (94.217, 95.0)
+    assert case["closed"] and case["rca_approved"]
+    assert [(c["cause"], c["category_6m"]) for c in case["root_causes"]] == [("R1", "방법")]
+    assert [a["action_id"] for a in case["capa_actions"]] == ["CA-R1-01", "PA-R1-01"]
+    [open_case] = result["in_progress"]
+    assert open_case["batch_no"] == "851"
+    assert open_case["occurred_at"] > case["occurred_at"]  # 851이 더 최근이지만 원인 확정 전

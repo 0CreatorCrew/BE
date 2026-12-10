@@ -36,13 +36,14 @@ from langgraph.graph.message import REMOVE_ALL_MESSAGES
 
 from app.agents.chat import prompts
 from app.agents.chat.state import (
+    CASE_EXCLUDE_KEY,
     CONTEXT_KEY,
     CONTEXTS_KEY,
     PAST_CASES_KEY,
     ChatState,
     session_of,
 )
-from app.agents.chat.targets import resolve_targets, update_session
+from app.agents.chat.targets import apply_history_hint, resolve_targets, update_session
 from app.agents.messages import answered_messages, tool_call_log
 from app.agents.progress import SKIP_STREAM_TAG, emit_answer, emit_step
 from app.agents.tools import as_context, parse_tool_error
@@ -163,6 +164,17 @@ def _missing_issue(tool: str, entries: list[dict[str, Any]]) -> list[ChatIssue]:
     ]
 
 
+def _no_cases_issue(body: dict[str, Any]) -> ChatIssue:
+    missing = [str(b) for b in body.get("not_found") or []]
+    if missing:
+        message = f"{', '.join(missing)}번 배치의 사건 기록이 없습니다."
+    elif body.get("selection") == "batches":
+        message = "그 배치의 사건 기록이 없습니다."
+    else:
+        message = "원인이 확정된 지난 사건 기록이 없습니다."
+    return ChatIssue(kind="no_cases", message=message, batches=missing, tool="get_past_cases")
+
+
 def collect_tool_outcomes(
     calls: list[dict[str, Any]],
 ) -> tuple[list[ChatSource], list[ChatIssue], list[ChatComparison]]:
@@ -200,6 +212,9 @@ def collect_tool_outcomes(
         elif name in ("compare_batches", "compare_across_products"):
             comparisons.extend(ChatComparison.model_validate(row) for row in body.get("rows", []))
             issues.extend(_missing_issue(name, body.get("missing", [])))
+        elif name == "get_past_cases":
+            if body.get("status") == "no_results":
+                issues.append(_no_cases_issue(body))
         elif name == "get_batch_values":
             issues.extend(_missing_issue(name, body.get("missing", [])))
         elif name == "aggregate_values":
@@ -251,6 +266,7 @@ TURN_RESET: dict[str, Any] = {
     "missing_batch_nos": [],
     "excluded_batches": {},
     PAST_CASES_KEY: [],
+    CASE_EXCLUDE_KEY: [],
     "plan": None,
     "targets": None,
     "issues": [],
@@ -309,7 +325,7 @@ class ChatNodes:
             ],
             config,
         )
-        return {"plan": plan}
+        return {"plan": apply_history_hint(plan, state["question"])}
 
     @staticmethod
     def resolve(state: ChatState) -> dict:
@@ -318,6 +334,7 @@ class ChatNodes:
             CONTEXT_KEY: resolution.active,
             "targets": resolution.targets,
             "issues": resolution.issues,
+            CASE_EXCLUDE_KEY: resolution.case_exclude,
             "route": resolution.route,
             "needs_clarification": resolution.needs_clarification,
             "direct_answer": resolution.direct_answer or "",

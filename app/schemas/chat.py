@@ -24,9 +24,10 @@ DEFAULT_THREAD_TITLE = "새 대화"
 TITLE_CHARS = 50
 """제목을 주지 않은 대화는 첫 질문 앞부분(이 글자 수)으로 제목을 정한다."""
 
-type ChatIntent = Literal["lookup", "compare", "analysis", "knowledge", "cause", "other"]
+type ChatIntent = Literal["lookup", "compare", "analysis", "knowledge", "cause", "history", "other"]
 """lookup: 운영 값 조회, compare: 배치 간 비교, analysis: 통계 분석(평소 값·상관·중요도),
-knowledge: 전문 지식·규정, cause: 원인 질문(…때문이야?), other: 그 밖"""
+knowledge: 전문 지식·규정, cause: 원인 질문(…때문이야?),
+history: 지난 사건의 원인·조치(저번에·지난번·717 때), other: 그 밖"""
 
 
 class ChatFocus(BaseModel):
@@ -54,6 +55,7 @@ type ChatIssueKind = Literal[
     "no_documents",  # 문헌 검색 결과 없음
     "tool_failed",  # 도구 호출 실패 (검색 저장소 장애, 예상 못한 오류)
     "insufficient_evidence",  # 원인을 확정할 근거 부족
+    "no_cases",  # 찾는 지난 사건이 없음 (사건 기록 없음, 원인 확정 전)
 ]
 
 

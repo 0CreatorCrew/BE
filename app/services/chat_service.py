@@ -71,8 +71,7 @@ from app.services.investigation_context_service import InvestigationContextServi
 
 logger = logging.getLogger(__name__)
 PAST_CASES_LIMIT = 20
-PAST_CASE_STATUSES = (wf.CAPA_WRITING, wf.CAPA_RUNNING, wf.COMPLETION_WRITING, wf.CLOSED)
-"""지난 사건 = RCA 보고서가 승인된 사건 (근본원인이 확정됨)."""
+"""턴마다 그래프에 넘기는 사건 수 (발생 일시 최신순, 상태 무관)."""
 
 AGENT_ID = "chat"
 ERROR_MESSAGE = "답변을 만드는 중 오류가 났습니다. 잠시 후 다시 시도해 주세요."
@@ -184,6 +183,71 @@ class PreparedChat:
     turn: ChatTurn
 
 
+def _number(value: Any) -> float | None:
+    return float(value) if value is not None else None
+
+
+def _day(value: Any) -> str | None:
+    return value.isoformat() if value is not None else None
+
+
+def case_view(row: dict[str, Any]) -> dict[str, Any]:
+    """`IncidentRepository.list_cases` 한 행 → 사건 툴이 읽는 값.
+
+    `rca_approved`: RCA 보고서가 승인돼(CAPA 보고서 작성 중 이후) 근본원인이 확정된 사건.
+    "저번" 사건은 이것만 고른다. 승인 전 사건의 근본원인은 넘기지 않는다.
+    """
+    status = row["status"]
+    approved = wf.stage_of(status) > wf.stage_of(wf.RCA_REVIEW)
+    return {
+        "incident_no": row["incident_no"],
+        "batch_no": row["batch_no"],
+        "product_code": row["product_code"],
+        "process_name": row["process_name"],
+        "incident_type": row["incident_type"],
+        "occurred_at": _day(row["occurred_from"]),
+        "yield_pct": _number(row["yield_pct"]),
+        "yield_lower_limit": _number(row["yield_lower_limit"]),
+        "status": status,
+        "display_status": wf.display_status(status),
+        "closed": status == wf.CLOSED,
+        "rca_approved": approved,
+        "rca_no": row["rca_no"],
+        "capa_no": row["capa_no"],
+        "root_causes": [
+            {
+                "cause": f"R{c['cause_no']}",
+                "category_6m": c["category_6m"],
+                "cause_desc": c["cause_desc"],
+            }
+            for c in row["root_causes"]
+        ]
+        if approved
+        else [],
+        "capa_actions": [
+            {
+                "action_id": wf.action_code(a["action_type"], a["cause_no"]),
+                "action_type": a["action_type"],
+                "cause": f"R{a['cause_no']}",
+                "action_desc": a["action_desc"],
+                "status": a["status"],
+                "actual_done_date": _day(a["actual_done_date"]),
+                "execution_evidence": a["execution_evidence"],
+                "effectiveness": a["effectiveness"],
+                "judgment_basis": a["judgment_basis"],
+            }
+            for a in row["actions"]
+        ],
+    }
+
+
+async def load_cases(
+    incidents: IncidentRepository, *, limit: int = PAST_CASES_LIMIT
+) -> list[dict[str, Any]]:
+    """최근 사건 `limit`건 (발생 일시 최신순) → 사건 툴이 읽는 값."""
+    return [case_view(r) for r in await incidents.list_cases(limit=limit)]
+
+
 class ChatService:
     def __init__(
         self,
@@ -227,47 +291,10 @@ class ChatService:
         )
 
     async def _past_cases(self) -> list[dict[str, Any]]:
-        """지난 사건(RCA 승인 뒤) 최근 `PAST_CASES_LIMIT`건 → `get_past_cases`가 읽는 JSON 값."""
+        """사건 목록 → `get_past_cases`가 읽는 JSON 값. 저장소가 없으면 사건 없이 답한다."""
         if self._incidents is None:
             return []
-        rows = await self._incidents.list_cases(PAST_CASE_STATUSES, limit=PAST_CASES_LIMIT)
-        return [
-            {
-                "incident_no": r["incident_no"],
-                "batch_no": r["batch_no"],
-                "product_code": r["product_code"],
-                "process_name": r["process_name"],
-                "incident_type": r["incident_type"],
-                "status": r["status"],
-                "rca_no": r["rca_no"],
-                "capa_no": r["capa_no"],
-                "root_causes": [
-                    {
-                        "cause": f"R{c['cause_no']}",
-                        "category_6m": c["category_6m"],
-                        "cause_desc": c["cause_desc"],
-                    }
-                    for c in r["root_causes"]
-                ],
-                "capa_actions": [
-                    {
-                        "action_id": wf.action_code(a["action_type"], a["cause_no"]),
-                        "action_type": a["action_type"],
-                        "cause": f"R{a['cause_no']}",
-                        "action_desc": a["action_desc"],
-                        "status": a["status"],
-                        "actual_done_date": a["actual_done_date"].isoformat()
-                        if a["actual_done_date"]
-                        else None,
-                        "execution_evidence": a["execution_evidence"],
-                        "effectiveness": a["effectiveness"],
-                        "judgment_basis": a["judgment_basis"],
-                    }
-                    for a in r["actions"]
-                ],
-            }
-            for r in rows
-        ]
+        return await load_cases(self._incidents)
 
     async def _owned_thread(self, thread_id: UUID, person_id: int) -> ChatThread:
         thread = await self._threads.get(thread_id)

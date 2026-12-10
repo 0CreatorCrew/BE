@@ -1,0 +1,171 @@
+"""지난 사건 질문(intent history) — '저번에 수율이 떨어졌을 때 원인이 뭐였어?'.
+
+- 배치 없이 사건 툴로 답하고, 되묻지 않는다.
+- 보던 배치(focus)의 사건은 '저번'에서 빠지고, 세션의 focus·관심 배치는 그대로다.
+- understand가 cause로 읽어도 '저번에·지난번' 표현이면 history로 바로잡는다.
+"""
+
+import json
+
+import pytest
+
+from app.agents.chat.targets import apply_history_hint, resolve_targets
+from app.schemas.chat import ChatFocus, ChatSessionMemory, InterestBatch
+from app.schemas.chat_agent import ChatPlan
+from tests.agents.chat.conftest import ChatConversation, as_data, make_chat_context, run_chat
+from tests.agents.chat.fake_model import ScriptedChatModel, call, one_call, tool_results
+
+pytestmark = pytest.mark.anyio
+
+ON_851 = ChatSessionMemory(
+    turn=1,
+    focus=ChatFocus(batch_nos=["851"], process_name="타정", metrics=["yield_pct"], intent="lookup"),
+    interest=[InterestBatch(batch_no="851", product_code="13", process_name="타정", last_turn=1)],
+)
+
+
+def _case(batch: str, *, occurred: str, closed: bool, approved: bool) -> dict:
+    return {
+        "incident_no": f"INC-{batch}",
+        "batch_no": batch,
+        "product_code": "13",
+        "occurred_at": occurred,
+        "yield_pct": 94.2,
+        "yield_lower_limit": 95.0,
+        "status": "완료" if closed else "RCA 보고서 작성 중",
+        "display_status": "완료" if closed else "RCA 보고서 검토 중",
+        "closed": closed,
+        "rca_approved": approved,
+        "root_causes": [{"cause": "R1", "category_6m": "방법", "cause_desc": "개방 대기 흡습"}]
+        if approved
+        else [],
+        "capa_actions": [],
+    }
+
+
+CASES = [
+    _case("851", occurred="2026-12-10", closed=False, approved=False),
+    _case("717", occurred="2026-08-26", closed=True, approved=True),
+]
+
+
+# ── 대상 결정 (결정적) ──────────────────────────────────────────────────────────
+
+
+def test_history_needs_no_batch_and_excludes_focus() -> None:
+    resolution = resolve_targets(ChatPlan(intent="history"), ON_851, as_data(make_chat_context()))
+
+    assert resolution.route == "agent"
+    assert not resolution.needs_clarification
+    assert resolution.active is None  # 배치 툴 없이 사건 툴로
+    assert resolution.case_exclude == ["851"]
+
+
+def test_named_past_batch_is_not_excluded() -> None:
+    plan = ChatPlan(intent="history", batch_nos=["717"])
+
+    resolution = resolve_targets(plan, ON_851, as_data(None))
+
+    assert resolution.targets.batch_nos == ["717"]
+    assert resolution.case_exclude == []
+    assert resolution.issues == []  # 717은 분석 데이터에 없어도 '없는 배치'가 아니다
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "저번에 수율이 떨어졌을 때 원인이 뭐였어?",
+        "지난번 일탈 원인은?",
+        "전에도 이런 적 있었어? 원인은?",
+    ],
+)
+def test_past_words_turn_cause_into_history(question: str) -> None:
+    assert apply_history_hint(ChatPlan(intent="cause"), question).intent == "history"
+
+
+def test_cause_about_a_batch_stays_cause() -> None:
+    plan = ChatPlan(intent="cause", batch_nos=["851"])
+    assert apply_history_hint(plan, "851은 저번 배치보다 왜 낮아?").intent == "cause"
+    assert apply_history_hint(ChatPlan(intent="cause"), "왜 수율이 낮아?").intent == "cause"
+
+
+# ── 그래프 ─────────────────────────────────────────────────────────────────────
+
+
+def _past_cases_call(_t: dict) -> object:
+    return call("get_past_cases", {})
+
+
+async def test_last_deviation_question_answers_with_past_case() -> None:
+    """'저번에…'를 cause로 읽어도 되묻지 않고, 보던 851을 뺀 717을 받는다. focus는 851 그대로."""
+    seen: list[dict] = []
+
+    def turn(messages):
+        if results := tool_results(messages):
+            seen.append(json.loads(results[0].content))
+            return one_call(_past_cases_call)(messages)
+        return _past_cases_call({})
+
+    model = ScriptedChatModel(ChatPlan(intent="cause"), turn)
+
+    run = await run_chat(
+        model,
+        make_chat_context(("851",)),
+        "저번에 수율이 떨어졌을 때 원인이 뭐였어?",
+        session=ON_851,
+        past_cases=CASES,
+    )
+
+    assert run.result.intent == "history"
+    assert run.result.needs_clarification is False
+    assert "get_past_cases" in model.bound_tools
+    assert "get_batch_values" not in model.bound_tools
+    [body] = seen
+    assert [c["batch_no"] for c in body["cases"]] == ["717"]
+    assert body["excluded_batches"] == ["851"]
+    assert [c["batch_no"] for c in body["in_progress"]] == ["851"]
+    assert run.result.tools_used == ["get_past_cases"]
+    assert run.result.session.focus.batch_nos == ["851"]  # 지난 사건 질문은 대상을 바꾸지 않는다
+
+
+async def test_named_past_case_keeps_focus_for_follow_up() -> None:
+    """'717 때 원인은?' 뒤에도 '그럼 수율은?'은 보던 851을 가리킨다."""
+    chat = ChatConversation()
+    ctx = make_chat_context(("851",))
+    await chat.ask(
+        ScriptedChatModel(
+            ChatPlan(intent="lookup", batch_nos=["851"]),
+            one_call(lambda t: call("get_batch_values", {"batch_nos": t["batch_nos"]})),
+        ),
+        "851 수율은?",
+        ctx,
+    )
+    history = await chat.ask(
+        ScriptedChatModel(
+            ChatPlan(intent="history", batch_nos=["717"]),
+            one_call(lambda _t: call("get_past_cases", {"batch_nos": ["717"]})),
+        ),
+        "717 때 원인은?",
+        ctx,
+        CASES,
+    )
+    follow = await chat.ask(
+        ScriptedChatModel(
+            ChatPlan(intent="lookup", metrics=["yield_pct"]),
+            one_call(lambda t: call("get_batch_values", {"batch_nos": t["batch_nos"]})),
+        ),
+        "그럼 수율은?",
+        ctx,
+    )
+
+    assert history.result.session.focus.batch_nos == ["851"]
+    assert [b.batch_no for b in history.result.session.interest_batches] == ["851"]
+    assert follow.result.session.focus.batch_nos == ["851"]
+
+
+async def test_no_past_case_is_reported() -> None:
+    model = ScriptedChatModel(ChatPlan(intent="history"), one_call(_past_cases_call))
+
+    run = await run_chat(model, None, "저번 일탈 원인은?", past_cases=CASES[:1])
+
+    assert [i.kind for i in run.result.issues] == ["no_cases"]

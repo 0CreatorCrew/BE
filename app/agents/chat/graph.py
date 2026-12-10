@@ -16,7 +16,13 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import ToolNode
 
 from app.agents.chat.nodes import ChatNodes, ModelFactory
-from app.agents.chat.state import CONTEXT_KEY, CONTEXTS_KEY, PAST_CASES_KEY, ChatState
+from app.agents.chat.state import (
+    CASE_EXCLUDE_KEY,
+    CONTEXT_KEY,
+    CONTEXTS_KEY,
+    PAST_CASES_KEY,
+    ChatState,
+)
 from app.agents.tools import (
     build_case_tools,
     build_cross_scope_tools,
@@ -34,7 +40,7 @@ def build_chat_tools():
     return [
         *build_investigation_tools(CONTEXT_KEY),
         *build_cross_scope_tools(CONTEXTS_KEY),
-        *build_case_tools(PAST_CASES_KEY),
+        *build_case_tools(PAST_CASES_KEY, CASE_EXCLUDE_KEY),
         search_regulation,
         search_sop,
     ]
