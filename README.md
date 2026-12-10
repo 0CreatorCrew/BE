@@ -158,6 +158,51 @@ uv run uvicorn app.main:app      # 서버 실행
 uv run python -c "from argon2 import PasswordHasher; from getpass import getpass; print(PasswordHasher().hash(getpass()))"
 ```
 
+### 시연 시나리오 스크립트 (배치 프로그램)
+
+`scripts/demo_scenario.py`는 위 시연 순서를 사람 대신 API로 한 번에 실행하는 배치 프로그램입니다.
+시연 영상 촬영 전 리허설이나 프롬프트를 바꾼 뒤 결과를 비교할 때 씁니다.
+RCA·CAPA·유효성 평가는 실제 LLM으로 돌아 끝까지 수 분이 걸립니다.
+
+실행하는 순서 (`tests/db/test_demo.py::_close_851`과 같음):
+
+1. 851 삭제(있으면) → 851 적재 (수율 일탈, 발생보고서 초안)
+2. `pro` 발생보고서 승인 → RCA 끝날 때까지 대기 → RCA 보고서 작성 완료
+3. `qa` RCA 승인 → CAPA 보고서 초안 대기 → CAPA 분석 승인
+4. 조치 수행 (`POST /api/v1/demo/capa/{id}/actions`) — CA·PA 완료, **조치 후 배치 852를 이 호출이 적재**
+5. 852로 쓴 유효성 평가 초안 대기 → 평가 의견 저장·승인 → CAPA 보고서 승인
+6. 완료보고서 저장·승인 (종결) → 두 사람의 알림 수집
+
+준비: 위 "시연 환경 만들기"의 1·2번(DB, `seed`)을 마치고 서버를 띄워 둡니다 (`uv run uvicorn app.main:app`, `.env`에 LLM 키).
+
+```bash
+DEMO_PRO_PASSWORD=<pro 비밀번호> DEMO_QA_PASSWORD=<qa 비밀번호> uv run python scripts/demo_scenario.py
+
+# 옵션
+uv run python scripts/demo_scenario.py --base-url http://localhost:8000 --out /tmp/run1 \
+  --rca-timeout 600 --capa-timeout 600 --eval-timeout 300
+```
+
+| 옵션 | 기본값 | 설명 |
+|---|---|---|
+| `--base-url` | `http://localhost:8000` | 서버 주소. localhost가 아니면 실행하지 않는다 (시연 API가 데이터를 지운다) |
+| `--out` | `scripts/out/<시각>/` | 단계별 응답 JSON·`timeline.json`·`checks.json`을 남길 폴더 (git에 올라가지 않음) |
+| `--pro-id`·`--qa-id` | `pro`·`qa` | 공정 엔지니어·품질 담당자 로그인 ID. 비밀번호는 환경변수로만 받는다 |
+| `--rca-timeout`·`--capa-timeout`·`--eval-timeout` | 600·600·300초 | 단계별 최대 대기 시간 |
+
+끝나면 검사 결과를 `PASS`/`FAIL`로 출력합니다. 조치 수행이 852를 적재했는지, 유효성 평가 조치 후 배치가 852이고 종합 판정이 `효과적`인지,
+사건이 종결됐는지, 알림 수(`pro` 8건·`qa` 4건)와 RCA·CAPA 문장 규칙(유보 문구, 비교시험 값 인용)을 봅니다.
+검사가 실패해도 실행은 끝까지 갑니다.
+
+| 종료 코드 | 뜻 |
+|---|---|
+| 0 | 종결까지 실행, 검사 모두 통과 |
+| 1 | 중간에 멈춤 (API 오류·대기 시간 초과) |
+| 2 | 설정 오류 (비밀번호 환경변수 없음, localhost 아님) |
+| 3 | 종결까지 실행, 검사 일부 실패 |
+
+시작할 때 851(과 852)을 지우므로 직접 진행하던 시연 데이터는 사라집니다. `dump.sql`로 넣은 데이터는 남습니다.
+
 ## Product API (샘플 도메인)
 
 DB 계층(repository → service → api) 패턴 예시입니다.

@@ -941,9 +941,10 @@ local·dev일 때만 라우터를 등록한다 (`app/main.py`).
   - 검사: 사건 없음·시연 배치(851·852)의 사건이 아님 404 → 그 배치의 공정 엔지니어·품질 담당자가 아님 403
     (현장 대신 누르는 버튼이라 역할은 묻지 않음) → CAPA 보고서 없음 404 → `CAPA 진행 중`이 아님·이미 수행 409.
 - 배포 이미지에는 `data/csv/13_powder_trace.csv`만 들어간다 (`Dockerfile`, `.dockerignore`).
-- **전체 시연 검증**: `DEMO_PRO_PASSWORD=… DEMO_QA_PASSWORD=… uv run python scripts/demo_scenario.py` — 실행 중인 로컬 서버에
+- **전체 시연 검증 (배치 프로그램)**: `DEMO_PRO_PASSWORD=… DEMO_QA_PASSWORD=… uv run python scripts/demo_scenario.py` — 실행 중인 로컬 서버에
   851 적재부터 종결까지 API로 실행(실제 LLM)하고 응답을 `scripts/out/<시각>/`에 남긴 뒤 프롬프트 목표(유보 문구·비교시험 값 인용·
-  유효성 판정·알림 수)를 PASS/FAIL로 출력한다. 프롬프트를 바꾼 뒤 다시 돌려 비교한다.
+  조치 수행의 852 적재·유효성 판정·알림 수)를 PASS/FAIL로 출력한다. 852는 따로 적재하지 않는다 (조치 수행이 적재).
+  프롬프트를 바꾼 뒤 다시 돌려 비교한다. 사용법·종료 코드는 README "시연 시나리오 스크립트 (배치 프로그램)".
 
 ## SSE — `app/api/sse.py`
 
