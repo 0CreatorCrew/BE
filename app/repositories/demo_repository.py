@@ -17,6 +17,7 @@ from sqlalchemy import (
     select,
     text,
     tuple_,
+    update,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -68,6 +69,11 @@ class DemoRepository:
         return await self._session.scalar(
             select(ManufacturingOrder).where(ManufacturingOrder.batch_no == batch_no)
         )
+
+    async def is_recorded(self, order_id: int) -> bool:
+        """배치 기록이 있는지. 없으면 예정 제조지시다 (적재 전이거나 삭제로 되돌린 배치)."""
+        stmt = select(BatchRecord.record_id).where(BatchRecord.order_id == order_id).limit(1)
+        return await self._session.scalar(stmt) is not None
 
     async def list_steps(self, order_id: int) -> list[Row]:
         """배치의 공정 기준 (공정 순서, 공정, 수율 상한)."""
@@ -126,6 +132,19 @@ class DemoRepository:
     async def insert_order(self, values: Row) -> int:
         stmt = insert(ManufacturingOrder).values(values).returning(ManufacturingOrder.order_id)
         return await self._session.scalar(stmt)
+
+    async def update_order(self, order_id: int, values: Row) -> None:
+        await self._session.execute(
+            update(ManufacturingOrder).where(ManufacturingOrder.order_id == order_id).values(values)
+        )
+
+    async def update_step(self, order_id: int, step_no: int, values: Row) -> None:
+        """공정 기준 (하한·상한)."""
+        await self._session.execute(
+            update(MoStep)
+            .where(MoStep.order_id == order_id, MoStep.step_no == step_no)
+            .values(values)
+        )
 
     async def insert_record(self, values: Row) -> int:
         stmt = insert(BatchRecord).values(values).returning(BatchRecord.record_id)
@@ -193,13 +212,18 @@ class DemoRepository:
         stmt = select(RcaReport.rca_id).where(RcaReport.incident_id.in_(incident_ids))
         return list(await self._session.scalars(stmt))
 
-    async def delete_orders(self, order_ids: Sequence[int]) -> dict[str, int]:
+    async def delete_orders(
+        self, order_ids: Sequence[int], *, keep: Sequence[Table] = ()
+    ) -> dict[str, int]:
         """제조지시와 거기 딸린 모든 행(배치 기록·알림·보고서)을 자식 표부터 지운다.
+        `keep`의 표는 남긴다 (예: 제조지시·공정 기준을 남겨 예정 배치로 되돌린다).
 
         딸린 표는 FK로 찾으므로 표가 늘어도 고치지 않는다. 표 이름 → 지운 행 수 (0건은 뺀다).
         """
         deleted: dict[str, int] = {}
         for table in reversed(Base.metadata.sorted_tables):
+            if table in keep:
+                continue
             rows = _belongs_to(table, order_ids)
             if rows is None:
                 continue

@@ -171,6 +171,32 @@ async def test_load_response(
     assert normal["incident_id"] is None
 
 
+async def test_load_fills_planned_order(
+    client: AsyncClient,
+    seed_db: SeedDb,  # noqa: F811
+    seed_database: Database,  # noqa: F811
+) -> None:
+    """적재는 dump.sql의 예정 제조지시(같은 order_id·캠페인)를 채운다.
+    새 제조지시를 만들지 않는다."""
+    seed_db.load()
+    await _login(client, "pro")
+    orders = (
+        "SELECT o.batch_no, o.order_id, c.campaign_no, o.batch_size, o.instructed_date"
+        " FROM manufacturing_order o JOIN campaign c USING (campaign_id)"
+        " WHERE o.batch_no IN ('851', '852') ORDER BY o.batch_no"
+    )
+    planned = seed_db.rows(orders)
+    assert [r[0] for r in planned] == ["851", "852"]
+    assert {r[2] for r in planned} == {"920013"}
+    assert _record_count(seed_db, "851") == 0
+
+    body = await _load(client)
+    await _load(client, "852")
+    assert body["order_id"] == int(planned[0][1])
+    assert seed_db.rows(orders) == planned  # 배치 크기·지시일은 dump.sql이 CSV로 계산한 값 그대로
+    assert (_record_count(seed_db, "851"), _record_count(seed_db, "852")) == (1, 1)
+
+
 async def test_851_notifies_engineer_and_qa(
     client: AsyncClient,
     seed_db: SeedDb,  # noqa: F811
@@ -235,7 +261,8 @@ async def test_load_and_delete_repeatedly(
     seed_db: SeedDb,  # noqa: F811
     seed_database: Database,  # noqa: F811
 ) -> None:
-    """몇 번을 적재하고 지워도 DB 내용이 적재 전과 한 줄도 다르지 않다."""
+    """몇 번을 적재하고 지워도 DB 내용이 적재 전과 한 줄도 다르지 않다.
+    지우면 예정 배치로 돌아간다 (제조지시·공정 기준은 남는다)."""
     seed_db.load()
     await _login(client, "pro")
     before = _all_rows(seed_db)
@@ -248,7 +275,9 @@ async def test_load_and_delete_repeatedly(
         response = await client.delete(f"{URL}/851")
         assert response.status_code == 200, response.text
         assert response.json()["batch_nos"] == ["851", "852"]
-        assert response.json()["deleted"]["manufacturing_order"] == 2
+        deleted = response.json()["deleted"]
+        assert deleted["batch_record"] == 2
+        assert "manufacturing_order" not in deleted and "mo_step" not in deleted
         assert _all_rows(seed_db) == before
     assert len(incident_ids) == 3  # 매번 새 사건
 
@@ -276,7 +305,7 @@ async def test_delete_rejections(
     assert (await client.delete(f"{URL}/851")).status_code == 401
     await _login(client, "qa")
     before = _all_rows(seed_db)
-    for batch_no in ("716", "717", "850", "851"):  # 851은 아직 적재 전
+    for batch_no in ("716", "717", "850", "851"):  # 851은 아직 예정 (기록 없음)
         assert (await client.delete(f"{URL}/{batch_no}")).status_code == 404
     assert _all_rows(seed_db) == before
 
@@ -449,7 +478,7 @@ async def test_perform_actions_completes_ca_and_pa_and_starts_evaluation(
     seed_db.load()
     incident_id, rca_id = await _approve_capa(client, seed_db)
     effectiveness = f"/capa/{incident_id}/effectiveness"
-    assert _order_count(seed_db, "852") == 0
+    assert _record_count(seed_db, "852") == 0
 
     body = await _ok(client, "POST", _actions_url(incident_id))
     assert (body["incident_id"], body["batch_no"]) == (incident_id, "851")
@@ -504,14 +533,18 @@ async def test_perform_actions_uses_already_loaded_852(
     assert body["loaded_batch"] is None
     assert body["evaluation_started"] is True
     await capa_runs.wait(rca_id)
-    assert _order_count(seed_db, "852") == 1
+    assert _record_count(seed_db, "852") == 1
     view = await _ok(client, "GET", f"/capa/{incident_id}/effectiveness")
     assert [p["batch_no"] for p in view["yield_chart"] if p["phase"] == "조치 후"] == ["852"]
     assert view["review"]["overall_judgment"] == "효과적"
 
 
-def _order_count(db: SeedDb, batch_no: str) -> int:
-    [[count]] = db.rows(f"SELECT count(*) FROM manufacturing_order WHERE batch_no = '{batch_no}'")
+def _record_count(db: SeedDb, batch_no: str) -> int:
+    """배치 기록 수. 예정 배치(제조지시만 있음)는 0."""
+    [[count]] = db.rows(
+        "SELECT count(*) FROM batch_record JOIN manufacturing_order USING (order_id)"
+        f" WHERE batch_no = '{batch_no}'"
+    )
     return int(count)
 
 
@@ -548,7 +581,7 @@ async def test_perform_actions_errors(
     await accounts.login(client, 990)  # 같은 역할이지만 이 배치의 담당자가 아님
     forbidden = await client.post(f"/api/v1{_actions_url(incident_id)}")
     assert forbidden.status_code == 403, forbidden.text
-    assert _order_count(seed_db, "852") == 0  # 거절되면 조치 후 배치도 적재하지 않는다
+    assert _record_count(seed_db, "852") == 0  # 거절되면 조치 후 배치도 적재하지 않는다
 
 
 async def test_delete_stops_running_rca(

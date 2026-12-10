@@ -1,9 +1,11 @@
 -- 시연 데이터 적재. schema.sql을 적용한 DB에 한 번 실행하면 시연 준비가 끝난다.
 --   docker compose up -d && docker compose run --rm seed
 --   psql로 직접: data 폴더에서 SEED_ENGINEER_PWD_HASH·SEED_QA_PWD_HASH를 환경변수로 주고 psql -X -f dump.sql
--- 넣는 배치: 제품 17의 716·717(종결된 수율 일탈)·718, 제품 13의 850, 통계 비교용 과거 배치 704~715·838~849.
--- 캠페인: 704~715 = 143(종료), 716~718 = 144(종료), 838~849 = 920012(종료), 850~852 = 920013(운영 중).
--- 851·852는 시연 API(POST /api/v1/demo/batches/{배치})가 같은 CSV로 넣는다. 배치 기록 규칙을 바꾸면
+-- 넣는 배치: 제품 17의 716·717(종결된 수율 일탈)·718, 제품 13의 850, 통계 비교용 과거 배치 704~715·838~849,
+-- 운영 중 캠페인의 예정 배치 851~861(제조지시·공정 기준만, 기록 없음).
+-- 캠페인: 704~715 = 143(종료), 716~718 = 144(종료), 838~849 = 920012(종료), 850~861 = 920013(운영 중, 12배치).
+-- 851·852의 기록은 시연 API(POST /api/v1/demo/batches/{배치})가 같은 CSV로 예정 제조지시에 채우고, 삭제하면
+-- 다시 예정으로 돌아간다. 배치 기록 규칙을 바꾸면
 -- app/services/demo_source.py·demo_service.py도 같이 바꾼다 (tests/db/test_demo.py가 대조한다).
 -- 전체가 한 트랜잭션이라 실패하면 아무것도 남지 않고, 이미 적재한 DB에서는 아무것도 하지 않는다.
 \set ON_ERROR_STOP on
@@ -30,10 +32,11 @@ SET LOCAL TIME ZONE 'Asia/Seoul';
 SELECT pg_advisory_xact_lock(hashtextextended('powder_trace.seed', 0)) \g /dev/null
 
 SELECT count(*) > 0 AS found,
-       count(*) = 28 AND EXISTS (SELECT FROM ipc_item WHERE item_code = 'powder_tableting_raw') AS complete
+       count(*) = 39 AND EXISTS (SELECT FROM ipc_item WHERE item_code = 'powder_tableting_raw') AS complete
 FROM manufacturing_order
 WHERE batch_no IN ('716','717','718','850')
-   OR batch_no IN (SELECT g::text FROM generate_series(704, 715) g UNION ALL SELECT g::text FROM generate_series(838, 849) g)
+   OR batch_no IN (SELECT g::text FROM generate_series(704, 715) g UNION ALL SELECT g::text FROM generate_series(838, 861) g
+                   EXCEPT SELECT '850')
 \gset seed_
 \if :seed_complete
     ROLLBACK;
@@ -658,6 +661,13 @@ SELECT h.order_id, m.step_no, m.process_id, m.yield_lower_limit, m.yield_upper_l
 FROM history h JOIN mo_step m ON m.order_id = h.base_order;
 INSERT INTO batch_record (order_id, recorder_id, mfg_date, batch_yield)
 SELECT order_id, :engineer_id, end_at::date, round(yield_pct, 2) FROM history ORDER BY order_id;
+-- 과거 배치도 기준 배치와 같은 주성분 로트를 쓴다 (배치 카드의 원료 번호·같은 로트 평균)
+INSERT INTO br_material_usage (record_id, material_lot_no, material_id)
+SELECT r.record_id, u.material_lot_no, u.material_id
+FROM history h JOIN batch_record r ON r.order_id = h.order_id
+JOIN batch_record base ON base.order_id = h.base_order
+JOIN br_material_usage u ON u.record_id = base.record_id
+ORDER BY r.record_id;
 INSERT INTO br_step (order_id, step_no, operator_id, verifier_id, work_desc, actual_output, yield_pct,
                      work_start, work_end, yield_basis_qty, yield_basis_unit, yield_basis_type)
 SELECT order_id, 3, :engineer_id, :qa_id, '타정 및 외관 선별 (합성 이력)', round(batch_size * yield_pct / 100),
@@ -714,6 +724,42 @@ JOIN (SELECT order_id, ipc_item_id, avg(measured_value) AS avg_value
   ON a.order_id = h.base_order
 JOIN ipc_item i ON i.ipc_item_id = a.ipc_item_id
 CROSS JOIN LATERAL (SELECT pg_temp.noise(h.batch_no || i.item_code) AS v) n;
+
+-- ── 운영 중 캠페인 920013의 예정 배치 851~861 ─────────────────────────────────
+-- 캠페인은 850~861 12배치다. 예정 배치는 제조지시와 공정 기준만 있고 작업 기록이 없다 (수율 대시보드 '예정').
+-- 851·852는 시연 API가 같은 CSV로 기록을 채우므로 배치 크기·지시일·하한을 API와 같은 규칙으로 CSV에서 계산한다.
+-- 853~861은 850의 배치 크기·하한을 따르고 지시일은 852 다음 날부터 하루씩이다.
+CREATE TEMP TABLE planned ON COMMIT DROP AS
+WITH demo AS (
+    SELECT DISTINCT ON (batch) batch, (raw->>'produced')::numeric::integer + (raw->>'waste')::numeric::integer AS batch_size,
+           min(observed_at) OVER (PARTITION BY batch) AS first_at
+    FROM trace WHERE code = '13' AND batch IN ('851','852') AND record_type = 'tableting'
+    ORDER BY batch, (raw->>'sample_seq')::integer DESC
+)
+SELECT d.batch AS batch_no, d.batch_size, d.first_at::date - 1 AS instructed_date,
+       pg_temp.num(p.raw->>'approved_yield_lower_pct') AS lower_limit
+FROM demo d JOIN trace p ON p.batch = d.batch AND p.record_type = 'production'
+UNION ALL
+SELECT g::text, b.batch_size, d.first_at::date - 1 + (g - 852), b.lower_limit
+FROM batch b CROSS JOIN generate_series(853, 861) g JOIN demo d ON d.batch = '852'
+WHERE b.batch = '850';
+
+WITH orders AS (
+    INSERT INTO manufacturing_order
+        (batch_no, campaign_id, ps_id, batch_size, batch_size_unit, source_type, instructor_id, instructed_date,
+         engineer_id, qa_id)
+    SELECT p.batch_no, o.campaign_id, o.ps_id, p.batch_size, o.batch_size_unit, o.source_type, o.instructor_id,
+           p.instructed_date, o.engineer_id, o.qa_id
+    FROM planned p CROSS JOIN manufacturing_order o
+    WHERE o.batch_no = '850'
+    ORDER BY p.batch_no::integer
+    RETURNING batch_no, order_id
+)
+INSERT INTO mo_step (order_id, step_no, process_id, yield_lower_limit, yield_upper_limit)
+SELECT o.order_id, m.step_no, m.process_id, p.lower_limit, m.yield_upper_limit
+FROM orders o JOIN planned p USING (batch_no)
+CROSS JOIN mo_step m
+WHERE m.order_id = (SELECT order_id FROM manufacturing_order WHERE batch_no = '850');
 
 COMMIT;
 
