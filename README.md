@@ -1,4 +1,4 @@
-# 고형제 수율 일탈 분석·관리 AI 서비스 · BE
+# 제약 공정 수율 일탈 분석·관리 AI 서비스 · BE
 
 ![python](https://img.shields.io/badge/python-3.12-blue)
 ![fastapi](https://img.shields.io/badge/FastAPI-009688)
@@ -65,7 +65,7 @@ flowchart LR
 2. [시연 스크립트](#스크립트로-전체-흐름-확인)로 일탈부터 종결까지 한 번에 돌려 환경이 맞는지 확인합니다.
 3. [스크립트 결과](#스크립트-결과-읽기)에서 검사 결과와 산출물을 봅니다.
 4. [Swagger 진행](#swagger에서-직접-진행)에서 같은 흐름을 Swagger로 한 단계씩 해 봅니다.
-5. 화면을 만든다면 [docs/API.md](docs/API.md)에서 API별 동작을 확인합니다.
+5. 화면을 만든다면 [API](#api) 목록을 보고 [docs/API.md](docs/API.md)에서 자세한 동작을 확인합니다.
 
 ## Tech Stack
 
@@ -107,6 +107,75 @@ flowchart TD
 | Chat | `understand → resolve → agent ⇄ tools → respond → finalize → compact` |
 
 그래프와 검증 규칙은 [AGENTS.md](AGENTS.md#agents--langgraph)에 자세히 있습니다.
+
+## 업무 단계와 권한
+
+사건의 진행 상태는 하나(`incident_report.status`)로 관리합니다. 저장과 승인은 역할만 맞아서는 안 되고, **그 배치의 담당자**여야 합니다.
+
+| 할 일 | 누가 | 할 수 있는 상태 | 다음 상태 | 이어서 자동으로 |
+|---|---|---|---|---|
+| 발생보고서 승인 | 공정 엔지니어 | `발생보고서 작성 중`·`발생보고서 확인 중` | `RCA 진행 중` | RCA Agent 시작. 끝나면 `RCA 보고서 작성 중` |
+| RCA 보고서 작성 완료 | 공정 엔지니어 | `RCA 보고서 작성 중` | `RCA 보고서 검토 중` | |
+| RCA 보고서 승인 | 품질 담당자 | `RCA 보고서 검토 중` | `CAPA 보고서 작성 중` | CAPA Agent가 CA·PA 초안 작성 |
+| CAPA 분석 승인 | 품질 담당자 | `CAPA 보고서 작성 중` | `CAPA 진행 중` | 조치가 모두 수행되면 유효성 평가 초안 작성 |
+| 유효성 평가 승인 | 품질 담당자 | `CAPA 진행 중` | `완료보고서 작성 중` | 완료보고서 초안 생성 |
+| CAPA 보고서 승인 | 품질 담당자 | `완료보고서 작성 중` | 그대로 | |
+| 완료보고서 승인 | 품질 담당자 | `완료보고서 작성 중` | `완료` | 종결. 이후 모든 보고서는 읽기 전용 |
+
+- 완료보고서는 CAPA 보고서를 먼저 승인해야 승인할 수 있습니다.
+- 필수 칸이 비어 있으면 승인할 수 없습니다 (422, 빈 칸은 `missing_fields`).
+- RCA가 실패하면 상태는 `RCA 진행 중`에 머뭅니다. 발생보고서 승인을 다시 호출하면 RCA만 다시 시작합니다.
+
+## API
+
+모든 경로 앞에 `/api/v1`이 붙습니다 (`/health` 제외). `{id}`는 사건의 `incident_id`입니다. 응답 예시와 자세한 동작은 [docs/API.md](docs/API.md), 요청·응답 형식은 Swagger에 있습니다.
+
+| 영역 | Method | Path | 하는 일 |
+|---|---|---|---|
+| 상태 | GET | `/health` | 서버·DB 상태 |
+| 인증 | POST | `/auth/login` · `/auth/logout` | 로그인(세션 쿠키 8시간)·로그아웃 |
+| | GET | `/auth/status` · `/users/me` | 로그인 여부·내 정보 |
+| 대시보드 | GET | `/campaigns/active` | 운영 중인 캠페인과 배치별 수율 |
+| | GET | `/campaigns/history` | 과거 이력 (3개월·6개월·1년·전체·날짜 범위) |
+| | GET | `/batches/{batch_no}/card` | 배치 카드 |
+| 사건 | GET | `/incidents` · `/incidents/summary` | 내 사건 목록·처리 대기 카드 |
+| | GET | `/incidents/events` | 목록 변경 알림 (SSE) |
+| | GET | `/incidents/{id}/lifecycle` | 단계별 진행 상태 |
+| | GET·PATCH | `/incidents/{id}/report` | 발생보고서 조회·저장 |
+| | POST | `/incidents/{id}/approve` | 발생보고서 승인 → RCA 시작 |
+| RCA | POST·GET | `/rca/{id}` | 분석 시작·결과 |
+| | GET | `/rca/{id}/events` | 진행 상황 (SSE) |
+| | GET | `/rca/{id}/evidence` | 6M 범주별 근거 자료 |
+| | GET·PATCH | `/rca/{id}/report` | RCA 보고서 조회·저장 |
+| | POST | `/rca/{id}/report/submit` · `/rca/{id}/report/approve` | 작성 완료·승인 |
+| CAPA | GET·PATCH | `/capa/{id}` | CAPA 보고서 조회·저장 |
+| | POST | `/capa/{id}` | CAPA Agent 다시 시작 |
+| | POST | `/capa/{id}/approve` · `/capa/{id}/report/approve` | CAPA 분석 승인·CAPA 보고서 승인 |
+| | GET | `/capa/{id}/actions` · `/capa/{id}/actions/{action_id}` | 조치 이행 기록 |
+| | GET·PATCH | `/capa/{id}/effectiveness` | 유효성 평가 조회·저장 |
+| | POST | `/capa/{id}/effectiveness/approve` | 유효성 평가 승인 |
+| 완료보고서 | GET·PATCH | `/completion/{id}` | 조회·저장 |
+| | POST | `/completion/{id}/approve` | 승인 → 사건 종결 |
+| 알림 | GET | `/notifications` · `/notifications/unread-count` | 목록·안 읽은 수 |
+| | GET | `/notifications/events` | 새 알림 (SSE) |
+| | POST | `/notifications/{notification_id}/read` | 읽음 처리 |
+| | POST | `/notifications/yield-events` | 수율 감지 결과 받기 |
+| 물어보기 | POST·GET | `/chat/threads` · `/chat/threads/{thread_id}` | 대화 만들기·다시 열기 |
+| | POST | `/chat/threads/{thread_id}/messages` | 질문 → 답 (SSE) |
+| 시연 (local·dev) | POST·DELETE | `/demo/batches/{batch_no}` | 시연 배치 적재·삭제 |
+| | POST | `/demo/capa/{id}/actions` | 조치 수행 |
+| 예시 | GET·POST | `/products…` · `/agents…` | 샘플 제품 조회·범용 Agent 실행 |
+
+오류 본문의 `detail`은 항상 한국어 문장이라 화면에 그대로 보여 줄 수 있습니다.
+
+| 코드 | 뜻 |
+|---|---|
+| 401 | 로그인 필요 |
+| 403 | 역할이 다르거나 그 배치의 담당자가 아님 |
+| 404 | 없는 사건·보고서·대화 |
+| 409 | 지금 상태에서 할 수 없음, 이미 승인함 (원인은 `code`) |
+| 422 | 입력 오류(`errors`) 또는 필수 칸 누락(`missing_fields`) |
+| 503 | DB나 문서 검색에 연결할 수 없음 |
 
 ## Directory Structure
 
@@ -408,6 +477,19 @@ uv run python scripts/demo_scenario.py --out /tmp/run1 --rca-timeout 900
 
 main에 병합하면 서버는 바로 배포되지만 DB 변경은 자동으로 적용되지 않습니다. 스키마가 바뀐 변경은 배포에 맞춰 RDS를 다시 만듭니다.
 
+### 주요 테이블
+
+전체 48개 중 업무 흐름에 쓰는 표입니다.
+
+| 영역 | 테이블 |
+|---|---|
+| 배치 기록 | `manufacturing_order`(제조지시), `batch_record`, `br_step`(공정 기록), `br_ipc_result`(공정 중 검사), `br_tableting_log`(타정 기록), `campaign` |
+| 사건·발생보고서 | `incident_report`, `incident_loss` |
+| RCA | `rca_report`, `rca_hypothesis`(6M 가설), `rca_five_why`, `rca_root_cause`, `rca_agent_run`(실행·진행 기록) |
+| CAPA·유효성 평가 | `capa_plan`, `capa_action`(CA·PA), `capa_action_revision`(검토 이력), `capa_effectiveness_review`, `capa_agent_run` |
+| 완료보고서 | `completion_report` |
+| 사람·알림·대화 | `people`, `notification`, `chat_thread` |
+
 ### RDS 만들기
 
 배포 환경변수: `POSTGRES_HOST`(RDS 엔드포인트), `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_SSLMODE=require`
@@ -427,6 +509,20 @@ psql -X -q -f dump.sql
 ```
 
 `agent_memory`(Agent 대화 기록)도 같이 지워야 합니다. 남겨 두면 ID가 1부터 다시 시작해 새 사건이 예전 CAPA 기록을 이어받을 수 있습니다. 이 스키마는 서버가 시작할 때 만들므로, 다시 만든 뒤 서버를 재시작합니다.
+
+## 배포
+
+`main`에 push하면 GitHub Actions([deploy.yml](.github/workflows/deploy.yml))가 이미지를 만들어 ECR에 올리고 EKS에 적용합니다. `main`으로 가는 PR은 `develop`에서만 올릴 수 있고, 모든 PR은 [CI](.github/workflows/ci.yml)(ruff, 포맷, pytest)를 거칩니다.
+
+| 항목 | 내용 |
+|---|---|
+| 실행 | Pod 2개, 하나씩 교체 |
+| 설정 | [k8s/backend.yaml](k8s/backend.yaml)의 ConfigMap. 시연 API를 쓰려고 `APP_ENV=dev`로 둡니다 |
+| 비밀값 | K8s Secret `rds-credentials`(DB 비밀번호), `app-secrets`(OpenAI·Qdrant·LangSmith·세션 키). 배포 전에 클러스터에 있어야 합니다 |
+| 대화 메모리 | `postgres`. Pod 두 개가 같은 대화를 봅니다 |
+| 임베딩 모델 | 이미지에 포함되어 있어 시작할 때 내려받지 않습니다 |
+
+DB 스키마는 자동으로 바뀌지 않습니다. [DB 관리](#db-관리)를 봅니다.
 
 ## 테스트
 
