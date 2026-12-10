@@ -1,9 +1,11 @@
 -- 시연 데이터 적재. schema.sql을 적용한 DB에 한 번 실행하면 시연 준비가 끝난다.
 --   docker compose up -d && docker compose run --rm seed
 --   psql로 직접: data 폴더에서 SEED_ENGINEER_PWD_HASH·SEED_QA_PWD_HASH를 환경변수로 주고 psql -X -f dump.sql
--- 넣는 배치: 제품 17의 716·717(종결된 수율 일탈)·718, 제품 13의 850, 통계 비교용 과거 배치 704~715·838~849.
--- 캠페인: 704~715 = 143(종료), 716~718 = 144(종료), 838~849 = 920012(종료), 850~852 = 920013(운영 중).
--- 851·852는 시연 API(POST /api/v1/demo/batches/{배치})가 같은 CSV로 넣는다. 배치 기록 규칙을 바꾸면
+-- 넣는 배치: 제품 17의 716·717(종결된 수율 일탈)·718, 제품 13의 850, 통계 비교용 과거 배치 704~715·838~849,
+-- 운영 중 캠페인의 예정 배치 851~861(제조지시·공정 기준만, 기록 없음).
+-- 캠페인: 704~715 = 143(종료), 716~718 = 144(종료), 838~849 = 920012(종료), 850~861 = 920013(운영 중, 12배치).
+-- 851·852의 기록은 시연 API(POST /api/v1/demo/batches/{배치})가 같은 CSV로 예정 제조지시에 채우고, 삭제하면
+-- 다시 예정으로 돌아간다. 배치 기록 규칙을 바꾸면
 -- app/services/demo_source.py·demo_service.py도 같이 바꾼다 (tests/db/test_demo.py가 대조한다).
 -- 전체가 한 트랜잭션이라 실패하면 아무것도 남지 않고, 이미 적재한 DB에서는 아무것도 하지 않는다.
 \set ON_ERROR_STOP on
@@ -30,10 +32,11 @@ SET LOCAL TIME ZONE 'Asia/Seoul';
 SELECT pg_advisory_xact_lock(hashtextextended('powder_trace.seed', 0)) \g /dev/null
 
 SELECT count(*) > 0 AS found,
-       count(*) = 28 AND EXISTS (SELECT FROM ipc_item WHERE item_code = 'powder_tableting_raw') AS complete
+       count(*) = 39 AND EXISTS (SELECT FROM ipc_item WHERE item_code = 'powder_tableting_raw') AS complete
 FROM manufacturing_order
 WHERE batch_no IN ('716','717','718','850')
-   OR batch_no IN (SELECT g::text FROM generate_series(704, 715) g UNION ALL SELECT g::text FROM generate_series(838, 849) g)
+   OR batch_no IN (SELECT g::text FROM generate_series(704, 715) g UNION ALL SELECT g::text FROM generate_series(838, 861) g
+                   EXCEPT SELECT '850')
 \gset seed_
 \if :seed_complete
     ROLLBACK;
@@ -268,11 +271,11 @@ CREATE TEMP TABLE seed_process ON COMMIT DROP AS
 SELECT * FROM (VALUES (1,2,'칭량'), (2,3,'혼합'), (3,1,'타정'), (4,4,'코팅'), (5,5,'포장'))
     v(step_no,process_id,process_name);
 INSERT INTO process (process_id, process_name) SELECT process_id, process_name FROM seed_process ORDER BY process_id;
-INSERT INTO equipment (equipment_name) VALUES ('테스트 타정기') RETURNING equipment_id \gset
+INSERT INTO equipment (equipment_name) VALUES ('TP-01 회전식 타정기') RETURNING equipment_id \gset
 INSERT INTO product (product_code, product_name, dosage_form, description)
 SELECT code, '테스트 제품 ' || code, '정제', '적재 검증용' FROM (SELECT DISTINCT code FROM batch) c ORDER BY code DESC;
 INSERT INTO product_standard (product_id, indications, dosage_admin, standard_batch_size, batch_size_unit, written_date)
-SELECT DISTINCT p.product_id, '테스트', '테스트', b.batch_size, '정', DATE '2020-01-01'
+SELECT DISTINCT p.product_id, '테스트', '테스트', b.batch_size, '정', DATE '2026-01-01'
 FROM batch b JOIN product p ON p.product_code = b.code ORDER BY p.product_id;
 -- CSV의 캠페인(144·920013)과 과거 배치(704~715·838~849)가 속한 바로 앞 캠페인(143·920012).
 -- 앞 캠페인과 제품 17의 144는 끝났고, 제품 13의 920013만 운영 중이다 (수율 대시보드는 운영 중만 보여 준다).
@@ -332,7 +335,7 @@ CROSS JOIN seed_process p
 JOIN (VALUES (1,-6,-5), (2,-4,-1), (4,2,6), (5,8,12)) w(step_no,from_hour,to_hour) USING (step_no)
 CROSS JOIN LATERAL (
     SELECT CASE WHEN p.step_no < 3 THEN b.first_at
-                WHEN b.batch = '717' THEN timestamp '2020-09-08 11:00'
+                WHEN b.batch = '717' THEN timestamp '2026-09-08 11:00'
                 ELSE b.last_at END AS at
 ) t;
 INSERT INTO br_step_equipment (order_id, step_no, equipment_id) SELECT order_id, 3, :equipment_id FROM batch;
@@ -354,16 +357,20 @@ FROM batch b CROSS JOIN LATERAL (VALUES
     (2, '기타 폐기', b.waste, 'waste')
 ) v(loss_seq, loss_type, qty, csv_column);
 
--- 같은 제품의 배치는 같은 주성분 로트를 쓴다 (원료 로트 차이 가설을 기각하는 근거). 로트 번호는 합성값이다.
+-- 같은 제품의 배치는 같은 주성분 로트를 쓴다 (원료 로트 차이 가설을 기각하는 근거).
 INSERT INTO material (material_name, is_active_ingredient)
-SELECT format('시연 주성분 (제품 %s)', code), true FROM (SELECT DISTINCT code FROM batch) c ORDER BY code DESC;
+SELECT format('주성분 (제품 %s)', code), true FROM (SELECT DISTINCT code FROM batch) c ORDER BY code DESC;
+-- 로트 번호: AP(주성분) + 제품 코드 + 입고 연월(제품의 첫 배치 한 달 전) + 일련번호. 예: AP13-2611-001
+CREATE TEMP TABLE seed_lot ON COMMIT DROP AS
+SELECT code, format('AP%s-%s-001', code, to_char(min(first_at) - interval '1 month', 'YYMM')) AS material_lot_no
+FROM batch GROUP BY code;
 INSERT INTO material_lot (material_lot_no, material_id)
-SELECT format('DEMO-%s-API-01', c.code), m.material_id
-FROM (SELECT DISTINCT code FROM batch) c JOIN material m ON m.material_name = format('시연 주성분 (제품 %s)', c.code);
+SELECT l.material_lot_no, m.material_id
+FROM seed_lot l JOIN material m ON m.material_name = format('주성분 (제품 %s)', l.code);
 INSERT INTO br_material_usage (record_id, material_lot_no, material_id)
-SELECT r.record_id, l.material_lot_no, l.material_id
+SELECT r.record_id, l.material_lot_no, m.material_id
 FROM batch b JOIN batch_record r USING (order_id)
-JOIN material_lot l ON l.material_lot_no = format('DEMO-%s-API-01', b.code);
+JOIN seed_lot l USING (code) JOIN material_lot m USING (material_lot_no);
 
 -- 타정 요약. 본생산 값은 타정 속도가 0보다 큰 기록에서, 셋업·정지 값은 위 setup에서 온다. 소수 넷째 자리까지.
 -- CSV로 알 수 없는 열(정규화 값, 정지 사유)은 NULL이다.
@@ -451,7 +458,7 @@ BEGIN
     INSERT INTO notification (notification_type, title, summary, recipient_id, order_id, step_no, yield_pct,
                               yield_lower_limit, created_at, read_at)
     SELECT '수율 일탈', '수율 일탈, Batch 717', format('타정 수율 %s, 하한 %s 아래', s.yield_pct, m.yield_lower_limit),
-           r.recipient_id, o.order_id, s.step_no, s.yield_pct, m.yield_lower_limit, s.work_end, '2020-08-26 17:15'
+           r.recipient_id, o.order_id, s.step_no, s.yield_pct, m.yield_lower_limit, s.work_end, '2026-08-26 17:15'
     FROM manufacturing_order o JOIN br_step s USING (order_id) JOIN mo_step m USING (order_id, step_no)
     CROSS JOIN LATERAL (VALUES (o.engineer_id), (o.qa_id)) r(recipient_id)
     WHERE o.batch_no = '717' AND s.step_no = 3;
@@ -463,7 +470,7 @@ BEGIN
         initial_action_done, initial_action_person_id, disposition, approver_id, approved_at, updated_at
     )
     SELECT 'INC-SIM-17-717', '수율 일탈', '완료', o.order_id, s.step_no, e.equipment_id, o.engineer_id, o.qa_id, o.engineer_id,
-        '타정 공정팀', s.work_start, s.work_end, s.work_end, '2020-08-26 17:30', 1,
+        '타정 공정팀', s.work_start, s.work_end, s.work_end, '2026-08-26 17:30', 1,
         (SELECT p.yield_pct FROM br_step p JOIN manufacturing_order q USING (order_id)
          WHERE q.batch_no = '716' AND p.step_no = 3),
         'COUNT', m.yield_lower_limit, m.yield_upper_limit,
@@ -472,8 +479,8 @@ BEGIN
         '금형 배출 직후, 이송부 접촉 전에 정제 외관 불량이 관찰됐다.',
         '외관 불량 선별에 따른 양품 감소를 확인했다. 원인은 RCA에서 조사한다.',
         '배치 717 출하 보류. 후속 배치 718에 밀폐 대기·이송을 적용해 개방 노출을 3분으로 줄였다.',
-        '2020-08-26 17:15', '2020-08-26 17:30', true, o.engineer_id, '출하 보류 및 격리',
-        o.engineer_id, '2020-08-26 17:40', '2020-09-08 11:00'
+        '2026-08-26 17:15', '2026-08-26 17:30', true, o.engineer_id, '출하 보류 및 격리',
+        o.engineer_id, '2026-08-26 17:40', '2026-09-08 11:00'
     FROM manufacturing_order o JOIN br_step s USING (order_id) JOIN mo_step m USING (order_id, step_no)
     JOIN br_step_equipment e USING (order_id, step_no)
     WHERE o.batch_no = '717' AND s.step_no = 3
@@ -484,14 +491,14 @@ BEGIN
         rca_no, department, started_at, ended_at, investigation_scope, observed_problem,
         other_hypotheses, evidence_ref, five_why, limitations, incident_id, investigator_id, updated_at
     ) VALUES (
-        'RCA-SIM-17-717', '타정 공정팀', '2020-08-27 09:00', '2020-08-28 15:00',
-        '캠페인 144에서 직전 배치 716을 기준으로 사건 배치 717(2020-08-26 10:08~17:12)을 조사했다. 배치 718은 밀폐 대기 적용 후 효과 확인에 사용했다.',
+        'RCA-SIM-17-717', '타정 공정팀', '2026-08-27 09:00', '2026-08-28 15:00',
+        '캠페인 144에서 직전 배치 716을 기준으로 사건 배치 717(2026-08-26 10:08~17:12)을 조사했다. 배치 718은 밀폐 대기 적용 후 효과 확인에 사용했다.',
         '금형에서 정제가 배출된 직후, 이송부에 닿기 전에 정제 외관 불량이 관찰됐다. 11:20~12:50 구간에서 최대 배출력 295.7 N과 선별 불량 폐기 4,300정이 기록됐고 구간 밖 선별 불량 폐기는 483정이었다.',
         '배출력 상승은 금형 배출 시점의 공정 신호였다. 금형 결함과 작업자 설정 변경을 확인할 기록은 없었다. 주성분 로트는 배치 716과 같았고, 선별 수량의 합은 투입 기준 수량과 일치했다. 배치 717과 718의 상대습도는 모두 58%로 습도 자체의 독립 효과는 평가하지 않았다.',
         E'타정 기록: 배치 716·717·718\n용기 투입 시 수분: 717-A~717-E\n개방·밀폐 비교시험 P17-OPEN-CLOSED-01\n발생보고서 INC-SIM-17-717',
         E'① 수율 하한 미달: 외관 선별에서 4,783정을 불량으로 폐기해 양품이 94,217정으로 줄었다.\n② 손실 집중: 배출력이 상승한 11:20~12:50 구간에 선별 불량 폐기 4,300정이 집중됐다.\n③ 배출 조건: 비교시험에서 투입 수분이 높은 개방 조건의 최대 배출력이 높았다.\n④ 수분 증가: 개방 대기한 용기 B·C의 수분이 3.0%에서 3.60%·4.06%로 높아졌다. 밀폐 용기는 3.09~3.12%였다.\n⑤ 작업 절차: 대기 절차가 개방을 허용해 분말이 최대 64분간 노출됐다.',
         '비교시험은 조건별 한 회이며 조치 효과는 후속 배치 한 건에서 확인했다.',
-        inc.incident_id, inc.engineer_id, '2020-08-28 15:00'
+        inc.incident_id, inc.engineer_id, '2026-08-28 15:00'
     ) RETURNING rca_id INTO rca;
 
     INSERT INTO rca_hypothesis (rca_id, hypothesis_code, category_6m, title, hypothesis_text, key_value, review_status, priority, rationale)
@@ -536,18 +543,18 @@ BEGIN
         (rca, 'LIMS', '작업실 상대습도', '배치 717과 직전 배치 716의 작업실 기록', '환경', '58%', '45%', 3, '보류', 'ipc_powder_room_rh'),
         (rca, 'LIMS', '개방 대기 투입 수분', '비교시험 P17-OPEN-CLOSED-01. 이번 값은 개방, 평소 값은 밀폐 조건', '방법', '3.6%', '3.1%', NULL, 'R1', NULL),
         (rca, 'MES', '선별 불량 폐기', '배치 717과 직전 배치 716의 선별 기록', '측정', '4783정', '600정', NULL, 'R1', NULL),
-        (rca, 'MES', '주성분 로트', '배치 716·717이 같은 로트 사용', '자재', 'DEMO-17-API-01', 'DEMO-17-API-01', NULL, '기각', NULL),
+        (rca, 'MES', '주성분 로트', '배치 716·717이 같은 로트 사용', '자재', 'AP17-2607-001', 'AP17-2607-001', NULL, '기각', NULL),
         (rca, 'MES', '타정 설정 변경', '설정 변경을 확인할 기록 없음', '인력', '기록 없음', NULL, NULL, '미확인', NULL);
 
     INSERT INTO notification (notification_type, title, summary, created_at, read_at, recipient_id, order_id, step_no)
     VALUES ('RCA 보고서', 'RCA 보고서 작성 완료, Batch 717', '타정 RCA-SIM-17-717 작성이 끝났습니다. 검토·승인해 주세요',
-            '2020-08-28 15:00', '2020-08-28 16:00', inc.qa_id, inc.order_id, inc.step_no);
+            '2026-08-28 15:00', '2026-08-28 16:00', inc.qa_id, inc.order_id, inc.step_no);
 
     -- 3. CAPA 보고서와 조치 이행
     INSERT INTO capa_plan (capa_no, plan_version, written_date, approved_date, rca_id, owner_id, approver_id, updated_at,
                            report_approver_id, report_approved_at)
-    VALUES ('CAPA-SIM-17-717', 'v1.0', '2020-08-31', '2020-08-31', rca, inc.qa_id, inc.qa_id, '2020-09-07 16:00',
-            inc.qa_id, '2020-09-07 16:00')
+    VALUES ('CAPA-SIM-17-717', 'v1.0', '2026-08-31', '2026-08-31', rca, inc.qa_id, inc.qa_id, '2026-09-07 16:00',
+            inc.qa_id, '2026-09-07 16:00')
     RETURNING capa_id INTO capa;
 
     INSERT INTO capa_action (
@@ -558,20 +565,20 @@ BEGIN
         ('시정조치', 1, rca,
          '개방 대기 중 혼합분말이 흡습하면 타정 시 선별 불량이 늘어 수율이 하한에 미달한다.',
          '혼합분말을 밀폐 상태로 대기·이송하고 투입 직전에만 개방한다.',
-         '제품 17의 혼합분말 대기·이송부터 타정 투입까지', '타정 공정팀', '2020-09-04',
+         '제품 17의 혼합분말 대기·이송부터 타정 투입까지', '타정 공정팀', '2026-09-04',
          '배치 717과 718의 최대 배출력, 선별 불량 폐기량, 타정 수율 비교', '조치 적용 후 첫 배치 718',
-         '조치 적용 후 첫 생산 배치', '타정 수율 95.0% 이상', '완료', '2020-08-31', '2020-08-27',
+         '조치 적용 후 첫 생산 배치', '타정 수율 95.0% 이상', '완료', '2026-08-31', '2026-08-27',
          E'배치 718 타정 기록\n배치 718 분말 대기 기록 (개방 노출 3분)',
-         '초기 조치로 배치 718에 먼저 적용하고 CAPA 계획에 반영했다.', '2020-09-07 14:00',
+         '초기 조치로 배치 718에 먼저 적용하고 CAPA 계획에 반영했다.', '2026-09-07 14:00',
          '개방 노출은 최대 64분에서 3분, 최대 배출력은 295.7 N에서 155 N, 선별 불량 폐기는 4,783정에서 700정으로 줄었다. 타정 수율은 94.217%에서 98.300%로 4.083%p 회복됐다.',
          '유효', '배치 718의 타정 수율이 하한 95.0%를 충족했다. 후속 배치 한 건에 근거한 평가다.', inc.engineer_id),
         ('예방조치', 1, rca,
          '개방 노출시간과 투입 직전 수분을 기록하지 않으면 같은 흡습을 미리 찾지 못한다.',
          '제조기록에 개방 노출시간과 타정 투입 직전 분말 수분을 기록하는 항목을 두고, 이후 배치의 선별 불량 폐기량과 타정 수율을 추적한다.',
-         '제품 17 제조기록', '타정 공정팀', '2020-09-11',
+         '제품 17 제조기록', '타정 공정팀', '2026-09-11',
          '개방 노출시간·투입 직전 수분 기록 항목 반영 여부', '제품 17 제조기록 양식', '이후 제품 17 생산 시 배치별 확인',
-         '두 항목이 제조기록에 반영됨', '완료', '2020-09-04', '2020-09-04',
-         '제품 17 제조기록 개정 (시연)', NULL, '2020-09-07 14:00',
+         '두 항목이 제조기록에 반영됨', '완료', '2026-09-04', '2026-09-04',
+         '제품 17 제조기록 개정판 (2026-09-04 시행)', NULL, '2026-09-07 14:00',
          '제조기록에 두 항목을 반영한 것을 확인했다.', '유효',
          '예방조치 이행을 확인했다. 장기 재발 여부는 이후 배치의 선별 불량 폐기량과 수율로 추적한다.', inc.engineer_id);
     INSERT INTO capa_eval_batch (action_type, cause_no, rca_id, step_no, order_id)
@@ -583,7 +590,7 @@ BEGIN
         risk_desc, action_desc, scope, rationale, reviewer_id, recorded_at
     )
     SELECT a.action_type, a.cause_no, a.rca_id, '초안', 1, 1, '검토 대기',
-           a.risk_desc, a.action_desc, a.scope, r.rationale, NULL, timestamp '2020-08-31 09:00'
+           a.risk_desc, a.action_desc, a.scope, r.rationale, NULL, timestamp '2026-08-31 09:00'
     FROM capa_action a
     JOIN (VALUES
         ('시정조치', '대기 방식만 달리한 비교시험에서 개방 조건의 투입 수분은 3.6%, 최대 배출력은 228 N으로 밀폐 조건(3.1%, 153 N)보다 높았다. 분말이 개방된 채 대기하는 시간을 없애야 흡습과 선별 불량을 막을 수 있다.'),
@@ -592,7 +599,7 @@ BEGIN
     WHERE a.rca_id = rca
     UNION ALL
     SELECT a.action_type, a.cause_no, a.rca_id, '초안', 2, 1, '승인',
-           NULL, NULL, NULL, NULL, inc.qa_id, timestamp '2020-08-31 10:00'
+           NULL, NULL, NULL, NULL, inc.qa_id, timestamp '2026-08-31 10:00'
     FROM capa_action a
     WHERE a.rca_id = rca;
 
@@ -601,13 +608,13 @@ BEGIN
     VALUES (capa,
         '배치 717과 718을 같은 온도(22 °C), 상대습도(58%), 전체 대기시간(25분)에서 비교했다. 최대 배출력 295.7 N → 155 N, 선별 불량 폐기 4,783정 → 700정, 타정 수율 94.217% → 98.300%.',
         '배치 718에서 수율 하한 충족과 선별 불량 감소를 확인했다. 후속 배치 한 건의 결과이므로 이후 배치를 계속 추적한다.',
-        '효과적', inc.qa_id, '2020-09-07 14:00', '2020-09-07 14:00');
+        '효과적', inc.qa_id, '2026-09-07 14:00', '2026-09-07 14:00');
 
     -- 5. 완료보고서
     INSERT INTO completion_report (completion_no, written_at, final_disposition, qa_review_comment, qa_approved_at, incident_id, writer_id, qa_approver_id)
-    VALUES ('CR-SIM-17-717', '2020-09-08 10:00', '출하 승인',
+    VALUES ('CR-SIM-17-717', '2026-09-08 10:00', '출하 승인',
         '개방 대기 중 혼합분말의 흡습을 근본원인으로 확인했다. 시정·예방조치 이행과 배치 718의 수율 회복을 확인했으며, 불량을 선별한 양품의 출하와 사건 종결을 승인한다.',
-        '2020-09-08 11:00', inc.incident_id, inc.qa_id, inc.qa_id);
+        '2026-09-08 11:00', inc.incident_id, inc.qa_id, inc.qa_id);
 END
 $closed$;
 
@@ -654,6 +661,13 @@ SELECT h.order_id, m.step_no, m.process_id, m.yield_lower_limit, m.yield_upper_l
 FROM history h JOIN mo_step m ON m.order_id = h.base_order;
 INSERT INTO batch_record (order_id, recorder_id, mfg_date, batch_yield)
 SELECT order_id, :engineer_id, end_at::date, round(yield_pct, 2) FROM history ORDER BY order_id;
+-- 과거 배치도 기준 배치와 같은 주성분 로트를 쓴다 (배치 카드의 원료 번호·같은 로트 평균)
+INSERT INTO br_material_usage (record_id, material_lot_no, material_id)
+SELECT r.record_id, u.material_lot_no, u.material_id
+FROM history h JOIN batch_record r ON r.order_id = h.order_id
+JOIN batch_record base ON base.order_id = h.base_order
+JOIN br_material_usage u ON u.record_id = base.record_id
+ORDER BY r.record_id;
 INSERT INTO br_step (order_id, step_no, operator_id, verifier_id, work_desc, actual_output, yield_pct,
                      work_start, work_end, yield_basis_qty, yield_basis_unit, yield_basis_type)
 SELECT order_id, 3, :engineer_id, :qa_id, '타정 및 외관 선별 (합성 이력)', round(batch_size * yield_pct / 100),
@@ -710,6 +724,42 @@ JOIN (SELECT order_id, ipc_item_id, avg(measured_value) AS avg_value
   ON a.order_id = h.base_order
 JOIN ipc_item i ON i.ipc_item_id = a.ipc_item_id
 CROSS JOIN LATERAL (SELECT pg_temp.noise(h.batch_no || i.item_code) AS v) n;
+
+-- ── 운영 중 캠페인 920013의 예정 배치 851~861 ─────────────────────────────────
+-- 캠페인은 850~861 12배치다. 예정 배치는 제조지시와 공정 기준만 있고 작업 기록이 없다 (수율 대시보드 '예정').
+-- 851·852는 시연 API가 같은 CSV로 기록을 채우므로 배치 크기·하한을 API와 같은 규칙으로 CSV에서 계산한다.
+-- 853~861은 850의 배치 크기·하한을 따른다. 지시일은 모두 850 지시일 + (번호 − 850)일이다 (시연 API는 바꾸지 않는다).
+CREATE TEMP TABLE planned ON COMMIT DROP AS
+WITH demo AS (
+    SELECT DISTINCT ON (batch) batch, (raw->>'produced')::numeric::integer + (raw->>'waste')::numeric::integer AS batch_size
+    FROM trace WHERE code = '13' AND batch IN ('851','852') AND record_type = 'tableting'
+    ORDER BY batch, (raw->>'sample_seq')::integer DESC
+), sized AS (
+    SELECT d.batch AS batch_no, d.batch_size, pg_temp.num(p.raw->>'approved_yield_lower_pct') AS lower_limit
+    FROM demo d JOIN trace p ON p.batch = d.batch AND p.record_type = 'production'
+    UNION ALL
+    SELECT g::text, b.batch_size, b.lower_limit
+    FROM batch b CROSS JOIN generate_series(853, 861) g WHERE b.batch = '850'
+)
+SELECT s.batch_no, s.batch_size, b.first_at::date - 1 + (s.batch_no::integer - 850) AS instructed_date, s.lower_limit
+FROM sized s CROSS JOIN batch b WHERE b.batch = '850';
+
+WITH orders AS (
+    INSERT INTO manufacturing_order
+        (batch_no, campaign_id, ps_id, batch_size, batch_size_unit, source_type, instructor_id, instructed_date,
+         engineer_id, qa_id)
+    SELECT p.batch_no, o.campaign_id, o.ps_id, p.batch_size, o.batch_size_unit, o.source_type, o.instructor_id,
+           p.instructed_date, o.engineer_id, o.qa_id
+    FROM planned p CROSS JOIN manufacturing_order o
+    WHERE o.batch_no = '850'
+    ORDER BY p.batch_no::integer
+    RETURNING batch_no, order_id
+)
+INSERT INTO mo_step (order_id, step_no, process_id, yield_lower_limit, yield_upper_limit)
+SELECT o.order_id, m.step_no, m.process_id, p.lower_limit, m.yield_upper_limit
+FROM orders o JOIN planned p USING (batch_no)
+CROSS JOIN mo_step m
+WHERE m.order_id = (SELECT order_id FROM manufacturing_order WHERE batch_no = '850');
 
 COMMIT;
 

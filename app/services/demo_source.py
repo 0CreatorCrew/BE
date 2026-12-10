@@ -2,15 +2,17 @@
 
 `data/dump.sql`이 CSV로 배치 기록을 만드는 규칙과 같다 (`tests/db/test_demo.py`가 대조한다).
 CSV의 값은 버리지 않는다. 숫자 칸이 없는 열도 IPC 상세(`result_text`)에 행 전체로 남는다.
+시연 API는 일시만 적재 시각 기준으로 옮긴다 (`shift_trace`). 간격과 그 밖의 값은 그대로다.
 """
 
 import csv
 import json
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from itertools import groupby, pairwise
+from math import ceil
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +48,12 @@ CONTAINER_ITEMS = {
     "powder_container_wait": "wait_min",
 }
 """용기별 투입 IPC 항목 → CSV 열."""
+
+DATE_COLUMNS = ("timestamp", "moisture_sample_at", "feed_until")
+"""CSV의 일시 열 (`DDMMYYYY HH:MM`). 시각을 옮길 때 IPC 상세의 값도 같이 옮긴다."""
+DATE_FORMAT = "%d%m%Y %H:%M"
+TRIAL_PREFIX = "powder_trial_"
+"""개방·밀폐 비교시험 IPC 항목."""
 
 MAIN_RUN_SAMPLES = 60
 """이만큼(10분) 이어진 첫 가동 구간부터 본생산이고, 그 전이 셋업이다."""
@@ -145,6 +153,44 @@ def read_trace(batch_no: str, *, with_trial: bool, path: Path = TRACE_FILE) -> D
     )
 
 
+def shift_trace(trace: DemoTrace, end_at: datetime) -> DemoTrace:
+    """타정 종료가 `end_at`이 되도록 모든 일시를 같은 만큼 옮긴 새 trace (간격·값은 그대로).
+
+    비교시험은 원래 일탈 배치가 끝난 다음 날 한 시험이라 같은 만큼 옮기면 `end_at` 뒤가 된다.
+    시험 시각(시:분)은 그대로 두고 `end_at` 이전이 될 때까지 하루씩 앞당긴다."""
+    delta = end_at - trace.last_at
+    trials = [r["tested_at"] + delta for r in trace.ipc if r["item_code"].startswith(TRIAL_PREFIX)]
+    late = max(trials, default=end_at) - end_at
+    days_back = max(0, ceil(late / timedelta(days=1)))
+    trial_delta = delta - timedelta(days=days_back)
+
+    def moved(row: dict[str, Any]) -> dict[str, Any]:
+        by = trial_delta if row["item_code"].startswith(TRIAL_PREFIX) else delta
+        return {
+            **row,
+            "tested_at": row["tested_at"] + by,
+            "result_text": _shift_detail(row["result_text"], by),
+        }
+
+    return replace(
+        trace,
+        first_at=trace.first_at + delta,
+        last_at=end_at,
+        rejected_samples=[(at + delta, qty) for at, qty in trace.rejected_samples],
+        logs=[{**log, "observed_at": log["observed_at"] + delta} for log in trace.logs],
+        ipc=[moved(row) for row in trace.ipc],
+    )
+
+
+def _shift_detail(detail: str, delta: timedelta) -> str:
+    """IPC 상세(CSV 행)의 일시 열을 옮긴다."""
+    row = json.loads(detail)
+    for column in DATE_COLUMNS:
+        if row.get(column):
+            row[column] = (_at(row[column]) + delta).strftime(DATE_FORMAT)
+    return _detail(row)
+
+
 def _rows(path: Path) -> Iterator[Row]:
     with path.open(encoding="utf-8-sig", newline="") as file:
         for row in csv.DictReader(file, delimiter=";"):
@@ -161,7 +207,7 @@ def _days(start: date, end: date) -> Iterator[date]:
 
 
 def _at(value: str | None) -> datetime:
-    return datetime.strptime(value or "", "%d%m%Y %H:%M")
+    return datetime.strptime(value or "", DATE_FORMAT)
 
 
 def _number(value: str | None) -> Decimal | None:
