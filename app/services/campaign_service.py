@@ -127,7 +127,7 @@ def _history_campaign(rows: Sequence[Mapping[str, Any]]) -> HistoryCampaign:
         status=rows[0]["campaign_status"],
         yield_lower_limit=limits[-1] if limits else None,
         batch_count=len(rows),
-        batches=[HistoryBatch.model_validate(r) for r in rows],
+        batches=[HistoryBatch(**r, state=batch_state(r)) for r in rows],
     )
 
 

@@ -307,6 +307,57 @@ async def test_history_splits_past_batches_into_previous_campaign(
         assert got == campaigns
 
 
+async def test_history_batches_have_state(
+    client: AsyncClient, seed_db: SeedDb, seed_database: Database
+) -> None:
+    """과거 이력의 배치에도 상태·사건이 있다 ('상태 기록 없음'이 나오지 않는다).
+    851(열린 사건) 조치 필요, 852·850 정상, 717 종결. 예정 배치는 완료 전이라 나오지 않는다."""
+    seed_db.load()
+    await _login(client, "pro")
+    await _load_demo(client, "851")
+    await _load_demo(client, "852")
+    states = {}
+    for code in ("13", "17"):
+        body = await _ok(client, "GET", f"/campaigns/history?product_code={code}&period=all")
+        for campaign in body["campaigns"]:
+            for b in campaign["batches"]:
+                states[b["batch_no"]] = (b["state"], b["incident_id"] is not None)
+    assert states["851"] == ("조치 필요", True)
+    assert states["852"] == ("정상", False)
+    assert states["850"] == ("정상", False)
+    assert states["717"] == ("종결", True)
+    assert not set(PLANNED[2:]) & states.keys()
+    assert {s for s, _ in states.values()} == {"조치 필요", "정상", "종결"}
+
+
+async def test_demo_batch_cards_show_tableting(
+    client: AsyncClient, seed_db: SeedDb, seed_database: Database
+) -> None:
+    """850·851·852 카드는 타정을 보여 주고 대시보드 칸이 모두 채워진다.
+    과거 배치 카드에도 원료 번호가 있다. 예정 배치 카드는 지금 볼 공정이 없다."""
+    seed_db.load()
+    await _login(client, "pro")
+    await _load_demo(client, "851")
+    await _load_demo(client, "852")
+    for batch_no in ("850", "851", "852"):
+        card = await _ok(client, "GET", f"/batches/{batch_no}/card")
+        current = card["current"]
+        assert current["process_name"] == "타정", batch_no
+        filled = {k: v for k, v in current.items() if k not in ("shortfall_pct", "excess_pct")}
+        assert None not in filled.values(), (batch_no, filled)
+        assert current["equipment"] == ["TP-01 회전식 타정기"]
+        assert current["material_lots"] == ["AP13-2610-001"]
+        assert [s["process_name"] for s in card["steps"] if s["is_current"]] == ["타정"]
+        rows = card["lot_comparison"]["rows"]
+        assert rows and all(r["average"] is not None for r in rows), batch_no
+        assert rows[0]["n_used"] >= 13
+
+    past = await _ok(client, "GET", "/batches/849/card")
+    assert past["current"]["material_lots"] == ["AP13-2610-001"]
+    planned = await _ok(client, "GET", "/batches/853/card")
+    assert (planned["current"], {s["state"] for s in planned["steps"]}) == (None, {"수행 전"})
+
+
 async def test_851_card_compares_with_same_lot_average(
     client: AsyncClient, seed_db: SeedDb, seed_database: Database
 ) -> None:
