@@ -8,57 +8,6 @@
 
 타정 수율 일탈이 감지되면 발생보고서, 근본원인 분석(RCA), 시정·예방조치(CAPA), 유효성 평가, 완료보고서까지 이어지는 업무를 처리하는 API 서버입니다. 보고서 초안은 Agent가 쓰고, 승인은 공정 엔지니어와 품질 담당자가 합니다.
 
-## 배경
-
-수율 일탈 하나를 종결하려면 보고서 5종을 순서대로 쓰고 승인받아야 합니다. 원인을 찾을 때는 배치 기록과 과거 배치를 비교해야 하고, 조치를 세울 때는 KGMP와 사내 SOP를 근거로 대야 합니다. 이 서버는 감지부터 종결까지의 상태를 한곳에서 관리합니다. 분석과 초안은 Agent가 쓰고, 담당자는 그것을 검토해 승인합니다. Agent가 단 근거는 서버가 실제 도구 호출 결과와 대조합니다.
-
-### 전체 프로젝트에서의 위치
-
-| 저장소 | 맡은 일 |
-|---|---|
-| [AI](https://github.com/0CreatorCrew/AI) | 근거 문서(KGMP·SOP) Qdrant 적재, CAPA 검토 노트북 |
-| **BE (이 저장소)** | **일탈·RCA·CAPA 업무 API와 Agent, 알림, 물어보기** |
-| [FE](https://github.com/0CreatorCrew/FE) | 수율 대시보드와 보고서 검토 화면 |
-
-## Overview
-
-시연 배치를 적재하면 수율을 판정해, 일탈이면 사건과 발생보고서 초안을 만들고 담당자에게 알립니다. 이후 단계는 사람이 승인할 때마다 다음 Agent가 자동으로 시작합니다.
-
-```mermaid
-flowchart LR
-  D[수율 일탈 감지] --> I[발생보고서 초안]
-  I --> A1{공정 엔지니어 승인}
-  A1 --> R[RCA Agent]
-  R --> A2{RCA 작성 완료 · QA 승인}
-  A2 --> C[CAPA Agent: CA·PA 초안]
-  C --> A3{QA 승인: 조치 시작}
-  A3 --> X[조치 수행 기록]
-  X --> E[유효성 평가 초안]
-  E --> A4{QA 승인: 유효성 평가 · CAPA 보고서}
-  A4 --> Z[완료보고서]
-  Z --> A5{QA 승인: 종결}
-```
-
-| 용어 | 뜻 |
-|---|---|
-| 사건 (incident) | 배치 하나의 수율 일탈. 보고서 5종이 사건 하나에 묶입니다 |
-| 발생보고서 | 일탈 사실과 범위를 적는 첫 보고서 |
-| RCA | 근본원인 분석. 6M 가설을 세우고 가설마다 5 Why로 원인을 좇습니다 |
-| CA·PA | 시정조치(원인 제거)·예방조치(다른 대상에 미리 적용) |
-| 유효성 평가 | 조치 후 배치의 수율로 조치가 효과 있었는지 판정 |
-| 공정 엔지니어 (`pro`) · 품질 담당자 (`qa`) | 시연 계정. 발생보고서와 RCA 작성은 공정 엔지니어, 나머지 승인은 품질 담당자가 합니다 |
-
-## Features
-
-- 수율 일탈 알림: 감지 결과를 받으면 배치 담당자에게 알림을 저장하고 SSE로 보냅니다. 같은 배치·공정·유형은 다시 만들지 않습니다.
-- RCA Agent: 자료 수집, 6M 가설, 가설별 5 Why, 수율과의 통계 관계(Spearman·Mann-Whitney, Holm 보정), 원인 묶기, 우선순위의 6단계로 분석합니다. 진행 상황은 SSE로 볼 수 있습니다.
-- 근거 검증: 5 Why와 CA·PA의 근거는 이번 실행에서 성공한 도구 호출만 인정합니다. 확인된 근거가 없으면 `추정`으로, 입력에 없는 수치는 "Agent 제안 수치"로 표시합니다.
-- CAPA Agent: 채택 원인(R1, R2 …)마다 CA·PA 초안과 유효성 평가 계획을 씁니다. 근거는 사내 SOP를 먼저, KGMP를 보강용으로 검색합니다.
-- 유효성 평가: 조치가 모두 수행되면 조치 후 배치로 초안을 씁니다. 판정(유효·미흡·판단 보류)은 규칙으로 정하고 LLM은 설명만 씁니다.
-- 물어보기 (Chat): 배치 값 조회, 배치 비교, 통계, KGMP·SOP 질문, 과거 사건의 원인과 조치를 한 대화에서 묻습니다. 답은 SSE로 나옵니다.
-- 보고서 권한: 저장과 승인은 그 사건의 담당 공정 엔지니어와 품질 담당자만 할 수 있습니다.
-- 수율 대시보드: 운영 중인 캠페인의 배치별 수율, 배치 카드(공정별 상태, 같은 주성분 로트 평균과의 비교)를 돌려줍니다.
-
 ## 처음 쓰는 순서
 
 1. [실행](#실행) 0~4번으로 DB, 서버, 시연 데이터를 준비합니다.
@@ -66,123 +15,6 @@ flowchart LR
 3. [스크립트 결과](#스크립트-결과-읽기)에서 검사 결과와 산출물을 봅니다.
 4. [Swagger 진행](#swagger에서-직접-진행)에서 같은 흐름을 Swagger로 한 단계씩 해 봅니다.
 5. 화면을 만든다면 [API](#api) 목록을 보고 [docs/API.md](docs/API.md)에서 자세한 동작을 확인합니다.
-
-## Tech Stack
-
-| 구분 | 사용 기술 |
-|---|---|
-| API | FastAPI, Uvicorn, Pydantic |
-| Agent | LangGraph, LangChain OpenAI (모델은 `DEFAULT_MODEL`로 지정) |
-| DB | PostgreSQL 18, SQLAlchemy (async), psycopg |
-| 대화 메모리 | LangGraph checkpointer (`memory` 또는 `postgres`) |
-| Vector DB | Qdrant (별칭 `capa_kgmp`·`capa_sop`·`capa_reason`) |
-| Embedding | `intfloat/multilingual-e5-small`, ONNX Runtime (CPU) |
-| 통계 | SciPy, scikit-learn, SHAP |
-| 인증 | 세션 쿠키, Argon2id 비밀번호 해시 |
-| 추적 (선택) | LangSmith |
-| 배포 | Docker, Kubernetes(EKS), RDS |
-| 환경 관리 | uv, Python 3.12 |
-
-## Architecture
-
-```mermaid
-flowchart TD
-  FE[FE / Swagger] --> API[api: 라우터·인증·SSE]
-  API --> SV[services: 업무 규칙·상태 전이]
-  SV --> RP[repositories: DB 쿼리]
-  RP --> PG[(PostgreSQL)]
-  SV --> AG[agents: RCA · CAPA · Chat]
-  AG --> TL[tools: 배치 조회·통계·과거 사례·문서 검색]
-  TL --> QD[(Qdrant)]
-  AG --> LLM[OpenAI]
-  AG --> CK[(checkpointer)]
-```
-
-요청은 `api` → `services` → `repositories` 순서로만 내려갑니다. Agent는 `services`가 시작하고, RCA·CAPA는 백그라운드로 돌면서 진행 상태를 DB에 남깁니다.
-
-| Agent | 흐름 |
-|---|---|
-| RCA | `gather → hypothesize → five_why(가설마다) → relate → consolidate → prioritize → draft` |
-| CAPA | 원인 × 조치 유형마다 `write(초안) → write(평가 계획) → 조치 대기 → write(유효성 평가)`. 각 `write`는 검색·작성·검증을 최대 3번 반복합니다 |
-| Chat | `understand → resolve → agent ⇄ tools → respond → finalize → compact` |
-
-그래프와 검증 규칙은 [AGENTS.md](AGENTS.md#agents--langgraph)에 자세히 있습니다.
-
-## 업무 단계와 권한
-
-사건의 진행 상태는 하나(`incident_report.status`)로 관리합니다. 저장과 승인은 역할만 맞아서는 안 되고, **그 배치의 담당자**여야 합니다.
-
-| 할 일 | 누가 | 할 수 있는 상태 | 다음 상태 | 이어서 자동으로 |
-|---|---|---|---|---|
-| 발생보고서 승인 | 공정 엔지니어 | `발생보고서 작성 중`·`발생보고서 확인 중` | `RCA 진행 중` | RCA Agent 시작. 끝나면 `RCA 보고서 작성 중` |
-| RCA 보고서 작성 완료 | 공정 엔지니어 | `RCA 보고서 작성 중` | `RCA 보고서 검토 중` | |
-| RCA 보고서 승인 | 품질 담당자 | `RCA 보고서 검토 중` | `CAPA 보고서 작성 중` | CAPA Agent가 CA·PA 초안 작성 |
-| CAPA 분석 승인 | 품질 담당자 | `CAPA 보고서 작성 중` | `CAPA 진행 중` | 조치가 모두 수행되면 유효성 평가 초안 작성 |
-| 유효성 평가 승인 | 품질 담당자 | `CAPA 진행 중` | `완료보고서 작성 중` | 완료보고서 초안 생성 |
-| CAPA 보고서 승인 | 품질 담당자 | `완료보고서 작성 중` | 그대로 | |
-| 완료보고서 승인 | 품질 담당자 | `완료보고서 작성 중` | `완료` | 종결. 이후 모든 보고서는 읽기 전용 |
-
-- 완료보고서는 CAPA 보고서를 먼저 승인해야 승인할 수 있습니다.
-- 필수 칸이 비어 있으면 승인할 수 없습니다 (422, 빈 칸은 `missing_fields`).
-- RCA가 실패하면 상태는 `RCA 진행 중`에 머뭅니다. 발생보고서 승인을 다시 호출하면 RCA만 다시 시작합니다.
-
-## API
-
-전체 목록은 Swagger(<http://localhost:8000/docs>), 자세한 동작과 예시는 [docs/API.md](docs/API.md)에 있습니다. 모든 경로 앞에 `/api/v1`이 붙습니다.
-
-| 경로 | 하는 일 |
-|---|---|
-| `/auth` | 로그인·로그아웃 |
-| `/campaigns` · `/batches` | 수율 대시보드, 과거 이력 |
-| `/incidents` | 사건 목록, 발생보고서 |
-| `/rca` | 근본원인 분석, RCA 보고서 |
-| `/capa` | CAPA 보고서, 유효성 평가 |
-| `/completion` | 완료보고서, 사건 종결 |
-| `/notifications` | 알림 |
-| `/chat` | 물어보기 |
-| `/demo` | 시연 배치 적재·조치 수행 (local·dev) |
-
-## Directory Structure
-
-```
-app/
-├── main.py              # 앱 생성, 라우터 등록, lifespan (DB·Qdrant·임베딩 준비)
-├── core/                # 설정, 예외, LLM·임베딩, 통계(stats/), 로깅
-├── api/                 # 라우터, 의존성, 오류 매핑, SSE 형식
-│   ├── health.py        # GET /health
-│   └── v1/
-│       ├── auth.py      # 로그인·로그아웃·내 정보
-│       ├── incidents.py # 사건 목록·발생보고서
-│       ├── rca.py       # RCA 실행·진행·보고서
-│       ├── capa.py      # CAPA 보고서·조치 기록·유효성 평가
-│       ├── capa_agent.py   # CAPA Agent 다시 시작
-│       ├── completion.py   # 완료보고서·종결
-│       ├── notifications.py
-│       ├── chat.py      # 물어보기
-│       ├── campaigns.py # 대시보드 그래프
-│       ├── batches.py   # 대시보드 배치 카드
-│       ├── demo.py      # 시연 배치 적재·조치 수행 (local·dev)
-│       ├── agents.py
-│       └── products.py
-├── services/            # 업무 로직
-├── agents/              # rca/, capa/, chat/, tools/, 대화 메모리
-├── repositories/        # DB·Qdrant 쿼리
-├── models/              # ORM 모델 48개 (data/schema.sql을 따름)
-├── schemas/             # 요청/응답 DTO
-└── db/                  # DB 엔진·세션, Qdrant 클라이언트
-data/
-├── schema.sql           # PostgreSQL DDL 정본
-├── dump.sql             # 시연 데이터
-└── csv/                 # 시연 배치 원본
-docs/API.md              # API별 동작
-scripts/demo_scenario.py # 시연 순서 자동 실행
-k8s/                     # 배포 매니페스트
-tests/                   # 단위·Agent·통계·벡터 검색·DB 통합 테스트, load/ (k6 부하 테스트)
-compose.yaml             # 로컬 postgres:18, seed
-Dockerfile
-openapi.json
-AGENTS.md                # 코드 규칙, Agent 그래프, 상태 전이
-```
 
 ## 실행
 
@@ -209,7 +41,7 @@ cp .env.example .env
 | `POSTGRES_USER`·`POSTGRES_PASSWORD`·`POSTGRES_DB` | `docker compose`가 실행되지 않음. 서버는 뜨지만 DB를 쓰는 API가 503, `/health`는 `database: not_configured` | DB 접속. 로컬은 아무 값이나 넣습니다 |
 | `OPENAI_API_KEY` | 서버는 뜨지만 RCA·CAPA·물어보기가 실패 | LLM |
 | `QDRANT_URL`·`QDRANT_API_KEY` | 서버는 뜨지만 CAPA 문서 근거와 물어보기의 KGMP·SOP 답이 비어 있음 (Agent의 문서 검색이 실패) | 값을 넣으면 서버가 이미 적재된 KGMP·SOP·논문을 읽어 와 CAPA 보고서의 문서 근거와 물어보기 답에 보여 줍니다. 읽기만 하므로 Qdrant를 따로 띄우거나 문서를 적재할 필요는 없습니다 |
-| `SEED_ENGINEER_PWD_HASH`·`SEED_QA_PWD_HASH` | 시연 데이터 적재가 오류로 중단됨 | 값을 넣으면 그 해시의 비밀번호로 `pro`·`qa`에 로그인됩니다. 해시는 [실행 4](#4-시연-데이터-적재)의 명령으로 만들고 작은따옴표로 감싸 넣습니다 |
+| `SEED_ENGINEER_PWD_HASH`·`SEED_QA_PWD_HASH` | 시연 데이터 적재가 오류로 중단됨 | 시연 계정의 비밀번호 해시. [실행 4](#4-시연-데이터-적재)에서 만듭니다 |
 | `SESSION_SECRET` | 로컬은 재시작할 때마다 다시 로그인. dev·prod는 필수 | 세션 서명 키 (무작위 32자 이상, 모든 워커에 같은 값) |
 
 <details>
@@ -225,7 +57,7 @@ cp .env.example .env
 | `RCA_*`·`CAPA_*`·`CHAT_*` | | 도구 호출 한도, 동시 실행 수, 실행 시간 제한, 대화 요약 기준 |
 | `NOTIFICATION_POLL_SECONDS`·`INCIDENT_POLL_SECONDS` | | SSE 갱신 주기 |
 | `QDRANT_COLLECTION_*`·`*_SEARCH_MIN_SCORE` | `capa_kgmp`·`capa_sop`·`capa_reason` | 검색할 별칭과 최소 유사도 |
-| `EMBEDDING_*` | | 임베딩 모델 위치와 스레드 수. 첫 기동 때 모델(약 470MB)을 내려받습니다 |
+| `EMBEDDING_*` | | 임베딩 모델 위치와 스레드 수 |
 | `LANGSMITH_*` | | [LangSmith 추적](#5-langsmith-추적-선택) |
 | `POSTGRES_HOST`·`POSTGRES_PORT`·`POSTGRES_SSLMODE` | `localhost`·`5432` | 배포 환경은 RDS 엔드포인트와 `require` |
 
@@ -303,29 +135,12 @@ LANGSMITH_API_KEY=lsv2_...
 DEMO_PRO_PASSWORD=<pro 비밀번호> DEMO_QA_PASSWORD=<qa 비밀번호> uv run python scripts/demo_scenario.py
 ```
 
-스크립트는 `pro`와 `qa`로 따로 로그인한 세션 두 개로 아래 순서대로 API를 부르고, 단계마다 경과 시간과 단계 이름을 한 줄씩 출력합니다. Agent가 일하는 3·6·9단계에서는 5초마다 상태를 조회합니다. 응답 코드가 예상과 다르거나 대기 시간을 넘기면 그 자리에서 멈추고 `중단` 줄을 출력합니다.
+각 단계의 호출과 결과는 [Swagger 진행](#swagger에서-직접-진행) 표와 같습니다. 다른 점은 다음과 같습니다.
 
-| 단계 | 세션 | 호출 | 다음으로 넘어가는 조건 | 남기는 파일 | Swagger 표 번호 |
-|---|---|---|---|---|---|
-| 0 | `pro`·`qa` | `POST /auth/login` | 둘 다 204 | | 1·9 |
-| 1 | `pro` | `DELETE /demo/batches/851` → `POST /demo/batches/851` | 적재 201, 응답의 `incident_id`를 이후 `{id}`로 사용 | `load.json` | 2 |
-| 2 | `pro` | `POST /incidents/{id}/approve` | 202, `rca_error` 없음 (RCA 시작) | | 4 |
-| 3 | `pro` | `GET /rca/{id}`를 5초마다. 결과가 없으면 `GET /incidents/{id}/report`로 실패 확인 | `run.status`가 `done`. RCA가 실패·취소됐거나 `--rca-timeout`을 넘으면 중단 | `rca.json` | 5·6 |
-| 4 | `pro` | `POST /rca/{id}/report/submit` | 200 | `rca_report.json` | 8 |
-| 5 | `qa` | `POST /rca/{id}/report/approve` | 200 (CAPA Agent 시작) | | 9 |
-| 6 | `qa` | `GET /capa/{id}`를 5초마다 | 보고서의 조치 계획이 채워짐 (그 전에는 404). `--capa-timeout` 넘으면 중단 | `capa.json` | 10 |
-| 7 | `qa` | `POST /capa/{id}/approve` | 200 (조치 수행 대기) | | 11 |
-| 8 | `pro` | `POST /demo/capa/{id}/actions` | 200. CA·PA 완료, 852 적재, 유효성 평가 시작 | `actions_performed.json` | 12 |
-| 9 | `qa` | `GET /capa/{id}/effectiveness`를 5초마다 | Agent가 끝나고 빈 칸이 평가 의견 하나만 남음. `--eval-timeout` 넘으면 중단 | `effectiveness_draft.json` | 13 |
-| 10 | `qa` | `PATCH /capa/{id}/effectiveness` → `POST …/effectiveness/approve` | 200 | `effectiveness.json` | 14 |
-| 11 | `qa` | `POST /capa/{id}/report/approve` | 200 | `capa_final.json` | 15 |
-| 12 | `qa` | `PATCH /completion/{id}` → `POST /completion/{id}/approve` | 200, 사건 `완료` | `completion.json` | 17·18 |
-| 13 | `pro`·`qa` | `GET /notifications?limit=100` | 851 사건 알림만 모음 | `notifications_pro.json`·`notifications_qa.json` | |
-| 14 | | 검사 | 저장된 JSON으로 판정, 결과 출력 | `checks.json`·`timeline.json` | |
-
-- 1단계에서 851(과 852)을 지우므로, Swagger로 진행하던 시연 데이터는 사라집니다. `dump.sql`로 넣은 데이터는 남습니다.
-- 852는 따로 적재하지 않습니다. 8단계의 조치 수행 호출이 852를 적재하는지 확인하기 위해서입니다.
-- 10·12단계에서 넣는 평가 의견과 완료보고서 값은 스크립트에 고정되어 있어 Swagger 표의 예시 문구와 다릅니다.
+- `pro`와 `qa`로 동시에 로그인해 두고, Agent가 일하는 동안 5초마다 상태를 조회합니다. 오류가 나거나 대기 시간을 넘기면 멈추고 `중단` 줄을 출력합니다.
+- 시작할 때 851(과 852)을 지웁니다. 자세한 범위는 [다시 시작하기](#다시-시작하기)를 봅니다.
+- 평가 의견과 완료보고서에 넣는 문구는 스크립트에 고정되어 있습니다.
+- 3·7·16번(보고서 확인, 과거 사례 질문)은 하지 않습니다.
 
 | 옵션 | 기본값 | 설명 |
 |---|---|---|
@@ -368,16 +183,11 @@ uv run python scripts/demo_scenario.py --out /tmp/run1 --rca-timeout 900
 | `pro`·`qa` '조치 수행·유효성 평가 완료' 알림 1건 | 각자 1건 | `notifications_pro.json`·`notifications_qa.json` |
 | `pro` 알림 8건, `qa` 알림 4건 | 851 사건 알림 수 | `notifications_*.json` |
 
-산출물 폴더에는 위 흐름 표의 파일과 아래 두 파일이 남습니다. 프롬프트를 바꾸기 전과 후에 한 번씩 실행해 같은 이름의 파일을 비교하면 달라진 점을 볼 수 있습니다.
-
-| 파일 | 내용 |
-|---|---|
-| `timeline.json` | 화면에 나온 단계별 경과 시간 |
-| `checks.json` | 검사 결과 |
+산출물 폴더에는 위 표의 파일과 `timeline.json`(단계별 경과 시간), `checks.json`(검사 결과)이 남습니다. 프롬프트를 바꾸기 전과 후에 한 번씩 실행해 같은 이름의 파일을 비교하면 달라진 점을 볼 수 있습니다.
 
 ### Swagger에서 직접 진행
 
-스크립트가 통과했다면 Swagger(<http://localhost:8000/docs>)에서 같은 흐름을 한 단계씩 해 봅니다. 화면을 만들거나 시연을 리허설할 때 이 순서를 따릅니다. 3·7·16번(보고서 확인, 과거 사례 질문)은 스크립트가 하지 않으므로 여기서만 볼 수 있습니다.
+스크립트가 통과했다면 Swagger(<http://localhost:8000/docs>)에서 같은 흐름을 한 단계씩 해 봅니다. 화면을 만들거나 시연을 리허설할 때 이 순서를 따릅니다.
 
 먼저 [다시 시작하기](#다시-시작하기)대로 851을 지웁니다.
 
@@ -401,11 +211,11 @@ uv run python scripts/demo_scenario.py --out /tmp/run1 --rca-timeout 900
 | 11 | `qa` | CAPA 분석 승인 (조치 시작) | `POST /api/v1/capa/{id}/approve` | 없음 | `CAPA 진행 중` (조치 수행 대기), `pro`에게 `CAPA 분석 승인 완료` 알림 |
 | 12 | `pro` | 시정조치·예방조치 수행 → 조치 후 배치 생산 | `POST /api/v1/demo/capa/{id}/actions` | 없음 | 사건의 CA·PA 전부에 수행일·증빙·`완료`를 한 번에 기록하고, 조치 후 배치 852를 적재(`loaded_batch`, 수율 98.3%로 회복). `evaluation_started` = `true`, 852로 유효성 평가 초안 자동 시작 |
 | 13 | `qa` | 유효성 평가 알림 → 초안 확인 | `GET /api/v1/capa/{id}/effectiveness` | 없음 | `pro`·`qa`에게 `조치 수행·유효성 평가 완료` 알림. 852가 하한 95% 이상이고 평균이 94.002%보다 높아 종합 판정 초안 `효과적`. 사건은 `CAPA 진행 중` |
-| 14 | `qa` | 유효성 평가 저장·승인 | `PATCH /api/v1/capa/{id}/effectiveness` → `POST …/effectiveness/approve` | `{"review_opinion": "조치 후 852 수율 98.3% 회복, 재발 없음"}` | 사건 `완료보고서 작성 중`. 평가 의견·종합 판정이 비면 422 `missing_fields` |
+| 14 | `qa` | 유효성 평가 저장·승인 | `PATCH /api/v1/capa/{id}/effectiveness` → `POST …/effectiveness/approve` | `{"review_opinion": "조치 후 852 수율 98.3% 회복, 재발 없음"}` | 사건 `완료보고서 작성 중` |
 | 15 | `qa` | CAPA 보고서 승인 | `POST /api/v1/capa/{id}/report/approve` | 없음 | `pro`에게 `CAPA 보고서 승인 완료` 알림. 사건은 `완료보고서 작성 중` 그대로, 완료보고서 `can_approve` = true |
 | 16 | `qa` | 완료보고서 확인 | `GET /api/v1/completion/{id}` | 없음 | 유효성 평가 결과가 들어간 초안 (`CR-…`). 빈 필수 칸은 `missing_fields`(`final_disposition`·`qa_review_comment`) |
 | 17 | `qa` | 완료보고서 저장 | `PATCH /api/v1/completion/{id}` | `{"final_disposition": "출하 승인", "qa_review_comment": "조치 후 852 수율 98.3% 회복 확인"}` | `missing_fields` = `[]`. `final_disposition`은 `출하 승인`·`폐기`·`재가공` 중 하나 |
-| 18 | `qa` | 완료보고서 승인 | `POST /api/v1/completion/{id}/approve` | 없음 | `완료` (종결), `pro`에게 `완료보고서 승인 완료` 알림. 15번을 건너뛰었으면 409 `capa_report_pending`, 필수 칸이 비어 있으면 422 `missing_fields` |
+| 18 | `qa` | 완료보고서 승인 | `POST /api/v1/completion/{id}/approve` | 없음 | `완료` (종결), `pro`에게 `완료보고서 승인 완료` 알림 |
 
 끝나면 851 알림은 `pro` 8건(수율 일탈 + 진행 알림 7종), `qa` 4건(수율 일탈 + Agent 작업 완료 3종)입니다.
 
@@ -428,19 +238,188 @@ uv run python scripts/demo_scenario.py --out /tmp/run1 --rca-timeout 900
 
 실패한 요청의 서버 로그는 [로그](#로그)의 `X-Request-ID`로 찾습니다.
 
+## 배경
+
+수율 일탈 하나를 종결하려면 보고서 5종을 순서대로 쓰고 승인받아야 합니다. 원인을 찾을 때는 배치 기록과 과거 배치를 비교해야 하고, 조치를 세울 때는 KGMP와 사내 SOP를 근거로 대야 합니다. 이 서버는 감지부터 종결까지의 상태를 한곳에서 관리합니다.
+
+### 전체 프로젝트에서의 위치
+
+| 저장소 | 맡은 일 |
+|---|---|
+| [AI](https://github.com/0CreatorCrew/AI) | 근거 문서(KGMP·SOP) Qdrant 적재, CAPA 검토 노트북 |
+| **BE (이 저장소)** | **일탈·RCA·CAPA 업무 API와 Agent, 알림, 물어보기** |
+| [FE](https://github.com/0CreatorCrew/FE) | 수율 대시보드와 보고서 검토 화면 |
+
+## Overview
+
+시연 배치를 적재하면 수율을 판정해, 일탈이면 사건과 발생보고서 초안을 만들고 담당자에게 알립니다. 이후 단계는 사람이 승인할 때마다 다음 Agent가 자동으로 시작합니다.
+
+```mermaid
+flowchart LR
+  D[수율 일탈 감지] --> I[발생보고서 초안]
+  I --> A1{공정 엔지니어 승인}
+  A1 --> R[RCA Agent]
+  R --> A2{RCA 작성 완료 · QA 승인}
+  A2 --> C[CAPA Agent: CA·PA 초안]
+  C --> A3{QA 승인: 조치 시작}
+  A3 --> X[조치 수행 기록]
+  X --> E[유효성 평가 초안]
+  E --> A4{QA 승인: 유효성 평가 · CAPA 보고서}
+  A4 --> Z[완료보고서]
+  Z --> A5{QA 승인: 종결}
+```
+
+| 용어 | 뜻 |
+|---|---|
+| 사건 (incident) | 배치 하나의 수율 일탈. 보고서 5종이 사건 하나에 묶입니다 |
+| 발생보고서 | 일탈 사실과 범위를 적는 첫 보고서 |
+| RCA | 근본원인 분석. 6M 가설을 세우고 가설마다 5 Why로 원인을 좇습니다 |
+| CA·PA | 시정조치(원인 제거)·예방조치(다른 대상에 미리 적용) |
+| 유효성 평가 | 조치 후 배치의 수율로 조치가 효과 있었는지 판정 |
+| 공정 엔지니어 (`pro`) · 품질 담당자 (`qa`) | 시연 계정. 발생보고서와 RCA 작성은 공정 엔지니어, 나머지 승인은 품질 담당자가 합니다 |
+
+## Features
+
+- 수율 일탈 알림: 감지 결과를 받으면 배치 담당자에게 알림을 저장하고 SSE로 보냅니다. 같은 배치·공정·유형은 다시 만들지 않습니다.
+- RCA Agent: 6M 가설마다 5 Why로 원인을 좇고, 수율과의 통계 관계(Spearman·Mann-Whitney, Holm 보정)를 확인해 우선순위를 매깁니다. 진행 상황은 SSE로 볼 수 있습니다.
+- 근거 검증: 5 Why와 CA·PA의 근거는 이번 실행에서 성공한 도구 호출만 인정합니다. 확인된 근거가 없으면 `추정`으로, 입력에 없는 수치는 "Agent 제안 수치"로 표시합니다.
+- CAPA Agent: 채택 원인(R1, R2 …)마다 CA·PA 초안과 유효성 평가 계획을 씁니다. 근거는 사내 SOP를 먼저, KGMP를 보강용으로 검색합니다.
+- 유효성 평가: 조치가 모두 수행되면 조치 후 배치로 초안을 씁니다. 판정(유효·미흡·판단 보류)은 규칙으로 정하고 LLM은 설명만 씁니다.
+- 물어보기 (Chat): 배치 값 조회, 배치 비교, 통계, KGMP·SOP 질문, 과거 사건의 원인과 조치를 한 대화에서 묻습니다. 답은 SSE로 나옵니다.
+- 수율 대시보드: 운영 중인 캠페인의 배치별 수율, 배치 카드(공정별 상태, 같은 주성분 로트 평균과의 비교)를 돌려줍니다.
+
+## 업무 단계와 권한
+
+사건의 진행 상태는 하나(`incident_report.status`)로 관리합니다. 저장과 승인은 역할만 맞아서는 안 되고, **그 배치의 담당자**여야 합니다.
+
+| 할 일 | 누가 | 할 수 있는 상태 | 다음 상태 | 이어서 자동으로 |
+|---|---|---|---|---|
+| 발생보고서 승인 | 공정 엔지니어 | `발생보고서 작성 중`·`발생보고서 확인 중` | `RCA 진행 중` | RCA Agent 시작. 끝나면 `RCA 보고서 작성 중` |
+| RCA 보고서 작성 완료 | 공정 엔지니어 | `RCA 보고서 작성 중` | `RCA 보고서 검토 중` | |
+| RCA 보고서 승인 | 품질 담당자 | `RCA 보고서 검토 중` | `CAPA 보고서 작성 중` | CAPA Agent가 CA·PA 초안 작성 |
+| CAPA 분석 승인 | 품질 담당자 | `CAPA 보고서 작성 중` | `CAPA 진행 중` | 조치가 모두 수행되면 유효성 평가 초안 작성 |
+| 유효성 평가 승인 | 품질 담당자 | `CAPA 진행 중` | `완료보고서 작성 중` | 완료보고서 초안 생성 |
+| CAPA 보고서 승인 | 품질 담당자 | `완료보고서 작성 중` | 그대로 | |
+| 완료보고서 승인 | 품질 담당자 | `완료보고서 작성 중` | `완료` | 종결. 이후 모든 보고서는 읽기 전용 |
+
+- 완료보고서는 CAPA 보고서를 먼저 승인해야 승인할 수 있습니다.
+- 필수 칸이 비어 있으면 승인할 수 없습니다 (422, 빈 칸은 `missing_fields`).
+- RCA가 실패하면 상태는 `RCA 진행 중`에 머뭅니다. 발생보고서 승인을 다시 호출하면 RCA만 다시 시작합니다.
+
+## Architecture
+
+```mermaid
+flowchart TD
+  FE[FE / Swagger] --> API[api: 라우터·인증·SSE]
+  API --> SV[services: 업무 규칙·상태 전이]
+  SV --> RP[repositories: DB 쿼리]
+  RP --> PG[(PostgreSQL)]
+  SV --> AG[agents: RCA · CAPA · Chat]
+  AG --> TL[tools: 배치 조회·통계·과거 사례·문서 검색]
+  TL --> QD[(Qdrant)]
+  AG --> LLM[OpenAI]
+  AG --> CK[(checkpointer)]
+```
+
+요청은 `api` → `services` → `repositories` 순서로만 내려갑니다. Agent는 `services`가 시작하고, RCA·CAPA는 백그라운드로 돌면서 진행 상태를 DB에 남깁니다.
+
+| Agent | 흐름 |
+|---|---|
+| RCA | `gather → hypothesize → five_why(가설마다) → relate → consolidate → prioritize → draft` |
+| CAPA | 원인 × 조치 유형마다 `write(초안) → write(평가 계획) → 조치 대기 → write(유효성 평가)`. 각 `write`는 검색·작성·검증을 최대 3번 반복합니다 |
+| Chat | `understand → resolve → agent ⇄ tools → respond → finalize → compact` |
+
+그래프와 검증 규칙은 [AGENTS.md](AGENTS.md#agents--langgraph)에 자세히 있습니다.
+
+## Tech Stack
+
+| 구분 | 사용 기술 |
+|---|---|
+| API | FastAPI, Uvicorn, Pydantic |
+| Agent | LangGraph, LangChain OpenAI (모델은 `DEFAULT_MODEL`로 지정) |
+| DB | PostgreSQL 18, SQLAlchemy (async), psycopg |
+| 대화 메모리 | LangGraph checkpointer (`memory` 또는 `postgres`) |
+| Vector DB | Qdrant (별칭 `capa_kgmp`·`capa_sop`·`capa_reason`) |
+| Embedding | `intfloat/multilingual-e5-small`, ONNX Runtime (CPU) |
+| 통계 | SciPy, scikit-learn, SHAP |
+| 인증 | 세션 쿠키, Argon2id 비밀번호 해시 |
+| 추적 (선택) | LangSmith |
+| 배포 | Docker, Kubernetes(EKS), RDS |
+| 환경 관리 | uv, Python 3.12 |
+
+## API
+
+전체 목록은 Swagger(<http://localhost:8000/docs>), 자세한 동작과 예시는 [docs/API.md](docs/API.md)에 있습니다. 모든 경로 앞에 `/api/v1`이 붙습니다.
+
+| 경로 | 하는 일 |
+|---|---|
+| `/auth` | 로그인·로그아웃 |
+| `/campaigns` · `/batches` | 수율 대시보드, 과거 이력 |
+| `/incidents` | 사건 목록, 발생보고서 |
+| `/rca` | 근본원인 분석, RCA 보고서 |
+| `/capa` | CAPA 보고서, 유효성 평가 |
+| `/completion` | 완료보고서, 사건 종결 |
+| `/notifications` | 알림 |
+| `/chat` | 물어보기 |
+| `/demo` | 시연 배치 적재·조치 수행 (local·dev) |
+
+### 공통 규칙
+
+- **로그인**: 세션 쿠키를 쓰고 8시간 유지됩니다. 다른 주소의 프런트엔드는 `CORS_ORIGINS`에 등록하고, fetch에 `credentials: "include"`, EventSource에 `withCredentials: true`를 넣습니다.
+- **시각**: 모두 한국 시간이고 `+09:00`이 붙습니다.
+- **오류**: `detail`은 화면에 그대로 보여 줄 수 있는 한국어 문장입니다.
+
+| 코드 | 뜻 |
+|---|---|
+| 401 · 403 | 로그인 필요 · 역할이 다르거나 그 배치의 담당자가 아님 |
+| 404 | 없는 사건·보고서·대화 |
+| 409 | 지금 상태에서 할 수 없음 (원인은 `code`) |
+| 422 | 입력 오류(`errors`) 또는 필수 칸 누락(`missing_fields`) |
+
+### 실시간 (SSE)
+
+| 경로 | 받는 것 | 끝 |
+|---|---|---|
+| `GET /rca/{id}/events` | RCA 진행 상태 전체 | `[DONE]` |
+| `GET /notifications/events` | 새 알림 | 계속 (10분마다 자동 재연결) |
+| `GET /incidents/events` | 목록이 바뀌었다는 신호. 받으면 목록을 다시 조회 | 계속 (10분마다 자동 재연결) |
+| `POST /chat/threads/{thread_id}/messages` | 물어보기 답변 | `done` 또는 `error` |
+
+## Directory Structure
+
+```
+app/
+├── main.py              # 앱 생성, 라우터 등록, lifespan (DB·Qdrant·임베딩 준비)
+├── core/                # 설정, 예외, LLM·임베딩, 통계(stats/), 로깅
+├── api/                 # 라우터, 의존성, 오류 매핑, SSE 형식
+│   └── v1/              # 영역별 라우터
+├── services/            # 업무 로직
+├── agents/              # rca/, capa/, chat/, tools/, 대화 메모리
+├── repositories/        # DB·Qdrant 쿼리
+├── models/              # ORM 모델 48개 (data/schema.sql을 따름)
+├── schemas/             # 요청/응답 DTO
+└── db/                  # DB 엔진·세션, Qdrant 클라이언트
+data/
+├── schema.sql           # PostgreSQL DDL 정본
+├── dump.sql             # 시연 데이터
+└── csv/                 # 시연 배치 원본
+docs/API.md              # API별 동작
+scripts/demo_scenario.py # 시연 순서 자동 실행
+k8s/                     # 배포 매니페스트
+tests/                   # 단위·Agent·통계·벡터 검색·DB 통합 테스트, load/ (k6 부하 테스트)
+compose.yaml             # 로컬 postgres:18, seed
+Dockerfile
+openapi.json
+AGENTS.md                # 코드 규칙, Agent 그래프, 상태 전이
+```
+
 ## DB 관리
 
 스키마 정본은 [data/schema.sql](data/schema.sql)입니다 (ERDCloud [ERD261123](https://www.erdcloud.com/d/cw6cACeMK35PEp39Z) 기준). `ALTER` 스크립트는 두지 않고, 스키마가 바뀌면 DB를 다시 만듭니다.
 
-| 환경 | 적용 방법 |
-|---|---|
-| 로컬 | `docker compose up -d`. 빈 볼륨으로 처음 뜰 때 자동 적용 |
-| 로컬 재생성 | `docker compose down -v && docker compose up -d` (**데이터 삭제**) |
-| RDS | 아래 RDS 만들기 |
+로컬에서 다시 만들 때는 `docker compose down -v && docker compose up -d`(**데이터 삭제**), RDS는 [RDS 만들기](#rds-만들기)를 따릅니다.
 
 스키마를 바꿀 때는 ERDCloud → `data/schema.sql` → `app/models/` 순서로 고치고 `uv run pytest tests/db`로 SQL과 ORM이 맞는지 확인합니다.
-
-main에 병합하면 서버는 바로 배포되지만 DB 변경은 자동으로 적용되지 않습니다. 스키마가 바뀐 변경은 배포에 맞춰 RDS를 다시 만듭니다.
 
 ### 주요 테이블
 
@@ -456,8 +435,6 @@ main에 병합하면 서버는 바로 배포되지만 DB 변경은 자동으로 
 | 사람·알림·대화 | `people`, `notification`, `chat_thread` |
 
 ### RDS 만들기
-
-배포 환경변수: `POSTGRES_HOST`(RDS 엔드포인트), `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_SSLMODE=require`
 
 처음 만들 때는 2번부터 합니다. 로컬의 `data` 폴더에서 실행합니다.
 
@@ -487,7 +464,7 @@ psql -X -q -f dump.sql
 | 대화 메모리 | `postgres`. Pod 두 개가 같은 대화를 봅니다 |
 | 임베딩 모델 | 이미지에 포함되어 있어 시작할 때 내려받지 않습니다 |
 
-DB 스키마는 자동으로 바뀌지 않습니다. [DB 관리](#db-관리)를 봅니다.
+DB 스키마는 자동으로 바뀌지 않습니다. 스키마가 바뀐 변경은 배포에 맞춰 [RDS를 다시 만듭니다](#rds-만들기).
 
 ## 테스트
 
