@@ -104,9 +104,12 @@ uv run uvicorn app.main:app      # 서버 실행
 
 | 들어가는 배치 | 캠페인 | 내용 |
 |---|---|---|
-| 716·717·718 (제품 17) | 144 (종료) | 717은 발생부터 종결까지 끝난 일탈 사건 |
-| 850 (제품 13) | 920013 (운영 중) | 시연 배치 851·852의 비교 기준. 851·852도 이 캠페인에 들어간다 |
-| 704~715 (제품 17), 838~849 (제품 13) | 143, 920012 (종료) | RCA 통계 비교용 과거 배치 24개 (합성) |
+| 716·717·718 (제품 17) | 144 (종료) | 717은 발생부터 종결까지 끝난 일탈 사건 (2026년 8~9월) |
+| 850 (제품 13) | 920013 (운영 중) | 시연 배치 851·852의 비교 기준 |
+| 851~861 (제품 13) | 920013 (운영 중) | **예정 배치** — 제조지시·공정 기준만 있고 기록이 없다. 캠페인은 850~861 12배치. 851·852는 시연 API가 기록을 채운다 |
+| 704~715 (제품 17), 838~849 (제품 13) | 143, 920012 (종료) | RCA 통계 비교용 과거 배치 24개 (합성, 기준 배치와 같은 주성분 로트) |
+
+주성분 로트는 `AP13-2610-001`·`AP17-2607-001`(주성분 + 제품 코드 + 입고 연월 + 일련번호), 타정 설비는 `TP-01 회전식 타정기`입니다.
 
 3. 시연은 Swagger(<http://localhost:8000/docs>)에서 아래 순서로 진행합니다.
    알림의 `target.incident_id`·`target.report`(`incident`·`rca`·`capa`·`effectiveness`·`completion`)로 열 보고서 화면을 정합니다.
@@ -137,8 +140,11 @@ uv run uvicorn app.main:app      # 서버 실행
 
 끝나면 851 알림은 `pro` 8건(수율 일탈 + 진행 알림 7종), `qa` 4건(수율 일탈 + Agent 작업 완료 3종)입니다.
 
-**처음부터 다시 시연하기**: `DELETE /api/v1/demo/batches/851`. 851·852와 그 배치에서 생긴 알림·보고서를 모두 지우고
-실행 중인 RCA·CAPA도 멈춥니다. `dump.sql`로 넣은 데이터는 남습니다. 이어서 2번부터 다시 합니다.
+**처음부터 다시 시연하기**: `DELETE /api/v1/demo/batches/851`. 851·852의 기록과 그 배치에서 생긴 알림·보고서를 모두 지우고
+실행 중인 RCA·CAPA도 멈춥니다. 제조지시·공정 기준은 남아 851·852가 다시 **예정 배치**가 됩니다 — 수율 대시보드의
+캠페인은 배치 수·순서가 그대로입니다. `dump.sql`로 넣은 데이터는 남습니다. 이어서 2번부터 다시 합니다.
+
+적재(`POST /api/v1/demo/batches/{851|852}`)도 새 제조지시를 만들지 않고 예정 제조지시를 채웁니다 (`order_id`·캠페인 그대로).
 
 시연 API는 `APP_ENV`가 `local`·`dev`일 때만 있고 로그인이 필요합니다.
 
@@ -371,10 +377,10 @@ data: {"type":"notification","content":{"notification_id":3,"recipient_id":7,"ty
       "campaign_id": 4, "campaign_no": "920013", "status": "운영 중",
       "started_at": "2026-11-24T08:54:00+09:00",
       "yield_lower_limit": "95.000", "yield_upper_limit": "100.000",
-      "batch_count": 2, "measured_count": 2, "below_limit_count": 1, "needs_action": true,
+      "batch_count": 12, "measured_count": 2, "below_limit_count": 1, "needs_action": true,
       "batches": [
         {
-          "order_id": 5, "batch_no": "851", "process_name": "타정",
+          "order_id": 29, "batch_no": "851", "process_name": "타정",
           "work_start": "2026-11-25T08:53:00+09:00", "work_end": "2026-11-25T15:26:00+09:00",
           "yield_pct": "94.002", "yield_lower_limit": "95.000", "yield_upper_limit": "100.000",
           "state": "조치 필요", "incident_id": 2
@@ -389,6 +395,8 @@ data: {"type":"notification","content":{"notification_id":3,"recipient_id":7,"ty
   `현재 공정`(시작했고 수율 기록 전), `예정`(시작 전).
 - 배치는 작업 시작순이고 시작 전 배치는 뒤에 옵니다. 기록되지 않은 수율은 `null`입니다.
 - 운영 중인 캠페인이 없으면 `campaigns`가 빈 목록입니다. 없는 제품 코드는 404입니다.
+- 과거 이력(`GET /api/v1/campaigns/history`)의 배치에도 같은 규칙의 `state`와 `incident_id`가 있습니다
+  (타정이 끝난 배치만이라 `조치 필요`·`종결`·`정상`).
 - 운영 여부는 `campaign.status`(`운영 중` / `종료`)입니다. 이 열이 없는 로컬 DB는 `docker compose down -v`(**데이터 삭제**) 후
   다시 만듭니다.
 

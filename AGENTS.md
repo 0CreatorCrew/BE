@@ -17,7 +17,7 @@
 uv sync                                  # 의존성 설치 (.venv 생성)
 uv run uvicorn app.main:app --reload     # 개발 서버 (http://localhost:8000)
 docker compose up -d                     # 로컬 PostgreSQL 18 (첫 기동 시 data/schema.sql 적용)
-docker compose run --rm seed             # 시연 데이터 적재 (data/dump.sql). 851·852는 시연 API로
+docker compose run --rm seed             # 시연 데이터 적재 (data/dump.sql). 851·852는 예정 배치, 기록은 시연 API로
 uv run pytest                            # 테스트 (Docker가 켜져 있으면 DB 통합 테스트 포함)
 uv run ruff check --fix .                # 린트
 uv run ruff format .                     # 포맷
@@ -206,7 +206,7 @@ app/
     └── vector.py        # VectorDatabase 홀더 (AsyncQdrantClient) + vector_database 싱글톤
 data/
 ├── schema.sql           # PostgreSQL DDL 정본 (ERDCloud ERD261123에서 생성)
-├── dump.sql             # 시연 데이터: 716·717(종결)·718·850 + 과거 배치 24개. 캠페인 143(704~715)·144(716~718)·920012(838~849) 종료, 920013(850~) 운영 중. schema.sql 다음에 한 번, compose의 seed 서비스가 실행
+├── dump.sql             # 시연 데이터(2026년): 716·717(종결)·718·850 + 과거 배치 24개 + 예정 배치 851~861(제조지시·공정 기준만). 캠페인 143(704~715)·144(716~718)·920012(838~849) 종료, 920013(850~861, 12배치) 운영 중. schema.sql 다음에 한 번, compose의 seed 서비스가 실행
 └── csv/                 # 시연 타정 원본 (dump.sql과 시연 API가 같이 읽는다)
 compose.yaml             # 로컬 postgres:18
 tests/
@@ -229,7 +229,7 @@ tests/
 ├── vector/              # 실제 Qdrant Cloud + 실제 임베딩 모델 테스트 (QDRANT_* 없으면 skip, 읽기 전용)
 └── db/                  # testcontainers postgres:18 통합 테스트 (Docker 없으면 skip)
     ├── conftest.py      # postgres_url(세션 스코프), database(get_database override + TRUNCATE)
-    ├── test_seed.py     # 시연 데이터(dump.sql) 적재·재실행·오류, 717 종결 보고서, 851 알림 → RCA 승인
+    ├── test_seed.py     # 시연 데이터(dump.sql) 적재·재실행·오류, 717 종결 보고서, 851 알림 → RCA 승인, 예정 배치 대시보드, 과거 이력 상태, 850~852 카드
     ├── test_demo.py     # 시연 API — dump.sql과 값 대조, CSV 값 보존, 적재·삭제 반복, 조치 수행 → 852 적재 → 평가, 종결까지 전체 시연, 실행 중 RCA 삭제
     ├── test_schema.py   # schema.sql ↔ ORM 일치 검사
     ├── test_rca.py      # RCA API — 대본 RCA 그래프로 시작·진행·저장·다시 분석
@@ -922,16 +922,23 @@ GET  /notifications/events      SSE (DB 폴링, Last-Event-ID → after_id → �
 `POST /demo/batches/{batch_no}`가 시연 배치(851·852)를 넣고 `DELETE`가 파생 데이터까지 지운다. 로그인 필요, `APP_ENV`가
 local·dev일 때만 라우터를 등록한다 (`app/main.py`).
 
+- **예정 배치**: 851~861은 `dump.sql`이 운영 중 캠페인 920013에 제조지시·공정 기준만 넣어 둔 예정 배치다. 적재 여부는 제조지시가
+  아니라 **배치 기록(`batch_record`)이 있는지**로 판단한다(`_loaded_order`). 적재는 예정 제조지시를 채우고(`order_id`·캠페인 그대로,
+  배치 크기·지시일·하한은 CSV, 상한은 850), 삭제는 `keep=PLANNED_TABLES`(제조지시·공정 기준)만 남기고 지워 다시 예정으로 되돌린다
+  → 수율 대시보드의 캠페인은 시연 API를 몇 번 불러도 12배치 그대로다. 851·852 예정 제조지시의 값은 `dump.sql`이 같은 CSV에서
+  API와 같은 규칙으로 계산한다 (적재·삭제 뒤 전체 행이 같다 — `test_load_and_delete_repeatedly`).
+
 - **값의 정본은 `data/dump.sql`과 같은 CSV**다. `dump.sql`의 배치 기록 규칙을 바꾸면 `demo_source.py`·`demo_service.py`도 같이 바꾼다
   (`test_api_and_dump_sql_make_the_same_records`가 어긋남을 잡는다). 제품·담당자·설비·로트·공정은 배치 850에서 복사한다.
 - **CSV의 값은 버리지 않는다.** 숫자 칸이 없는 열도 IPC 상세(`br_ipc_result.result_text`)에 CSV 행 전체로 남긴다
   (`test_every_csv_value_is_stored`). 셋업·정지 값은 60행(10분) 이상 이어진 첫 가동 구간을 본생산 시작으로 보고 계산한다.
 - **한 트랜잭션**: 배치 기록 → 수율 판정(`judge`, 하한·상한) → 벗어나면 발생보고서 초안 → 알림(`notify_yield`). 초안을 알림보다 먼저
   만들어 첫 SSE부터 `target.incident_id`가 있다. 초안은 5개 구역을 모두 채우고, 원인이나 현장 확인 사실을 지어내지 않는다.
-- **삭제**: 사건을 `FOR UPDATE`로 잠그고 `manufacturing_order`에서 FK로 이어지는 모든 표를 자식부터 지운다 (표 목록을 코드에 적지 않는다).
+- **삭제**: 사건을 `FOR UPDATE`로 잠그고 `manufacturing_order`에서 FK로 이어지는 모든 표를 자식부터 지운다 (표 목록을 코드에 적지 않는다,
+  제조지시·공정 기준은 남긴다).
   커밋 뒤 이 워커의 RCA·CAPA 실행을 취소한다. 다른 워커의 실행은 결과 저장 때 사건이 없어 버려진다. 851을 지우면 852도 지운다.
 - **조치 수행**: `POST /demo/capa/{incident_id}/actions`가 그 사건의 남은 조치 전부(CA·PA 구분 없음)에 수행일·증빙·`완료`를 쓰고,
-  조치 후 배치(`NEXT_BATCH` — 851 사건이면 852)가 아직 없으면 **같은 트랜잭션에서 적재**한다(응답 `loaded_batch`, 이미 있으면 null).
+  조치 후 배치(`NEXT_BATCH` — 851 사건이면 852)가 아직 예정이면 **같은 트랜잭션에서 적재**한다(응답 `loaded_batch`, 이미 있으면 null).
   시연 순서가 '조치 수행 → 조치 후 배치 생산 → 유효성 평가'가 되게 하기 위해서다. 잠금은 시연 잠금(`DemoRepository.lock`) → 사건 순서
   (`delete`와 같다). 커밋한 뒤 `CapaAgentService.start_evaluation`을 부른다 (같은 트랜잭션이면 사건 잠금을 기다려 교착).
   평가는 그 852를 조치 후 배치로 본다. 평가 초안이 끝나면
