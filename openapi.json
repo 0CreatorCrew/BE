@@ -562,7 +562,7 @@
       "get": {
         "tags": ["capa"],
         "summary": "CAPA 보고서 상세",
-        "description": "1 CAPA 조치 계획(시정·예방조치, 연계 원인 R*, 평가 계획), 2 실행 추적 및 이행 확인, 3 유효성 평가 및 종결(요약). CAPA 초안이 없으면 404.",
+        "description": "1 CAPA 조치 계획(시정·예방조치, 연계 원인 R*, 평가 계획), 2 실행 추적 및 이행 확인, 3 유효성 평가 및 종결(요약). CAPA 분석 화면 값도 함께 준다: 조치의 도출 이유(`sections.plan.actions[].rationale`), 유사 사례(`similar_cases` — 종결 사건의 CA·PA, 근본원인 6M이 겹치는 사건 먼저, 최대 5건), 문서 근거(`document_evidence` — SOP → KGMP, 검색 문서·문서 위치·원문 발췌). CAPA 초안이 없으면 404.",
         "operationId": "get_capa_report_api_v1_capa__incident_id__get",
         "parameters": [
           {
@@ -3198,7 +3198,7 @@
       "post": {
         "tags": ["demo"],
         "summary": "시연 배치 적재",
-        "description": "시연 배치(851, 852)의 제조·타정·IPC 기록을 DB에 넣고 수율을 하한·상한과 대조한다. 벗어나면 발생보고서 초안을 쓰고 담당 공정 엔지니어·품질 담당자에게 알림을 보낸다. 요청 본문은 없다. 851은 850이, 852는 851이 먼저 있어야 한다.",
+        "description": "시연 배치(851, 852)의 제조·타정·IPC 기록을 DB에 넣고 수율을 하한·상한과 대조한다. 벗어나면 발생보고서 초안을 쓰고 담당 공정 엔지니어·품질 담당자에게 알림을 보낸다. 요청 본문은 없다. 851은 850이, 852는 851이 먼저 있어야 한다. 시연에서 852는 조치 수행(`POST /demo/capa/{incident_id}/actions`)이 적재하므로 따로 부르지 않아도 된다. 기록의 모든 일시는 적재 시각 기준이다 (타정 종료 = 적재 시각, 간격은 원본 그대로). 타정 시작이 앞 배치의 타정 종료보다 이르면 앞 배치 종료 1분 뒤에 시작한 것으로 찍는다. 예정 제조지시의 지시일은 바꾸지 않는다.",
         "operationId": "load_demo_batch_api_v1_demo_batches__batch_no__post",
         "parameters": [
           {
@@ -3352,35 +3352,24 @@
         }
       }
     },
-    "/api/v1/demo/batches/{batch_no}/actions/{action_type}": {
+    "/api/v1/demo/capa/{incident_id}/actions": {
       "post": {
         "tags": ["demo"],
-        "summary": "시연 CAPA 조치 수행 (CA·PA)",
-        "description": "CAPA 보고서를 승인한 뒤, 현장 대신 시정조치(CA) 또는 예방조치(PA)를 모두 완료로 기록한다 (수행일·수행 증빙). 요청 본문은 없다. CA와 PA가 모두 끝나면 CAPA Agent가 유효성 평가 초안을 쓰기 시작한다. 852를 먼저 적재하면 조치 후 배치로 평가한다.",
-        "operationId": "perform_demo_actions_api_v1_demo_batches__batch_no__actions__action_type__post",
+        "summary": "시연 CAPA 조치 수행 (CA·PA 한 번에)",
+        "description": "CAPA 보고서를 승인한 뒤, 현장 대신 이 사건의 시정조치(CA)·예방조치(PA)를 모두 완료로 기록한다 (수행일·수행 증빙). 요청 본문은 없다. 조치 후 배치(851 사건이면 852)가 아직 없으면 같은 트랜잭션에서 적재한다 (`loaded_batch`, 일시는 이 호출 시각 기준). 커밋한 뒤 CAPA Agent가 그 배치로 유효성 평가 초안을 쓰기 시작하고, 끝나면 공정 엔지니어·품질 담당자에게 알린다. 그 배치의 담당자만 부를 수 있다.",
+        "operationId": "perform_demo_actions_api_v1_demo_capa__incident_id__actions_post",
         "parameters": [
           {
-            "name": "batch_no",
+            "name": "incident_id",
             "in": "path",
             "required": true,
             "schema": {
-              "type": "string",
-              "maxLength": 50,
-              "description": "시연 배치 번호",
-              "examples": ["851"],
-              "title": "Batch No"
+              "type": "integer",
+              "minimum": 1,
+              "description": "시연 배치의 사건 ID (적재 응답의 incident_id)",
+              "title": "Incident Id"
             },
-            "description": "시연 배치 번호"
-          },
-          {
-            "name": "action_type",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "$ref": "#/components/schemas/ActionCode",
-              "description": "CA 시정조치 | PA 예방조치"
-            },
-            "description": "CA 시정조치 | PA 예방조치"
+            "description": "시연 배치의 사건 ID (적재 응답의 incident_id)"
           }
         ],
         "responses": {
@@ -3415,7 +3404,7 @@
             }
           },
           "404": {
-            "description": "시연 배치가 아님, 적재되지 않음, CAPA 보고서가 없음",
+            "description": "사건이 없음, 시연 배치의 사건이 아님, CAPA 보고서가 없음",
             "content": {
               "application/json": {
                 "schema": {
@@ -3426,6 +3415,16 @@
           },
           "503": {
             "description": "DB 미설정·접속 실패",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "이 배치의 공정 엔지니어·품질 담당자가 아님",
             "content": {
               "application/json": {
                 "schema": {
@@ -3450,10 +3449,6 @@
   },
   "components": {
     "schemas": {
-      "ActionCode": {
-        "type": "string",
-        "enum": ["CA", "PA"]
-      },
       "ActiveCampaign": {
         "properties": {
           "campaign_id": {
@@ -4179,6 +4174,18 @@
             "type": "string",
             "title": "Scope"
           },
+          "rationale": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rationale",
+            "description": "도출 이유 (CAPA Agent가 승인된 초안에 쓴 근거). 초안 이력이 없으면 null"
+          },
           "department": {
             "type": "string",
             "title": "Department"
@@ -4216,6 +4223,7 @@
           "risk_desc",
           "action_desc",
           "scope",
+          "rationale",
           "department",
           "due_date",
           "eval_metric",
@@ -4571,6 +4579,73 @@
         "title": "CapaActionUpdate",
         "description": "조치 한 건의 바꿀 칸. NOT NULL 칸이라 null·빈 값은 422."
       },
+      "CapaDocumentEvidence": {
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/DocumentSource",
+            "description": "sop (사내 SOP) | kgmp (관련 기준, KGMP 고시)"
+          },
+          "document": {
+            "type": "string",
+            "title": "Document",
+            "description": "검색 문서 (SOP 제목, KGMP 고시 이름)"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Location",
+            "description": "문서 위치 (SOP 절 경로, KGMP 조항·PDF 쪽)"
+          },
+          "excerpt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Excerpt",
+            "description": "원문 발췌. 발췌를 저장하기 전에 쓴 초안이면 null (CAPA Agent를 다시 돌리면 채워짐)"
+          },
+          "chunk_id": {
+            "type": "string",
+            "title": "Chunk Id",
+            "description": "검색 청크 ID"
+          },
+          "reference": {
+            "type": "boolean",
+            "title": "Reference",
+            "description": "참고 사례(지난 일탈의 SOP 사례 구역)로만 인용함"
+          },
+          "action_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Action Ids",
+            "description": "이 구절을 인용한 조치 (CA-R1-01 …)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "document",
+          "location",
+          "excerpt",
+          "chunk_id",
+          "reference",
+          "action_ids"
+        ],
+        "title": "CapaDocumentEvidence",
+        "description": "CAPA 분석 '문서 근거' 한 건: 검색 문서 / 문서 위치 / 원문 발췌.\n\n승인된 초안·평가 계획이 인용한 문서 구절이다. 같은 구절은 한 번만 나오고 인용한 조치를 모은다."
+      },
       "CapaPlanSection": {
         "properties": {
           "filled": {
@@ -4743,6 +4818,22 @@
           },
           "sections": {
             "$ref": "#/components/schemas/CapaReportSections"
+          },
+          "similar_cases": {
+            "items": {
+              "$ref": "#/components/schemas/CapaSimilarCase"
+            },
+            "type": "array",
+            "title": "Similar Cases",
+            "description": "CAPA 분석 '유사 사례' 선택 목록 — 종결 사건, 근본원인 6M이 겹치는 사건 먼저, 그다음 최신 순, 최대 5건. 없으면 빈 목록"
+          },
+          "document_evidence": {
+            "items": {
+              "$ref": "#/components/schemas/CapaDocumentEvidence"
+            },
+            "type": "array",
+            "title": "Document Evidence",
+            "description": "CAPA 분석 '문서 근거' — SOP 먼저, 그다음 KGMP. 인용이 없으면 빈 목록"
           }
         },
         "type": "object",
@@ -4759,7 +4850,9 @@
           "report_approved_at",
           "missing_fields",
           "documents",
-          "sections"
+          "sections",
+          "similar_cases",
+          "document_evidence"
         ],
         "title": "CapaReportResponse"
       },
@@ -4891,6 +4984,133 @@
         "type": "object",
         "required": ["incident_id", "rca_id", "run"],
         "title": "CapaRunAccepted"
+      },
+      "CapaSimilarAction": {
+        "properties": {
+          "action_id": {
+            "type": "string",
+            "title": "Action Id",
+            "description": "CA-R1-01 | PA-R1-01"
+          },
+          "action_type": {
+            "type": "string",
+            "title": "Action Type",
+            "description": "시정조치 | 예방조치"
+          },
+          "cause_label": {
+            "type": "string",
+            "title": "Cause Label"
+          },
+          "action_desc": {
+            "type": "string",
+            "title": "Action Desc",
+            "description": "조치 내용"
+          },
+          "scope": {
+            "type": "string",
+            "title": "Scope",
+            "description": "적용 범위"
+          },
+          "rationale": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rationale",
+            "description": "도출 이유. 승인된 초안 이력이 없으면 null"
+          }
+        },
+        "type": "object",
+        "required": [
+          "action_id",
+          "action_type",
+          "cause_label",
+          "action_desc",
+          "scope",
+          "rationale"
+        ],
+        "title": "CapaSimilarAction",
+        "description": "유사 사례의 조치 카드: 조치 내용 / 적용 범위 / 도출 이유."
+      },
+      "CapaSimilarCase": {
+        "properties": {
+          "incident_id": {
+            "type": "integer",
+            "title": "Incident Id"
+          },
+          "incident_no": {
+            "type": "string",
+            "title": "Incident No"
+          },
+          "batch_no": {
+            "type": "string",
+            "title": "Batch No"
+          },
+          "product_code": {
+            "type": "string",
+            "title": "Product Code"
+          },
+          "product_name": {
+            "type": "string",
+            "title": "Product Name"
+          },
+          "process_name": {
+            "type": "string",
+            "title": "Process Name"
+          },
+          "capa_no": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capa No"
+          },
+          "matched_categories": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Matched Categories",
+            "description": "이 사건의 근본원인과 겹치는 6M (겹치는 사례가 앞에 온다)"
+          },
+          "root_causes": {
+            "items": {
+              "$ref": "#/components/schemas/LinkedCause"
+            },
+            "type": "array",
+            "title": "Root Causes"
+          },
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/CapaSimilarAction"
+            },
+            "type": "array",
+            "title": "Actions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "incident_id",
+          "incident_no",
+          "batch_no",
+          "product_code",
+          "product_name",
+          "process_name",
+          "capa_no",
+          "matched_categories",
+          "root_causes",
+          "actions"
+        ],
+        "title": "CapaSimilarCase",
+        "description": "CAPA 분석 '유사 사례' 한 건: 종결된 지난 사건의 근본원인과 CA·PA."
       },
       "CapaTrackingSection": {
         "properties": {
@@ -5101,7 +5321,14 @@
       },
       "ChatIntent": {
         "type": "string",
-        "enum": ["lookup", "compare", "analysis", "knowledge", "cause", "other"]
+        "enum": [
+          "lookup",
+          "compare",
+          "analysis",
+          "knowledge",
+          "cause",
+          "other"
+        ]
       },
       "ChatMessage": {
         "properties": {
@@ -6061,16 +6288,13 @@
       },
       "DemoActionsPerformed": {
         "properties": {
-          "batch_no": {
-            "type": "string",
-            "title": "Batch No"
-          },
           "incident_id": {
             "type": "integer",
             "title": "Incident Id"
           },
-          "action_type": {
-            "$ref": "#/components/schemas/ActionCode"
+          "batch_no": {
+            "type": "string",
+            "title": "Batch No"
           },
           "actions": {
             "items": {
@@ -6078,33 +6302,35 @@
             },
             "type": "array",
             "title": "Actions",
-            "description": "이번에 완료로 기록한 조치 ID (CA-R1-01 …)"
+            "description": "이번에 완료로 기록한 조치 ID (CA-R1-01, PA-R1-01 …)"
           },
-          "pending_actions": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Pending Actions",
-            "description": "아직 남은 조치 ID. 비면 모든 조치가 끝났다"
+          "loaded_batch": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DemoBatchLoaded"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "조치 후 배치로 이번에 적재한 시연 배치 (851 사건이면 852). 이미 적재돼 있었거나 다음 시연 배치가 없으면 null"
           },
           "evaluation_started": {
             "type": "boolean",
             "title": "Evaluation Started",
-            "description": "CAPA Agent가 유효성 평가 초안을 쓰기 시작했는지 (모든 조치가 끝났을 때)"
+            "description": "CAPA Agent가 유효성 평가 초안을 쓰기 시작했는지. 끝나면 공정 엔지니어·품질 담당자에게 알림이 간다"
           }
         },
         "type": "object",
         "required": [
-          "batch_no",
           "incident_id",
-          "action_type",
+          "batch_no",
           "actions",
-          "pending_actions",
+          "loaded_batch",
           "evaluation_started"
         ],
         "title": "DemoActionsPerformed",
-        "description": "수행한 것으로 기록한 CAPA 조치."
+        "description": "수행한 것으로 기록한 CAPA 조치 (사건 하나의 CA·PA 전부)."
       },
       "DemoBatchDeleted": {
         "properties": {
@@ -6220,6 +6446,10 @@
       "Disposition": {
         "type": "string",
         "enum": ["출하 보류 및 격리", "폐기", "재가공", "기타"]
+      },
+      "DocumentSource": {
+        "type": "string",
+        "enum": ["kgmp", "sop"]
       },
       "EffectivenessResponse": {
         "properties": {
@@ -7080,6 +7310,10 @@
       },
       "HistoryBatch": {
         "properties": {
+          "order_id": {
+            "type": "integer",
+            "title": "Order Id"
+          },
           "batch_no": {
             "type": "string",
             "title": "Batch No"
@@ -7101,10 +7335,59 @@
             ],
             "title": "Yield Pct",
             "description": "그 배치의 타정 수율(%). 기록이 없으면 null"
+          },
+          "yield_lower_limit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Yield Lower Limit",
+            "description": "이 배치의 제조지시에 적용된 하한(%)"
+          },
+          "yield_upper_limit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Yield Upper Limit",
+            "description": "상한(%). 기준이 없으면 null"
+          },
+          "state": {
+            "$ref": "#/components/schemas/BatchState",
+            "description": "운영 중 캠페인 그래프와 같은 규칙 (완료 배치만이라 현재 공정·예정은 없다). 조치 필요: 완료되지 않은 사건이 있거나, 상하한을 벗어났는데 사건이 없음. 종결: 사건이 모두 완료. 정상: 상하한 이내. 현재 공정: 시작했고 수율 기록 전. 예정: 시작 전"
+          },
+          "incident_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Incident Id",
+            "description": "이 배치의 사건 (완료되지 않은 것 먼저, 그다음 최신). 없으면 null"
           }
         },
         "type": "object",
-        "required": ["batch_no", "work_end", "yield_pct"],
+        "required": [
+          "order_id",
+          "batch_no",
+          "work_end",
+          "yield_pct",
+          "yield_lower_limit",
+          "yield_upper_limit",
+          "state",
+          "incident_id"
+        ],
         "title": "HistoryBatch",
         "description": "과거 이력 그래프의 점 하나: 그때 기록된 수율."
       },

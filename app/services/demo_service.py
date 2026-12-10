@@ -1,13 +1,16 @@
 """라이브 시연: 배치 적재·삭제 (`POST`·`DELETE /demo/batches/{batch_no}`)와 CAPA 조치 수행
 (`POST /demo/capa/{incident_id}/actions`).
 
-851·852를 넣는다. 타정 기록은 `data/dump.sql`과 같은 CSV에서 같은 규칙으로 읽고,
-제품·캠페인·담당자·설비·원료 로트·공정 목록은 먼저 적재된 배치 850의 것을 그대로 쓴다.
+851·852는 운영 중 캠페인(850~861)의 예정 배치로 `data/dump.sql`이 제조지시·공정 기준만 넣어 둔다.
+적재는 그 예정 제조지시에 배치 기록을 채우고, 삭제는 기록만 지워 다시 예정으로 되돌린다
+— 캠페인의 배치는 시연 API를 몇 번 불러도 그대로다.
+타정 기록은 `data/dump.sql`과 같은 CSV에서 같은 규칙으로 읽고,
+담당자·설비·원료 로트·공정 목록은 먼저 적재된 배치 850의 것을 그대로 쓴다.
 수율이 하한·상한을 벗어나면 발생보고서 초안을 쓰고 담당 공정 엔지니어·품질 담당자에게 알린다.
 한 번의 호출이 트랜잭션 하나라, 실패하면 아무것도 남지 않는다.
 
 조치 수행은 CAPA 보고서(사건) 단위다: 현장 대신 그 사건의 CA·PA를 한 번에 모두 완료로 기록하고,
-조치 후 배치(851 사건이면 852)가 아직 없으면 같은 트랜잭션에서 적재한다. 커밋한 뒤 CAPA Agent의
+조치 후 배치(851 사건이면 852)가 아직 예정이면 같은 트랜잭션에서 적재한다. 커밋한 뒤 CAPA Agent의
 유효성 평가를 시작한다 — 시연 순서가 '조치 수행 → 조치 후 배치 생산 → 유효성 평가'가 되도록.
 한 배치에 사건이 여럿일 수 있어 배치 번호가 아니라 사건 ID로 대상을 정한다
 (다른 보고서 API `/capa/{incident_id}/…`와 같다).
@@ -15,7 +18,7 @@
 
 import logging
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -29,6 +32,7 @@ from app.core.exceptions import (
     NotFoundError,
     PermissionDeniedError,
 )
+from app.core.timezone import KST, to_naive_kst
 from app.db import Database
 from app.models import (
     BrIpcResult,
@@ -51,7 +55,7 @@ from app.schemas.incident import YieldJudgment
 from app.schemas.notification import DEVIATION, YieldEventRequest
 from app.services import report_workflow as wf
 from app.services.capa_agent_service import CapaAgentService, capa_runs
-from app.services.demo_source import DemoTrace, read_trace
+from app.services.demo_source import DemoTrace, read_trace, shift_trace
 from app.services.incident_draft import DEVIATED, DraftFacts, EjectionWindow, draft_texts
 from app.services.incident_report_service import judge
 from app.services.notification_service import notify_yield
@@ -71,6 +75,10 @@ NEXT_BATCH = {
 TABLETING = "타정"
 EARLIER_STEP_HOURS = {1: (6, 5), 2: (4, 1)}
 """타정 전에 끝난 공정(칭량·혼합)의 시작·종료가 타정 시작 몇 시간 전인지."""
+PREVIOUS_GAP = timedelta(minutes=1)
+"""앞 배치의 타정 종료와 이 배치의 타정 시작 사이 최소 간격 (같은 타정기)."""
+PLANNED_TABLES = (ManufacturingOrder.__table__, MoStep.__table__)
+"""삭제해도 남기는 표. 제조지시·공정 기준만 남으면 예정 배치다."""
 
 
 class DemoService:
@@ -91,18 +99,19 @@ class DemoService:
         return loaded
 
     async def delete(self, batch_no: str) -> DemoBatchDeleted:
-        """배치와 그 배치에서 생긴 알림·보고서를 모두 지운다. 뒤 배치도 함께 지운다."""
+        """배치 기록과 그 배치에서 생긴 알림·보고서를 모두 지워 예정 배치로 되돌린다.
+        제조지시·공정 기준은 남는다 (캠페인의 배치 수 그대로). 뒤 배치도 함께 되돌린다."""
         _require_demo_batch(batch_no)
         async with self._database.transaction() as session:
             repo = DemoRepository(session)
             await repo.lock()
-            if await repo.get_order(batch_no) is None:
+            if await _loaded_order(repo, batch_no) is None:
                 raise NotFoundError(f"배치 {batch_no}은 적재되어 있지 않습니다.")
-            orders = [order for b in _with_later(batch_no) if (order := await repo.get_order(b))]
+            orders = [o for b in _with_later(batch_no) if (o := await _loaded_order(repo, b))]
             order_ids = [o.order_id for o in orders]
             incident_ids = await repo.lock_incidents(order_ids)
             rca_ids = await repo.list_rca_ids(incident_ids)
-            deleted = await repo.delete_orders(order_ids)
+            deleted = await repo.delete_orders(order_ids, keep=PLANNED_TABLES)
         # 실행 중인 분석·작성을 멈춘다. 다른 워커의 실행은 결과를 저장할 때 사건이 없어 버려진다.
         for incident_id in incident_ids:
             await rca_runs.cancel(incident_id)
@@ -162,7 +171,7 @@ class DemoService:
             # 유효성 평가가 볼 조치 후 배치. 이미 적재했으면 그대로 쓴다
             loaded: DemoBatchLoaded | None = None
             after = NEXT_BATCH.get(row["batch_no"])
-            if after is not None and await demo.get_order(after) is None:
+            if after is not None and await _loaded_order(demo, after) is None:
                 loaded = await _load_batch(session, demo, after, await _read_trace(after))
         logger.info(
             "demo capa actions performed",
@@ -197,12 +206,13 @@ async def _load_batch(
 
     배치 기록 → 수율 판정 → 벗어나면 발생보고서 초안 → 알림. 초안을 먼저 만들어
     알림의 target.incident_id가 처음부터 있다."""
-    if await repo.get_order(batch_no) is not None:
+    if await _loaded_order(repo, batch_no) is not None:
         raise DemoConflictError(f"배치 {batch_no}은 이미 적재되어 있습니다. 먼저 삭제해 주세요.")
     previous = PREVIOUS_BATCH[batch_no]
-    if await repo.get_order(previous) is None:
+    if await _loaded_order(repo, previous) is None:
         raise DemoConflictError(f"배치 {previous}을 먼저 적재해 주세요.")
     base = await _get_baseline(repo)
+    trace = await _stamp_load_time(repo, previous, trace, base.step_no)
     order_id = await _insert_batch(repo, batch_no, trace, base)
     judgment = judge(trace.yield_pct, trace.lower_limit, base.yield_upper_limit)
     incident_id: int | None = None
@@ -230,6 +240,29 @@ async def _load_batch(
         incident_id=incident_id,
         notified=notified,
     )
+
+
+async def _stamp_load_time(
+    repo: DemoRepository, previous: str, trace: DemoTrace, step_no: int
+) -> DemoTrace:
+    """기록의 모든 일시를 적재 시각 기준으로 옮긴다: 타정 종료 = 지금(분 단위).
+
+    같은 타정기라 타정 시작이 앞 배치의 타정 종료보다 이르면 앞 배치 종료 1분 뒤에 시작하게 민다
+    (이때만 종료가 지금보다 늦다)."""
+    end_at = to_naive_kst(datetime.now(KST)).replace(second=0, microsecond=0)
+    order = await repo.get_order(previous)
+    previous_end = await repo.get_step_end(order.order_id, step_no) if order else None
+    if previous_end is not None:
+        end_at = max(end_at, previous_end + PREVIOUS_GAP + (trace.last_at - trace.first_at))
+    return shift_trace(trace, end_at)
+
+
+async def _loaded_order(repo: DemoRepository, batch_no: str) -> ManufacturingOrder | None:
+    """배치 기록까지 있는 제조지시. 예정 배치(제조지시만 있음)나 없는 배치는 None."""
+    order = await repo.get_order(batch_no)
+    if order is None or not await repo.is_recorded(order.order_id):
+        return None
+    return order
 
 
 def _require_demo_batch(batch_no: str) -> None:
@@ -347,7 +380,11 @@ async def _insert_incident(
 async def _insert_batch(
     repo: DemoRepository, batch_no: str, trace: DemoTrace, baseline: Baseline
 ) -> int:
-    """제조지시부터 타정 요약까지 배치 기록 전부. 제조 ID를 돌려준다."""
+    """배치 기록 전부. 제조 ID를 돌려준다.
+
+    예정 제조지시가 있으면 그것을 채운다 (캠페인·지시일 그대로, 배치 크기·하한은 CSV 값으로,
+    상한은 850의 기준으로 맞춘다).
+    없으면 850의 캠페인으로 제조지시·공정 기준부터 만든다."""
     base, steps = baseline.order, baseline.steps
     step_no, equipment_id = baseline.step_no, baseline.equipment_id
     item_ids = await repo.ipc_item_ids()
@@ -355,34 +392,48 @@ async def _insert_batch(
     if unknown:
         raise DemoConflictError("시연 IPC 항목이 없습니다. data/dump.sql을 먼저 실행해 주세요.")
 
-    order_id = await repo.insert_order(
-        {
-            "batch_no": batch_no,
-            "campaign_id": base.campaign_id,
-            "ps_id": base.ps_id,
-            "batch_size": trace.batch_size,
-            "batch_size_unit": base.batch_size_unit,
-            "source_type": base.source_type,
-            "instructor_id": base.instructor_id,
-            "instructed_date": trace.first_at.date() - timedelta(days=1),
-            "engineer_id": base.engineer_id,
-            "qa_id": base.qa_id,
+    from_csv = {"batch_size": trace.batch_size}
+    limits = {
+        s["step_no"]: {
+            "yield_lower_limit": trace.lower_limit,
+            "yield_upper_limit": s["yield_upper_limit"],
         }
-    )
-    step = {"order_id": order_id, "step_no": step_no}
-    await repo.insert(
-        MoStep,
-        [
+        for s in steps
+    }
+    planned = await repo.get_order(batch_no)
+    if planned is not None:
+        order_id = planned.order_id
+        await repo.update_order(order_id, from_csv)  # 지시일은 dump.sql의 예정 값 그대로
+        for no, values in limits.items():
+            await repo.update_step(order_id, no, values)
+    else:
+        order_id = await repo.insert_order(
             {
-                "order_id": order_id,
-                "step_no": s["step_no"],
-                "process_id": s["process_id"],
-                "yield_lower_limit": trace.lower_limit,
-                "yield_upper_limit": s["yield_upper_limit"],
+                **from_csv,
+                "instructed_date": trace.first_at.date() - timedelta(days=1),
+                "batch_no": batch_no,
+                "campaign_id": base.campaign_id,
+                "ps_id": base.ps_id,
+                "batch_size_unit": base.batch_size_unit,
+                "source_type": base.source_type,
+                "instructor_id": base.instructor_id,
+                "engineer_id": base.engineer_id,
+                "qa_id": base.qa_id,
             }
-            for s in steps
-        ],
-    )
+        )
+        await repo.insert(
+            MoStep,
+            [
+                {
+                    "order_id": order_id,
+                    "step_no": s["step_no"],
+                    "process_id": s["process_id"],
+                    **limits[s["step_no"]],
+                }
+                for s in steps
+            ],
+        )
+    step = {"order_id": order_id, "step_no": step_no}
     record_id = await repo.insert_record(
         {
             "order_id": order_id,

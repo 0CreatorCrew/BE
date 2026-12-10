@@ -12,6 +12,13 @@ type BatchState = Literal["조치 필요", "종결", "정상", "현재 공정", 
 type HistoryPeriod = Literal["3m", "6m", "1y", "all"]
 
 
+STATE_DESCRIPTION = (
+    "조치 필요: 완료되지 않은 사건이 있거나, 상하한을 벗어났는데 사건이 없음. "
+    "종결: 사건이 모두 완료. 정상: 상하한 이내. 현재 공정: 시작했고 수율 기록 전. "
+    "예정: 시작 전"
+)
+
+
 class CampaignBatch(CustomModel):
     """그래프의 점 하나."""
 
@@ -23,13 +30,7 @@ class CampaignBatch(CustomModel):
     yield_pct: Decimal | None = Field(description="실제 수율(%). 기록 전이면 null (0이 아님)")
     yield_lower_limit: Decimal | None = Field(description="이 배치의 제조지시에 적용된 하한(%)")
     yield_upper_limit: Decimal | None = Field(description="상한(%). 기준이 없으면 null")
-    state: BatchState = Field(
-        description=(
-            "조치 필요: 완료되지 않은 사건이 있거나, 상하한을 벗어났는데 사건이 없음. "
-            "종결: 사건이 모두 완료. 정상: 상하한 이내. 현재 공정: 시작했고 수율 기록 전. "
-            "예정: 시작 전"
-        )
-    )
+    state: BatchState = Field(description=STATE_DESCRIPTION)
     incident_id: int | None = Field(
         description="이 배치의 사건 (완료되지 않은 것 먼저, 그다음 최신). 없으면 null"
     )
@@ -64,9 +65,21 @@ class ActiveCampaignResponse(BaseModel):
 class HistoryBatch(CustomModel):
     """과거 이력 그래프의 점 하나: 그때 기록된 수율."""
 
+    order_id: int
     batch_no: str
     work_end: datetime = Field(description="타정 공정 완료 일시")
     yield_pct: Decimal | None = Field(description="그 배치의 타정 수율(%). 기록이 없으면 null")
+    yield_lower_limit: Decimal | None = Field(description="이 배치의 제조지시에 적용된 하한(%)")
+    yield_upper_limit: Decimal | None = Field(description="상한(%). 기준이 없으면 null")
+    state: BatchState = Field(
+        description=(
+            "운영 중 캠페인 그래프와 같은 규칙 (완료 배치만이라 현재 공정·예정은 없다). "
+            + STATE_DESCRIPTION
+        )
+    )
+    incident_id: int | None = Field(
+        description="이 배치의 사건 (완료되지 않은 것 먼저, 그다음 최신). 없으면 null"
+    )
 
 
 class HistoryCampaign(CustomModel):

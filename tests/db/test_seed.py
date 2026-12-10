@@ -106,6 +106,12 @@ COUNTS = (
 
 
 HISTORY = [*map(str, range(704, 716)), *map(str, range(838, 850))]
+PLANNED = [str(n) for n in range(851, 862)]
+"""운영 중 캠페인 920013의 예정 배치 (제조지시·공정 기준만, 기록 없음)."""
+RECORDED = (
+    "SELECT string_agg(o.batch_no, ',' ORDER BY o.batch_no) FROM manufacturing_order o"
+    " WHERE EXISTS (SELECT FROM batch_record r WHERE r.order_id = o.order_id)"
+)
 CAMPAIGNS = (
     "SELECT c.campaign_no, c.status, min(o.batch_no), max(o.batch_no), count(*)"
     " FROM manufacturing_order o JOIN campaign c USING (campaign_id) GROUP BY 1, 2 ORDER BY 1"
@@ -120,8 +126,9 @@ def test_schema_then_dump_prepares_everything(seed_db: SeedDb) -> None:
     assert code != 0 and "SEED_ENGINEER_PWD_HASH" in output
 
     assert seed_db.run("dump.sql")[0] == 0
-    batches = sorted(["716", "717", "718", "850", *HISTORY])
-    assert seed_db.rows(BATCHES) == [[",".join(batches)]]
+    recorded = sorted(["716", "717", "718", "850", *HISTORY])
+    assert seed_db.rows(BATCHES) == [[",".join(sorted([*recorded, *PLANNED]))]]
+    assert seed_db.rows(RECORDED) == [[",".join(recorded)]]
     assert seed_db.rows(INCIDENTS) == [["717", wf.CLOSED]]
     assert seed_db.rows(UNREAD) == []
     # 과거 배치는 기준 배치(716·850)의 바로 앞 캠페인이다
@@ -129,8 +136,26 @@ def test_schema_then_dump_prepares_everything(seed_db: SeedDb) -> None:
         ["143", "종료", "704", "715", "12"],
         ["144", "종료", "716", "718", "3"],
         ["920012", "종료", "838", "849", "12"],
-        ["920013", "운영 중", "850", "850", "1"],
+        ["920013", "운영 중", "850", "861", "12"],
     ]
+    # 시연(12월 11일) 전날 850을 생산했다. 예정 배치의 지시일은 850 지시일 + (번호 − 850)일
+    tableting = (
+        "SELECT min(s.work_start)::date, max(s.work_end)::date FROM br_step s"
+        " JOIN manufacturing_order o USING (order_id) JOIN mo_step m USING (order_id, step_no)"
+        " JOIN process p USING (process_id) WHERE p.process_name = '타정' AND o.batch_no IN ({})"
+    )
+    assert seed_db.rows(tableting.format("'850'")) == [["2026-12-10", "2026-12-10"]]
+    assert seed_db.rows(tableting.format(",".join(map(repr, HISTORY[12:])))) == [
+        ["2026-11-28", "2026-12-09"]
+    ]
+    assert seed_db.rows(
+        "SELECT r.mfg_date FROM batch_record r JOIN manufacturing_order o USING (order_id)"
+        " WHERE o.batch_no = '850'"
+    ) == [["2026-12-10"]]
+    assert seed_db.rows(
+        "SELECT string_agg(instructed_date::text, ',' ORDER BY batch_no) FROM manufacturing_order"
+        " WHERE batch_no BETWEEN '850' AND '861'"
+    ) == [[",".join(f"2026-12-{d:02d}" for d in range(9, 21))]]
 
     before = seed_db.rows(COUNTS)
     code, output = seed_db.run("dump.sql")
@@ -141,7 +166,7 @@ def test_schema_then_dump_prepares_everything(seed_db: SeedDb) -> None:
         "SELECT DISTINCT e.role, q.role, count(*) OVER () FROM manufacturing_order o"
         " JOIN people e ON e.person_id = o.engineer_id JOIN people q ON q.person_id = o.qa_id"
     )
-    assert assignees == [[wf.ROLE_ENGINEER, wf.ROLE_QA, "28"]]
+    assert assignees == [[wf.ROLE_ENGINEER, wf.ROLE_QA, "39"]]  # 예정 배치 포함
     assert seed_db.rows(
         "SELECT count(*) FROM incident_report i JOIN manufacturing_order o USING (order_id)"
         " WHERE (i.engineer_id, i.qa_id) IS DISTINCT FROM (o.engineer_id, o.qa_id)"
@@ -202,7 +227,7 @@ async def test_closed_717_reports(
         "  FROM br_ipc_result r JOIN ipc_item i"
         "  USING (ipc_item_id) WHERE r.order_id = o.order_id"
         "  AND i.item_code = 'powder_tableting_raw'"
-        "  AND r.tested_at >= '2020-08-26 11:20' AND r.tested_at < '2020-08-26 12:50')"
+        "  AND r.tested_at >= '2026-08-26 11:20' AND r.tested_at < '2026-08-26 12:50')"
         " FROM manufacturing_order o JOIN br_step s USING (order_id)"
         " JOIN br_step_loss l USING (order_id, step_no)"
         " WHERE o.batch_no = '717' AND l.loss_type = '선별 불량'"
@@ -250,21 +275,32 @@ async def test_851_from_alert_to_rca_approval(
 async def test_active_campaigns_follow_demo_batches(
     client: AsyncClient, seed_db: SeedDb, seed_database: Database
 ) -> None:
-    """수율 대시보드: 제품 13은 운영 중인 920013(850~)만, 적재할 때마다 배치가 는다.
+    """수율 대시보드: 제품 13은 운영 중인 920013(850~861, 12배치)만. 851~861은 예정으로 시작하고,
+    시연 적재는 예정 배치를 채우고 삭제는 다시 예정으로 되돌린다 (배치 수·순서 그대로).
     제품 17은 끝난 캠페인뿐이라 비어 있다. 과거 배치 838~849는 끝난 920012에 있다."""
     seed_db.load()
     await _login(client, "pro")
-    expected = [("850", "정상")]
-    for batch_no, state in ((None, None), ("851", "조치 필요"), ("852", "정상")):
-        if batch_no is not None:
-            await _load_demo(client, batch_no)
-            expected.append((batch_no, state))
+    initial = {"850": "정상"} | {str(n): "예정" for n in range(851, 862)}
+    after_851 = initial | {"851": "조치 필요"}  # 키 순서(배치 순서)는 그대로
+    steps = [
+        (None, initial, 0),
+        ("851", after_851, 1),
+        ("852", after_851 | {"852": "정상"}, 1),
+        ("delete", initial, 0),
+    ]
+    for action, expected, below in steps:
+        if action == "delete":
+            response = await client.delete("/api/v1/demo/batches/851")
+            assert response.status_code == 200, response.text
+        elif action is not None:
+            await _load_demo(client, action)
         body = await _ok(client, "GET", "/campaigns/active?product_code=13")
         [campaign] = body["campaigns"]
         states = [(b["batch_no"], b["state"]) for b in campaign["batches"]]
-        assert states == expected
-        assert campaign["campaign_no"] == "920013"
-        assert campaign["below_limit_count"] == (1 if batch_no else 0)
+        assert states == list(expected.items())
+        assert (campaign["campaign_no"], campaign["batch_count"]) == ("920013", 12)
+        assert campaign["below_limit_count"] == below
+        assert campaign["measured_count"] == 12 - list(expected.values()).count("예정")
 
     body = await _ok(client, "GET", "/campaigns/active?product_code=17")
     assert body["campaigns"] == []
@@ -289,6 +325,57 @@ async def test_history_splits_past_batches_into_previous_campaign(
         assert got == campaigns
 
 
+async def test_history_batches_have_state(
+    client: AsyncClient, seed_db: SeedDb, seed_database: Database
+) -> None:
+    """과거 이력의 배치에도 상태·사건이 있다 ('상태 기록 없음'이 나오지 않는다).
+    851(열린 사건) 조치 필요, 852·850 정상, 717 종결. 예정 배치는 완료 전이라 나오지 않는다."""
+    seed_db.load()
+    await _login(client, "pro")
+    await _load_demo(client, "851")
+    await _load_demo(client, "852")
+    states = {}
+    for code in ("13", "17"):
+        body = await _ok(client, "GET", f"/campaigns/history?product_code={code}&period=all")
+        for campaign in body["campaigns"]:
+            for b in campaign["batches"]:
+                states[b["batch_no"]] = (b["state"], b["incident_id"] is not None)
+    assert states["851"] == ("조치 필요", True)
+    assert states["852"] == ("정상", False)
+    assert states["850"] == ("정상", False)
+    assert states["717"] == ("종결", True)
+    assert not set(PLANNED[2:]) & states.keys()
+    assert {s for s, _ in states.values()} == {"조치 필요", "정상", "종결"}
+
+
+async def test_demo_batch_cards_show_tableting(
+    client: AsyncClient, seed_db: SeedDb, seed_database: Database
+) -> None:
+    """850·851·852 카드는 타정을 보여 주고 대시보드 칸이 모두 채워진다.
+    과거 배치 카드에도 원료 번호가 있다. 예정 배치 카드는 지금 볼 공정이 없다."""
+    seed_db.load()
+    await _login(client, "pro")
+    await _load_demo(client, "851")
+    await _load_demo(client, "852")
+    for batch_no in ("850", "851", "852"):
+        card = await _ok(client, "GET", f"/batches/{batch_no}/card")
+        current = card["current"]
+        assert current["process_name"] == "타정", batch_no
+        filled = {k: v for k, v in current.items() if k not in ("shortfall_pct", "excess_pct")}
+        assert None not in filled.values(), (batch_no, filled)
+        assert current["equipment"] == ["TP-01 회전식 타정기"]
+        assert current["material_lots"] == ["AP13-2611-001"]
+        assert [s["process_name"] for s in card["steps"] if s["is_current"]] == ["타정"]
+        rows = card["lot_comparison"]["rows"]
+        assert rows and all(r["average"] is not None for r in rows), batch_no
+        assert rows[0]["n_used"] >= 13
+
+    past = await _ok(client, "GET", "/batches/849/card")
+    assert past["current"]["material_lots"] == ["AP13-2611-001"]
+    planned = await _ok(client, "GET", "/batches/853/card")
+    assert (planned["current"], {s["state"] for s in planned["steps"]}) == (None, {"수행 전"})
+
+
 async def test_851_card_compares_with_same_lot_average(
     client: AsyncClient, seed_db: SeedDb, seed_database: Database
 ) -> None:
@@ -307,24 +394,26 @@ async def test_851_card_compares_with_same_lot_average(
     current = card["current"]
     assert (current["yield_pct"], current["shortfall_pct"]) == ("94.002", "0.998")
     assert (current["min_good_qty"], current["short_qty"]) == (95000, 998)
-    assert card["lot_comparison"]["batch_nos"] == ["850"]
-    labels = [r["label"] for r in card["lot_comparison"]["rows"]]
-    assert labels == [
-        "타정 수율",
-        "셋업 폐기",
-        "셋업 시간",
-        "시운전 횟수",
-        "타정 속도",
-        "최대 배출력",
-        "본압축력 평균",
-    ]
+    # 같은 주성분 로트: 과거 배치 838~849와 850 (과거 배치는 셋업 값이 없어 그 항목은 850뿐)
+    assert card["lot_comparison"]["batch_nos"] == [*HISTORY[12:], "850"]
+    used = {r["label"]: r["n_used"] for r in card["lot_comparison"]["rows"]}
+    assert used == {
+        "타정 수율": 13,
+        "셋업 폐기": 1,
+        "셋업 시간": 1,
+        "시운전 횟수": 1,
+        "타정 속도": 13,
+        "최대 배출력": 13,
+        "본압축력 평균": 13,
+    }
     report = await _ok(client, "GET", f"/incidents/{card['incident']['incident_id']}/report")
     assert report["can_approve"] is True
 
     await _load_demo(client, "852")
     card = await _ok(client, "GET", "/batches/851/card")
-    assert card["lot_comparison"]["batch_nos"] == ["850", "852"]
-    assert {r["n_used"] for r in card["lot_comparison"]["rows"]} == {2}
+    assert card["lot_comparison"]["batch_nos"] == [*HISTORY[12:], "850", "852"]
+    used = {r["label"]: r["n_used"] for r in card["lot_comparison"]["rows"]}
+    assert (used["타정 수율"], used["셋업 시간"]) == (14, 2)
 
     card = await _ok(client, "GET", "/batches/850/card")
     assert {s["state"] for s in card["steps"]} == {"완료"}
