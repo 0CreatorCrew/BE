@@ -8,14 +8,6 @@
 
 타정 수율 일탈이 감지되면 발생보고서, 근본원인 분석(RCA), 시정·예방조치(CAPA), 유효성 평가, 완료보고서까지 이어지는 업무를 처리하는 API 서버입니다. 보고서 초안은 Agent가 쓰고, 승인은 공정 엔지니어와 품질 담당자가 합니다.
 
-## 처음 쓰는 순서
-
-1. [실행](#실행) 0~4번으로 DB, 서버, 시연 데이터를 준비합니다.
-2. [시연 스크립트](#스크립트로-전체-흐름-확인)로 일탈부터 종결까지 한 번에 돌려 환경이 맞는지 확인합니다.
-3. [스크립트 결과](#스크립트-결과-읽기)에서 검사 결과와 산출물을 봅니다.
-4. [Swagger 진행](#swagger에서-직접-진행)에서 같은 흐름을 Swagger로 한 단계씩 해 봅니다.
-5. 화면을 만든다면 [API](#api) 목록을 보고 [docs/API.md](docs/API.md)에서 자세한 동작을 확인합니다.
-
 ## 실행
 
 ### 0. 준비
@@ -153,6 +145,42 @@ DEMO_PRO_PASSWORD=<pro 비밀번호> DEMO_QA_PASSWORD=<qa 비밀번호> uv run p
 uv run python scripts/demo_scenario.py --out /tmp/run1 --rca-timeout 900
 ```
 
+### 스크립트가 실행하는 기능
+
+스크립트는 승인과 저장만 하고, 그 사이의 초안 작성은 서버의 Agent가 합니다. 실행하면 아래 순서로 처리되고, 단계마다 API 응답이 `--out` 폴더에 JSON으로 남습니다.
+
+| 단계 | 스크립트가 하는 일 | 서버가 하는 일 | 결과 파일에서 볼 값 |
+|---|---|---|---|
+| 1. 일탈 감지 | 851 삭제 후 적재 (`pro`) | CSV로 배치 기록을 만들고 수율을 판정해, 발생보고서 초안과 `수율 일탈` 알림 생성 | `load.json`: 수율, 하한, 판정(`judgment`), `incident_id` |
+| 2. RCA | 발생보고서 승인 (`pro`) | RCA Agent가 6M 가설 → 가설별 5 Why → 수율과의 관계 검정 → 원인 우선순위 순으로 분석 | `rca.json`: 원인 후보(`cause_candidates`), 영향 인자(`factors`), `five_whys`, 유사 사례 |
+| 3. RCA 검토 | RCA 보고서 발송 (`pro`) → 승인 (`qa`) | 사건 상태를 바꾸고 CAPA Agent 시작 | `rca_report.json`: 발송한 RCA 보고서 |
+| 4. CAPA | 초안이 나올 때까지 대기 | CAPA Agent가 원인마다 CA·PA와 평가 계획을 쓰고 SOP·KGMP 근거를 붙임 | `capa.json`: 조치(`sections.plan.actions`), 문서 근거(`document_evidence`), 과거 종결 사건(`similar_cases`) |
+| 5. 조치 수행 | CAPA 승인 (`qa`) → 조치 수행 (`pro`) | 모든 CA·PA에 수행일·증빙을 기록하고, 조치 후 배치 852를 적재한 뒤 유효성 평가 시작 | `actions_performed.json`: 수행한 조치(`actions`), 852 수율(`loaded_batch`) |
+| 6. 유효성 평가 | 초안을 기다렸다가 평가 의견 저장·승인 (`qa`) | 851과 852의 수율을 비교해 종합 판정과 근거 요약 초안 작성. 승인하면 완료보고서 초안 생성 | `effectiveness_draft.json`(승인 전), `effectiveness.json`(승인 후): 수율 차트, 지표 변화(`metrics`), 판정(`review`) |
+| 7. 종결 | CAPA 보고서 승인 → 완료보고서 저장·승인 (`qa`) | 사건을 `완료`로 바꿈. 이후 보고서는 읽기 전용 | `capa_final.json`, `completion.json`: 발생부터 QA 검토까지 모은 최종 보고서 |
+| 8. 알림 확인 | 두 계정의 알림 조회 | 단계마다 담당자에게 보낸 알림을 돌려줌 | `notifications_pro.json`, `notifications_qa.json` |
+
+실행하는 동안 터미널에는 경과 시간, 계정, 단계가 한 줄씩 나옵니다. `<…>`는 실행마다 달라지는 값입니다.
+
+```text
+[<초>s] pro 851 적재 — 사건 <id>, 수율 94.002%
+[<초>s] pro 발생보고서 승인 → RCA 시작
+[<초>s] pro RCA 완료 — <걸린 초>초
+[<초>s] pro RCA 보고서 발송
+[<초>s] qa  RCA 보고서 승인 → CAPA 시작
+[<초>s] qa  CAPA 보고서 초안 — 조치 <n>건
+[<초>s] qa  CAPA 승인 → CAPA 진행 중
+[<초>s] pro 조치 수행 (CA·PA) — CA-R1-01, PA-R1-01, …, 평가 시작=True
+[<초>s] pro 852 적재 (조치 후 배치) — 수율 <수율>%, 범위 내
+[<초>s] qa  유효성 평가 초안 — 효과적
+[<초>s] qa  유효성 평가 승인 → 완료보고서 작성 중
+[<초>s] qa  CAPA 보고서 승인
+[<초>s] qa  완료보고서 승인 — 완료
+[<초>s] -   종결 — 사건 <id>
+```
+
+물어보기, 실시간 알림·진행(SSE), 보고서 본문 편집, 수율 대시보드는 스크립트가 부르지 않습니다. 물어보기와 RCA 진행(SSE)은 [Swagger 진행](#swagger에서-직접-진행)의 7번과 5번에서 확인합니다.
+
 ### 스크립트 결과 읽기
 
 마지막에 검사 결과와 산출물 폴더가 나옵니다. 종료 코드로 전체 결과를 먼저 봅니다. 중간에 멈춰도 그때까지 저장된 파일로 검사를 합니다.
@@ -183,7 +211,7 @@ uv run python scripts/demo_scenario.py --out /tmp/run1 --rca-timeout 900
 | `pro`·`qa` '조치 수행·유효성 평가 완료' 알림 1건 | 각자 1건 | `notifications_pro.json`·`notifications_qa.json` |
 | `pro` 알림 8건, `qa` 알림 4건 | 851 사건 알림 수 | `notifications_*.json` |
 
-산출물 폴더에는 위 표의 파일과 `timeline.json`(단계별 경과 시간), `checks.json`(검사 결과)이 남습니다. 프롬프트를 바꾸기 전과 후에 한 번씩 실행해 같은 이름의 파일을 비교하면 달라진 점을 볼 수 있습니다.
+산출물 폴더에는 [단계별 응답 파일](#스크립트가-실행하는-기능)과 `timeline.json`(단계별 경과 시간), `checks.json`(검사 결과)이 남습니다. 프롬프트를 바꾸기 전과 후에 한 번씩 실행해 같은 이름의 파일을 비교하면 달라진 점을 볼 수 있습니다.
 
 ### Swagger에서 직접 진행
 
@@ -221,6 +249,37 @@ uv run python scripts/demo_scenario.py --out /tmp/run1 --rca-timeout 900
 
 - 12번은 사건 담당자라면 `pro`·`qa` 누구나 부를 수 있습니다. 조치 담당은 `pro`입니다.
 - 852를 먼저 `POST /api/v1/demo/batches/852`로 넣었다면 12번은 그 배치를 그대로 씁니다.
+
+### curl로 시연 API만 호출
+
+화면(FE)에서 승인하면서 시연할 때는, 화면에 없는 배치 적재와 조치 수행만 터미널에서 호출합니다. 같은 터미널에서 순서대로 실행합니다.
+
+먼저 로그인해 쿠키를 저장합니다. `204`가 나오면 성공입니다.
+
+```bash
+B=http://localhost:8000/api/v1
+J=/tmp/demo-cookie.txt
+curl -s -o /dev/null -w '%{http_code}\n' -c $J -X POST $B/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"login_id": "pro", "password": "<pro 비밀번호>"}'
+```
+
+851 배치를 적재하고 사건 ID를 저장합니다. 이미 적재되어 있으면 409가 나오므로 `curl -s -b $J -X DELETE $B/demo/batches/851`로 지우고 다시 합니다.
+
+```bash
+# 851 배치 적재 API 호출
+curl -s -b $J -X POST $B/demo/batches/851 | tee /tmp/851.json; echo
+ID=$(python3 -c 'import json;print(json.load(open("/tmp/851.json"))["incident_id"])'); echo "incident_id=$ID"
+```
+
+화면에서 발생보고서 승인 → RCA 보고서 작성 완료·승인 → CAPA 분석 승인까지 진행해 사건이 `CAPA 진행 중`이 되면 조치를 수행합니다. 그 전에 부르면 404(CAPA 보고서 없음)나 409가 나옵니다.
+
+```bash
+# 시정 및 예방 조치 수행 API 호출 (조치 후 배치 852도 적재)
+curl -s -b $J -X POST $B/demo/capa/$ID/actions; echo
+```
+
+이후 유효성 평가 초안이 자동으로 작성되고, 나머지 승인은 화면에서 합니다.
 
 ### 다시 시작하기
 
