@@ -12,7 +12,9 @@ from httpx import AsyncClient
 from app.agents.tools.case_tools import find_cases, incident_status
 from app.db import Database
 from app.repositories.incident_repository import IncidentRepository
+from app.schemas.auth import UserProfile
 from app.services import chat_service
+from app.services import report_workflow as wf
 from tests.db.test_seed import SeedDb, _load_demo, _login, seed_database, seed_db  # noqa: F401
 
 pytestmark = pytest.mark.anyio
@@ -78,3 +80,32 @@ async def test_incident_status_of_closed_717_and_new_851(
         "공정 엔지니어",
     )
     assert (open_case["rca_result"], open_case["capa_actions"]) == ("없음", [])
+
+
+async def _tasks(db: Database, profile: UserProfile) -> list[tuple[str, str]]:
+    async for session in db.session():
+        body = await chat_service.load_my_tasks(IncidentRepository(session), profile)
+        return [(t["task"], t["batch_no"]) for t in body["tasks"]]
+    raise AssertionError("no session")
+
+
+async def test_my_tasks_differ_by_role(
+    client: AsyncClient,
+    seed_db: SeedDb,  # noqa: F811 (fixture)
+    seed_database: Database,  # noqa: F811 (fixture)
+) -> None:
+    """'내가 처리할 보고서 있어?' — 851 적재 직후 공정 엔지니어는 발생보고서 확인,
+    품질 담당자는 없음."""
+    seed_db.load()
+    await _login(client, "pro")
+    await _load_demo(client, "851")
+    [[pro_id, qa_id]] = seed_db.rows(
+        "SELECT engineer_id, qa_id FROM manufacturing_order WHERE batch_no = '851'"
+    )
+    pro = UserProfile(
+        person_id=int(pro_id), login_id="pro", person_name=None, role=wf.ROLE_ENGINEER
+    )
+    qa = UserProfile(person_id=int(qa_id), login_id="qa", person_name=None, role=wf.ROLE_QA)
+
+    assert await _tasks(seed_database, pro) == [("발생보고서 확인", "851")]
+    assert await _tasks(seed_database, qa) == []

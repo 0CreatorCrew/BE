@@ -76,6 +76,29 @@ def incident_status(
     }
 
 
+def build_my_tasks_tool(tasks_key: str) -> BaseTool:
+    """`state[tasks_key]` = 서비스가 만든 질문자의 처리 대기 (`role`, `tasks`)."""
+    Tasks = Annotated[Any, InjectedState(tasks_key)]  # noqa: N806 — 타입 별칭
+
+    @tool
+    async def get_my_tasks(tasks: Tasks) -> str:
+        """질문한 사람(로그인 사용자)이 담당자로서 지금 처리할 보고서를 본다 (보고서 관리 화면의
+        처리 대기 카드와 같은 기준). 사건마다 카드 이름(할 일)·사건 번호·배치·화면 상태가 있다.
+        '내가 처리할 보고서 있어?', '승인할 게 있어?', '내 할 일'에 쓴다. role이 null이면 역할이
+        정해지지 않은 사용자라 처리 대기를 알 수 없다."""
+        body = tasks or {}
+        items = body.get("tasks") or []
+        result = {
+            "status": "ok" if items else "no_results",
+            "role": body.get("role"),
+            "n_tasks": len(items),
+            "tasks": items,
+        }
+        return json.dumps(result, ensure_ascii=False, default=_json_default)
+
+    return get_my_tasks
+
+
 def build_case_tools(cases_key: str, exclude_key: str) -> list[BaseTool]:
     """`exclude_key`: "저번" 사건에서 뺄 배치 목록이 든 state 키."""
     Cases = Annotated[Any, InjectedState(cases_key)]  # noqa: N806 — 타입 별칭

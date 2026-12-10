@@ -116,6 +116,7 @@ async def test_knowledge_question_without_any_batch_data(monkeypatch: pytest.Mon
     assert model.bound_tools == [
         "get_past_cases",
         "get_incident_status",
+        "get_my_tasks",
         "search_regulation",
         "search_sop",
     ]

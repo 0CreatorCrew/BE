@@ -47,6 +47,7 @@ from app.models import ChatThread
 from app.repositories.chat_thread_repository import ChatThreadRepository
 from app.repositories.incident_repository import IncidentRepository
 from app.schemas.agent import EndUser
+from app.schemas.auth import UserProfile
 from app.schemas.chat import (
     DEFAULT_THREAD_TITLE,
     MAX_CONTEXT_BATCHES,
@@ -280,6 +281,34 @@ def case_view(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def my_tasks(profile: UserProfile, rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """내가 담당자인 사건 중 내 역할의 처리 대기 상태에 있는 것 (보고서 관리 카드와 같은 기준).
+
+    `rows`: `IncidentRepository.list_assigned`. 역할이 없거나 카드가 없는 역할이면 빈 목록.
+    """
+    role = profile.role
+    tasks = [
+        {
+            "task": card.label,
+            "incident_no": row["incident_no"],
+            "batch_no": row["batch_no"],
+            "product_code": row["product_code"],
+            "display_status": wf.display_status(row["status"]),
+        }
+        for card in wf.SUMMARY_CARDS.get(role, ())  # type: ignore[call-overload]
+        for row in rows
+        if row["status"] in card.statuses
+        and wf.is_assignee(profile, role, engineer_id=row["engineer_id"], qa_id=row["qa_id"])  # type: ignore[arg-type]
+    ]
+    return {"role": role, "tasks": tasks}
+
+
+async def load_my_tasks(incidents: IncidentRepository, profile: UserProfile) -> dict[str, Any]:
+    if not wf.pending_statuses(profile.role):
+        return {"role": profile.role, "tasks": []}
+    return my_tasks(profile, await incidents.list_assigned(profile.person_id))
+
+
 async def load_cases(
     incidents: IncidentRepository, *, limit: int = PAST_CASES_LIMIT
 ) -> list[dict[str, Any]]:
@@ -342,12 +371,13 @@ class ChatService:
         return thread
 
     async def prepare(
-        self, thread_id: UUID, request: ChatMessageRequest, person_id: int
+        self, thread_id: UUID, request: ChatMessageRequest, profile: UserProfile
     ) -> PreparedChat:
         """스트림 전에 끝낼 일: 검증(404/503) → 소유 확인(404) → 대화 차지(409) → 세션 읽기
         → 배치 데이터·지난 사건 적재 → 최근 질문 일시·제목 → 턴 태스크 시작.
         이벤트는 태스크가 큐에 쌓고 `stream`이 읽는다."""
         self._agent_service.check_runnable(AGENT_ID)
+        person_id = profile.person_id
         thread = await self._owned_thread(thread_id, person_id)
         turn = await self._turns.claim(str(thread_id))
         try:
@@ -359,11 +389,22 @@ class ChatService:
                 max_batches=self._settings.CHAT_MAX_REFERENCE_BATCHES,
             )
             past_cases = await self._past_cases()
+            tasks = (
+                await load_my_tasks(self._incidents, profile)
+                if self._incidents is not None
+                else None
+            )
             first = session.turn == 0 and thread.title == DEFAULT_THREAD_TITLE
             await self._threads.touch(thread_id, title=_title(request.message) if first else None)
             run = self._agent_service.prepare_state(
                 AGENT_ID,
-                turn_input(request.message, data, past_cases),
+                turn_input(
+                    request.message,
+                    data,
+                    past_cases,
+                    asker_role=profile.role,
+                    my_tasks=tasks,
+                ),
                 end_user=EndUser(id=str(person_id), source="auth"),
                 agent_config={
                     MAX_TOOL_CALLS_KEY: self._settings.CHAT_MAX_TOOL_CALLS,

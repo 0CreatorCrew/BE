@@ -20,6 +20,7 @@ from app.agents.chat.state import (
     CASE_EXCLUDE_KEY,
     CONTEXT_KEY,
     CONTEXTS_KEY,
+    MY_TASKS_KEY,
     PAST_CASES_KEY,
     ChatState,
 )
@@ -27,6 +28,7 @@ from app.agents.tools import (
     build_case_tools,
     build_cross_scope_tools,
     build_investigation_tools,
+    build_my_tasks_tool,
     search_regulation,
     search_sop,
     tool_error_message,
@@ -41,6 +43,7 @@ def build_chat_tools():
         *build_investigation_tools(CONTEXT_KEY),
         *build_cross_scope_tools(CONTEXTS_KEY),
         *build_case_tools(PAST_CASES_KEY, CASE_EXCLUDE_KEY),
+        build_my_tasks_tool(MY_TASKS_KEY),
         search_regulation,
         search_sop,
     ]

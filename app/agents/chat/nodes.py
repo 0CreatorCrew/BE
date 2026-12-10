@@ -39,6 +39,7 @@ from app.agents.chat.state import (
     CASE_EXCLUDE_KEY,
     CONTEXT_KEY,
     CONTEXTS_KEY,
+    MY_TASKS_KEY,
     PAST_CASES_KEY,
     ChatState,
     session_of,
@@ -77,7 +78,13 @@ CHARS_PER_TOKEN = 2.0
 
 STAGE_UNDERSTAND, STAGE_LOOKUP, STAGE_RESPOND = 1, 2, 3
 
-BATCHLESS_TOOLS = {"search_regulation", "search_sop", "get_past_cases", "get_incident_status"}
+BATCHLESS_TOOLS = {
+    "search_regulation",
+    "search_sop",
+    "get_past_cases",
+    "get_incident_status",
+    "get_my_tasks",
+}
 """배치 데이터 없이 쓸 수 있는 툴."""
 
 NO_DOCUMENT_MESSAGES: dict[str, str] = {
@@ -104,6 +111,7 @@ TOOL_STATUS: dict[str, str] = {
     "search_sop": "SOP를 찾고 있어요",
     "get_past_cases": "지난 사건의 원인과 CAPA를 찾고 있어요",
     "get_incident_status": "사건 진행 상황을 확인하고 있어요",
+    "get_my_tasks": "처리할 보고서를 확인하고 있어요",
 }
 
 # 툴 오류 코드 → 데이터 상태. invalid_input(LLM 인자 실수)은 LLM이 고쳐 다시 부르므로 남기지 않는다.
@@ -268,6 +276,7 @@ TURN_RESET: dict[str, Any] = {
     "excluded_batches": {},
     PAST_CASES_KEY: [],
     CASE_EXCLUDE_KEY: [],
+    MY_TASKS_KEY: {},
     "plan": None,
     "targets": None,
     "issues": [],
@@ -278,9 +287,16 @@ TURN_RESET: dict[str, Any] = {
 
 
 def turn_input(
-    question: str, data: BatchContextSet, past_cases: list[dict[str, Any]] | None = None
+    question: str,
+    data: BatchContextSet,
+    past_cases: list[dict[str, Any]] | None = None,
+    *,
+    asker_role: str | None = None,
+    my_tasks: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """한 턴의 그래프 입력. 임시 값을 먼저 비운다.
+
+    `asker_role`: 질문자 역할(프롬프트의 답 관점), `my_tasks`: 질문자의 처리 대기(`get_my_tasks`).
 
     실패한 턴은 finalize를 거치지 않아 실패 지점의 state(툴 루프 `work` 등)가 checkpoint에
     남는다. 다음 턴이 그 위에서 시작해도 이전 턴의 툴 결과를 보지 않게 한다.
@@ -292,6 +308,8 @@ def turn_input(
         "missing_batch_nos": data.missing_batch_nos,
         "excluded_batches": data.excluded_batches,
         PAST_CASES_KEY: past_cases or [],
+        "asker_role": asker_role,
+        MY_TASKS_KEY: my_tasks or {"role": asker_role, "tasks": []},
         "result": None,
     }
 
@@ -378,7 +396,9 @@ class ChatNodes:
                 _conversation(state),
             )
             new.append(HumanMessage(task))
-        system = SystemMessage(prompts.agent_system(max_tool_calls(config)))
+        system = SystemMessage(
+            prompts.agent_system(max_tool_calls(config), state.get("asker_role"))
+        )
         response = await bound.ainvoke([system, *work, *new], config)
         for call in response.tool_calls:
             emit_step(
@@ -409,6 +429,7 @@ class ChatNodes:
             calls,
             _dedupe([*(state.get("issues") or []), *tool_issues]),
             _conversation(state),
+            state.get("asker_role"),
         )
         response = await _model(self._factory, config).ainvoke([HumanMessage(prompt)], config)
         return {"answer": str(response.content)}

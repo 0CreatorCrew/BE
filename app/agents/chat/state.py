@@ -8,7 +8,7 @@ checkpointer(`thread_id`)에 남는 **세션** 필드와 턴마다 새로 쓰는
 | 세션 | `summary` | 압축된 이전 대화 요약 |
 | 세션 | `session` | `ChatSessionMemory`를 dict로 (focus·관심 배치·최근 출처) |
 | 입력 | `question`, `chat_contexts`, `missing_batch_nos`, `excluded_batches` | 서비스가 넣음 |
-| 입력 | `past_cases` (지난 사건의 근본원인·CAPA, `get_past_cases`가 읽음) | 서비스가 넣음 |
+| 입력 | `past_cases`(사건 툴), `asker_role`·`my_tasks`(질문자 역할·처리 대기) | 서비스 |
 | 임시 | `chat_context`, `work`, `plan`, `targets`, `issues`, `case_exclude` … | finalize가 비움 |
 | 출력 | `result` | `finalize`가 쓰고 `compact`가 비운다 (ChatResult를 세션에 남기지 않음) |
 
@@ -35,6 +35,7 @@ CONTEXT_KEY = "chat_context"
 CONTEXTS_KEY = "chat_contexts"
 PAST_CASES_KEY = "past_cases"
 CASE_EXCLUDE_KEY = "case_exclude"
+MY_TASKS_KEY = "my_tasks"
 
 type ChatRoute = Literal["direct", "agent"]
 
@@ -50,6 +51,8 @@ class ChatState(TypedDict, total=False):
     missing_batch_nos: list[str]
     excluded_batches: dict[str, str]
     past_cases: list[dict[str, Any]]  # 사건 목록 (발생 최신순, get_past_cases가 읽음)
+    asker_role: str | None  # 질문자 역할 (공정 엔지니어 | 품질 담당자). 이름·ID는 넣지 않는다
+    my_tasks: dict[str, Any]  # 질문자의 처리 대기 (get_my_tasks가 읽음)
     tool_calls_used: int
     # 턴 진행 (finalize가 비운다)
     chat_context: InvestigationContext | None  # 이번 턴의 활성 컨텍스트 (공용 툴이 읽음)

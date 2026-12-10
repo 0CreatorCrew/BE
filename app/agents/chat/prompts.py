@@ -22,10 +22,27 @@ SUMMARY_MAX_CHARS = 3000
 """요약 길이: 프롬프트로 요청하는 길이 / 넘으면 자르는 상한."""
 
 SYSTEM_BASE = (
-    "너는 제약 고형제 공정의 운영 데이터와 KGMP 규정·사내 SOP를 안내하는 품질 엔지니어 비서다. "
+    "너는 제약 고형제 공정의 공정 엔지니어와 품질 담당자에게 운영 데이터, 일탈 사건(RCA·CAPA·"
+    "유효성 평가)과 KGMP 규정·사내 SOP를 안내하는 비서다. "
     "숫자는 주어진 데이터·툴 결과에 있는 값만 쓰고, 근거 없는 단정을 하지 않는다. "
     "답은 한국어로 짧고 정확하게 쓴다."
 )
+
+ROLE_NOTES: dict[str, str] = {
+    "공정 엔지니어": "질문자는 공정 엔지니어다. 공정 값·원인·조치 수행 관점으로 답하고, "
+    "해당하면 질문자가 할 다음 일(발생보고서 확인, RCA 보고서 작성·발송, 조치 수행)을 "
+    "짧게 덧붙인다.",
+    "품질 담당자": "질문자는 품질 담당자다. 승인·판정 근거와 규정·SOP 관점으로 답하고, "
+    "해당하면 질문자가 할 다음 일(RCA 보고서 검토, CAPA·유효성 평가·완료보고서 승인)을 "
+    "짧게 덧붙인다.",
+}
+"""질문자 역할별 답의 관점. 답하는 데이터 범위는 역할과 무관하게 같다."""
+
+
+def role_note(role: str | None) -> str:
+    note = ROLE_NOTES.get(role or "")
+    return f"{note} 다룰 수 있는 데이터는 역할과 관계없이 같다.\n" if note else ""
+
 
 ANSWER_STYLE = (
     "- 답에 내부 용어를 쓰지 않는다: '툴', '툴 결과', '검색 결과에 따르면', 영문 변수·필드 이름"
@@ -59,7 +76,8 @@ INTENT_TOOLS: dict[str, str] = {
     "report": "get_incident_status(batch_nos=[대상 배치])로 사건 진행 상황(화면 상태, RCA 결과, "
     "CAPA 조치·담당자·기한, 유효성 평가, 평가 배치, 완료보고서)을 본다. 대상 배치가 없으면 인자 "
     "없이 불러 진행 중인 사건을 본다. 지난 사건과 비교하면 get_past_cases도 부른다. 평가 배치의 "
-    "다른 값이 필요하면 배치 툴을 쓴다.",
+    "다른 값이 필요하면 배치 툴을 쓴다. '내가 처리할 보고서', '승인할 게 있어?'처럼 질문자의 "
+    "할 일을 물으면 get_my_tasks를 쓴다.",
     "other": "필요하면 list_variables로 쓸 수 있는 데이터를 확인한다.",
 }
 
@@ -159,7 +177,8 @@ def understand_prompt(
         "지난 사건 배치를 썼을 때만 batch_nos에 넣는다.\n"
         "- 'RCA에서 원인이 뭐로 나왔어?', 'R1 근거는?', 'CA-R1-01 담당자·기한은?', '조치 다 "
         "끝났어?', '유효성 평가 결과는?', '이번 사건 요약해 줘', '지금 어느 단계야?'처럼 이번 "
-        "사건(보고서)의 진행·결과를 물으면 intent=report.\n"
+        "사건(보고서)의 진행·결과를 물으면 intent=report. '내가 처리할 보고서 있어?', "
+        "'승인할 게 있어?'처럼 질문자의 할 일을 물어도 intent=report.\n"
         "- 대상이 정말 불분명하고 이전 맥락으로도 알 수 없을 때만 "
         "clarification에 되물을 문장을 쓴다.\n\n"
         f"분석 데이터: {_json(data_digest(data))}\n"
@@ -170,9 +189,9 @@ def understand_prompt(
     )
 
 
-def agent_system(max_tool_calls: int) -> str:
+def agent_system(max_tool_calls: int, role: str | None = None) -> str:
     return (
-        f"{SYSTEM_BASE}\n\n"
+        f"{SYSTEM_BASE}\n{role_note(role)}\n"
         "지금은 답에 필요한 데이터를 툴로 모으는 단계다. 필요한 툴만 부르고, "
         f"툴 호출은 모두 {max_tool_calls}번 이내로 한다. "
         "충분히 모았으면 툴 없이 '조회 끝'이라고만 답한다.\n"
@@ -241,9 +260,10 @@ def respond_prompt(
     calls: list[dict[str, Any]],
     issues: list[ChatIssue],
     conversation_digest: dict[str, Any],
+    role: str | None = None,
 ) -> str:
     return (
-        f"{SYSTEM_BASE}\n\n"
+        f"{SYSTEM_BASE}\n{role_note(role)}\n"
         "아래 툴 결과만으로 질문에 답하라.\n"
         "- 숫자는 툴 결과의 값을 그대로 쓰고 단위를 붙인다. "
         "계산이 필요하면 툴이 계산한 값만 쓴다.\n"
