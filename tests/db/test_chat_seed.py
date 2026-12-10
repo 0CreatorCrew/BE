@@ -1,0 +1,111 @@
+"""물어보기 × 시연 데이터(dump.sql) — 지난 사건("저번에…")과 사건 진행 상황을 실제 데이터로.
+
+빈 postgres:18에 schema.sql → dump.sql을 넣고(717 종결) 시연 API로 851을 적재한 상태에서,
+서비스가 그래프에 넘기는 사건 목록과 사건 툴의 선택을 확인한다 (LLM 없음).
+"""
+
+from typing import Any
+
+import pytest
+from httpx import AsyncClient
+
+from app.agents.tools.case_tools import find_cases, incident_status
+from app.db import Database
+from app.repositories.incident_repository import IncidentRepository
+from app.schemas.auth import UserProfile
+from app.services import chat_service
+from app.services import report_workflow as wf
+from tests.db.test_seed import SeedDb, _load_demo, _login, seed_database, seed_db  # noqa: F401
+
+pytestmark = pytest.mark.anyio
+
+
+async def _cases(db: Database) -> list[dict[str, Any]]:
+    async for session in db.session():
+        return await chat_service.load_cases(IncidentRepository(session))
+    raise AssertionError("no session")
+
+
+async def test_last_deviation_is_717_while_851_is_open(
+    client: AsyncClient,
+    seed_db: SeedDb,  # noqa: F811 (fixture)
+    seed_database: Database,  # noqa: F811 (fixture)
+) -> None:
+    """'저번에 수율이 떨어졌을 때 원인이 뭐였어?' — 851을 보던 중이어도 종결된 717을 고르고,
+    851이 진행 중임을 함께 넘긴다."""
+    seed_db.load()
+    await _login(client, "pro")
+    await _load_demo(client, "851")
+
+    cases = await _cases(seed_database)
+    result = find_cases(cases, exclude_batches=["851"])
+
+    [case] = result["cases"]
+    assert (case["incident_no"], case["batch_no"]) == ("INC-SIM-17-717", "717")
+    assert case["occurred_at"].startswith("2026-08-26")
+    assert (case["yield_pct"], case["yield_lower_limit"]) == (94.217, 95.0)
+    assert case["closed"] and case["rca_approved"]
+    assert [(c["cause"], c["category_6m"]) for c in case["root_causes"]] == [("R1", "방법")]
+    assert [a["action_id"] for a in case["capa_actions"]] == ["CA-R1-01", "PA-R1-01"]
+    [open_case] = result["in_progress"]
+    assert open_case["batch_no"] == "851"
+    assert open_case["occurred_at"] > case["occurred_at"]  # 851이 더 최근이지만 원인 확정 전
+
+
+async def test_incident_status_of_closed_717_and_new_851(
+    client: AsyncClient,
+    seed_db: SeedDb,  # noqa: F811 (fixture)
+    seed_database: Database,  # noqa: F811 (fixture)
+) -> None:
+    """717: 조치 담당자·기한, 승인된 유효성 평가·평가 배치 718, 완료보고서 승인.
+    851: 발생보고서 단계, 다음 처리 역할은 공정 엔지니어, RCA 결과 없음."""
+    seed_db.load()
+    await _login(client, "pro")
+    await _load_demo(client, "851")
+    cases = await _cases(seed_database)
+
+    [closed] = incident_status(cases, batch_nos=["717"])["cases"]
+    assert closed["rca_result"] == "확정"
+    assert closed["next_role"] is None and closed["completion_approved"]
+    assert closed["capa_report_approved"]
+    assert all(a["assignee"] and a["due_date"] for a in closed["capa_actions"])
+    review = closed["effectiveness_review"]
+    assert (review["result"], review["overall_judgment"]) == ("승인", "효과적")
+    assert [b["batch_no"] for b in closed["eval_batches"]] == ["718"]
+
+    [open_case] = incident_status(cases)["cases"]  # 진행 중인 사건만
+    assert open_case["batch_no"] == "851"
+    assert (open_case["display_status"], open_case["next_role"]) == (
+        "발생 보고서 검토 중",
+        "공정 엔지니어",
+    )
+    assert (open_case["rca_result"], open_case["capa_actions"]) == ("없음", [])
+
+
+async def _tasks(db: Database, profile: UserProfile) -> list[tuple[str, str]]:
+    async for session in db.session():
+        body = await chat_service.load_my_tasks(IncidentRepository(session), profile)
+        return [(t["task"], t["batch_no"]) for t in body["tasks"]]
+    raise AssertionError("no session")
+
+
+async def test_my_tasks_differ_by_role(
+    client: AsyncClient,
+    seed_db: SeedDb,  # noqa: F811 (fixture)
+    seed_database: Database,  # noqa: F811 (fixture)
+) -> None:
+    """'내가 처리할 보고서 있어?' — 851 적재 직후 공정 엔지니어는 발생보고서 확인,
+    품질 담당자는 없음."""
+    seed_db.load()
+    await _login(client, "pro")
+    await _load_demo(client, "851")
+    [[pro_id, qa_id]] = seed_db.rows(
+        "SELECT engineer_id, qa_id FROM manufacturing_order WHERE batch_no = '851'"
+    )
+    pro = UserProfile(
+        person_id=int(pro_id), login_id="pro", person_name=None, role=wf.ROLE_ENGINEER
+    )
+    qa = UserProfile(person_id=int(qa_id), login_id="qa", person_name=None, role=wf.ROLE_QA)
+
+    assert await _tasks(seed_database, pro) == [("발생보고서 확인", "851")]
+    assert await _tasks(seed_database, qa) == []

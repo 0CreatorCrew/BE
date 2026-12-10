@@ -19,7 +19,7 @@ from fastapi import APIRouter, status
 from fastapi.responses import StreamingResponse
 
 from app.api import sse
-from app.api.deps import ChatServiceDep, PersonIdDep
+from app.api.deps import ChatServiceDep, CurrentProfileDep, PersonIdDep
 from app.schemas.chat import (
     ChatMessageRequest,
     ChatStreamEvent,
@@ -74,7 +74,9 @@ async def get_thread(
     "/threads/{thread_id}/messages",
     summary="질문하고 답변 받기 (SSE)",
     description=(
-        "운영 값 조회·배치 비교·통계·전문 지식(KGMP) 질문에 답한다. "
+        "운영 값 조회·배치 비교·통계·전문 지식(KGMP·SOP)·지난 사건·사건 진행 질문에 답한다. "
+        "질문자의 역할(공정 엔지니어·품질 담당자)에 맞춰 답하고, '내가 처리할 보고서'는 "
+        "질문자가 담당자인 사건 중 처리 대기 상태인 것이다. "
         "같은 대화의 이전 질문·관심 배치에 이어서 답하고, "
         "대화가 길어지면 서버가 이전 대화를 요약해 둔다. "
         "한 대화에는 질문을 하나씩 보낸다 (앞 질문의 답을 만드는 중이면 409)."
@@ -96,10 +98,10 @@ async def get_thread(
 async def post_message(
     thread_id: UUID,
     request: ChatMessageRequest,
-    person_id: PersonIdDep,
+    profile: CurrentProfileDep,
     service: ChatServiceDep,
 ) -> StreamingResponse:
-    prepared = await service.prepare(thread_id, request, person_id)
+    prepared = await service.prepare(thread_id, request, profile)
     return sse.sse_response(_lines(service.stream(prepared)))
 
 

@@ -160,6 +160,19 @@ def test_unknown_metric_is_reported() -> None:
     assert resolution.targets.metrics == []
 
 
+def test_batch_info_is_not_an_unknown_metric() -> None:
+    """제조지시 수량·하한은 분석 변수가 아니라 배치 기본 정보다 — '기록 없음'으로 알리지 않는다."""
+    plan = ChatPlan(
+        intent="lookup", batch_nos=["851"], metrics=["제조지시 수량", "batch_size", "수율 하한"]
+    )
+
+    resolution = resolve_targets(plan, None, make_chat_context(("851",)))
+
+    assert resolution.issues == []
+    assert resolution.route == "agent"
+    assert resolution.targets.batch_nos == ["851"]
+
+
 def test_llm_clarification_is_returned() -> None:
     plan = ChatPlan(intent="other", clarification="어느 공정을 말씀하시나요?")
 

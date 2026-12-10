@@ -143,6 +143,8 @@ DEMO_PRO_PASSWORD=<pro 비밀번호> DEMO_QA_PASSWORD=<qa 비밀번호> uv run p
 | `--out` | `scripts/out/<날짜-시각>/` | 결과 JSON을 남길 폴더 (git에 올라가지 않음) |
 | `--pro-id`·`--qa-id` | `pro`·`qa` | 로그인 ID. 비밀번호는 환경변수 `DEMO_PRO_PASSWORD`·`DEMO_QA_PASSWORD`로만 받습니다 |
 | `--rca-timeout`·`--capa-timeout`·`--eval-timeout` | 600·600·300초 | 각 Agent를 기다리는 최대 시간. 서버의 RCA 제한(`RCA_RUN_TIMEOUT_SECONDS`)은 900초라, RCA가 느리면 900으로 늘립니다 |
+| `--chat` | 끔 | 단계마다(851 적재, RCA 끝, RCA 발송, CAPA 진행, 유효성 평가 초안, 종결) 두 계정으로 물어보기 질문을 하고 답을 검사합니다. 질문 표는 [scripts/chat_scenario.py](scripts/chat_scenario.py), 답은 `chat.json` |
+| `--chat-runs` | 3 | `--chat` 질문마다 반복 횟수. 모든 회차가 맞아야 PASS입니다 |
 
 ```bash
 uv run python scripts/demo_scenario.py --out /tmp/run1 --rca-timeout 900
@@ -182,7 +184,7 @@ uv run python scripts/demo_scenario.py --out /tmp/run1 --rca-timeout 900
 [<초>s] -   종결 — 사건 <id>
 ```
 
-물어보기, 실시간 알림·진행(SSE), 보고서 본문 편집, 수율 대시보드는 스크립트가 부르지 않습니다. 물어보기와 RCA 진행(SSE)은 [Swagger 진행](#swagger에서-직접-진행)의 7번과 5번에서 확인합니다.
+실시간 알림·진행(SSE), 보고서 본문 편집, 수율 대시보드는 스크립트가 부르지 않습니다. 물어보기는 `--chat`을 줄 때만 묻습니다. 물어보기와 RCA 진행(SSE)은 [Swagger 진행](#swagger에서-직접-진행)의 7번과 5번에서 확인합니다.
 
 ### 스크립트 결과 읽기
 

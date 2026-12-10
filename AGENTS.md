@@ -109,7 +109,7 @@ app/
 ├── services/            # [Business] 도메인 로직
 │   ├── agent_service.py # 에이전트 실행(invoke/stream, run_state, prepare_state/stream_state) 오케스트레이션
 │   ├── investigation_context_service.py # 발생보고서·배치 번호 → InvestigationContext (RCA·CAPA·Chat 입력)
-│   ├── chat_service.py  # 물어보기: 대화(소유·제목), 세션 읽기·컨텍스트 적재(prepare) → 턴 태스크(ChatTurnRegistry) → 이벤트 스트림
+│   ├── chat_service.py  # 물어보기: 대화(소유·제목), 세션 읽기·컨텍스트·사건·내 처리 대기 적재(prepare) → 턴 태스크(ChatTurnRegistry) → 이벤트 스트림
 │   ├── rca_service.py   # RCA 백그라운드 실행(rca_runs)·진행 접기·결과 저장/재구성
 │   ├── capa_agent_service.py # CAPA Agent 자동 흐름(capa_runs)·확정(capa_plan)·유효성 평가 초안, 놓친 사건 감시
 │   ├── background.py    # RCA·CAPA 공용: RunManager·실행 기록(steps) 저장·진행 구독
@@ -142,6 +142,7 @@ app/
 │   │   ├── stats_tools.py   # build_stats_tools(context_key) — InjectedState 래퍼 6개
 │   │   ├── lookup.py        # 조회·계산 툴 계산층 (배치 값·기록·같은 로트/설비 배치·배치 비교·집계)
 │   │   ├── context_tools.py # build_context_tools(context_key) — 조회·계산 툴 6개
+│   │   ├── case_tools.py    # 사건 툴 (Chat): get_past_cases — 지난 사건, get_incident_status — 사건 진행, get_my_tasks — 질문자의 처리 대기
 │   │   └── document_tools.py # search_regulation — KGMP 고시 검색, search_literature — 원인 논문 검색 (RCA 5 Why), search_sop — 사내 SOP 검색 (CAPA·Chat)
 │   ├── rca/             # RCA Agent — 아래 "RCA Agent" 참고
 │   ├── capa/            # CAPA Agent — 아래 "CAPA Agent" 참고 (graph·state·nodes·write·verify·evaluation·prompts)
@@ -213,6 +214,7 @@ tests/
 ├── conftest.py          # anyio_backend, client, fake_registry(echo 에이전트) fixture
 ├── test_{domain}.py     # DB 불필요한 테스트
 ├── test_chat_turns.py  # 물어보기 턴 태스크 — done 뒤 압축·저장, 연결 끊김, 409·대기 (DB 불필요)
+│                       # (chat/test_history.py — 지난 사건·사건 진행, chat/test_my_tasks.py — 역할·내 처리 대기)
 ├── test_batch_card.py  # 배치 카드 규칙 — 공정 상태·현재 공정·양품 수·평균 (DB 불필요)
 ├── test_campaign_state.py # 수율 대시보드 배치 상태 규칙 (DB 불필요)
 ├── test_incident_draft.py # 발생보고서 초안 문장 (DB 불필요)
@@ -240,6 +242,7 @@ tests/
     ├── test_campaigns.py # 운영 중인 캠페인 API — 종료·다른 제품 제외, 배치 전부·순서·상태 / 과거 이력 — 완료 배치만(운영 중·종료), 걸친 캠페인은 전부, 최근 완료일 기준 기간, 날짜 범위, 422
     ├── test_notifications.py # 알림 API — 부족분·ID 일치, 이상 추세+일탈 2건·재감지 무시, 읽음 1번, 수신자 분리·재연결
     ├── test_chat.py     # 물어보기 API — 대화 소유·409·제목, SSE 순서·종료, seed 값 비교, 후속 질문, 재시작 뒤 맥락
+    ├── test_chat_seed.py # 물어보기 × dump.sql — '저번에…'가 717(851 진행 중), 사건 진행 상황, 역할별 처리 대기
     ├── report_seed.py   # 보고서 테스트 공용 시드 (담당 엔지니어·QA, RCA·CAPA·평가 배치)
     ├── test_incident_events.py # 목록 변경 SSE — 상태·생성·삭제·RCA 실패·CAPA 초안, 남의 사건, 재연결
     ├── test_incidents.py / test_incident_report.py / test_rca_report.py # 목록·발생보고서·RCA 보고서
@@ -474,6 +477,7 @@ Chat 서비스     ─ InvestigationContextService.build_batch_contexts(batch_no
 ### 툴 목록
 `build_investigation_tools(context_key)` = 조회·계산 6개 + 통계 6개. 따로 쓰려면 `build_context_tools` / `build_stats_tools`.
 여러 제품·공정 컨텍스트를 다루는 에이전트(Chat)는 `build_cross_scope_tools(contexts_key)`로 `compare_across_products`를 더한다.
+Chat은 사건 툴(`build_case_tools(cases_key, exclude_key)`·`build_my_tasks_tool(tasks_key)`)도 붙인다 — 서비스가 넣은 사건 목록·처리 대기를 state에서 읽기만 한다.
 
 | 툴 | 화면 용도 |
 |---|---|
@@ -492,6 +496,9 @@ Chat 서비스     ─ InvestigationContextService.build_batch_contexts(batch_no
 | `compare_across_products` | 다른 제품·공정 배치와 **기록값만** 나란히 (`base_scope`·`scope`·`same_scope`). 평소 값·통계 없음 |
 | `search_regulation` | KGMP 고시 검색 — 문서 근거 (검색 문서·문서 위치·원문 발췌·chunk_id) |
 | `search_literature` | 수율 일탈 원인 논문 검색 (영어) — 메커니즘 근거 (논문 제목·저자·쪽·발췌·chunk_id). RCA 5 Why 자재·측정·환경 가설 전용 |
+| `get_past_cases` | 지난 사건의 근본원인·실제 수행한 CAPA. 배치를 주지 않으면 **원인이 확정된(RCA 승인) 가장 최근 사건**(보던 배치 제외) + 진행 중 사건(`in_progress`). Chat |
+| `get_incident_status` | 사건 진행: 화면 상태·다음 처리 역할, RCA 결과(확정 \| 초안(승인 전)), CAPA 조치 담당자·기한·수행, 유효성 평가(승인 \| 초안)·평가 배치, 완료보고서. Chat |
+| `get_my_tasks` | 질문자가 담당자인 사건 중 내 역할의 처리 대기 (보고서 관리 카드 기준). Chat |
 | `search_sop` | 사내 SOP 검색 — 작업 절차·기준, 원인별 CA·PA 작성 기준 표, 유효성 판정 규칙 (SOP 제목·절 경로·`section`(절차·사례)·발췌·chunk_id). CAPA·Chat |
 
 ### 규칙
@@ -698,8 +705,9 @@ START → write(초안) → review ─승인→ write(평가 계획) → review 
 
 ## Chat Agent (물어보기) — `app/agents/chat/`, `app/services/chat_service.py`, `app/api/v1/chat.py`
 
-운영 값 조회·배치 간 비교·통계·전문 지식(KGMP 규정·사내 SOP) 질문에 답한다. 한 대화(thread) 안에서 배치 질문과 배치와 무관한
-지식 질문을 섞어도 맥락이 이어지고, 여러 배치(여러 제품 포함)를 다룰 수 있다. 추천 질문은 범위 밖.
+운영 값 조회·배치 간 비교·통계·전문 지식(KGMP 규정·사내 SOP)·지난 사건·사건 진행 질문에 답한다. 한 대화(thread) 안에서 배치
+질문과 배치와 무관한 지식 질문을 섞어도 맥락이 이어지고, 여러 배치(여러 제품 포함)를 다룰 수 있다. 공정 엔지니어·품질 담당자가
+같이 쓰며 답의 관점만 역할에 맞춘다. 조회만 한다 (편집·승인 요청은 화면을 안내). 추천 질문은 범위 밖.
 
 ### 그래프
 ```
@@ -708,10 +716,10 @@ START → understand → resolve ─┬→ answer_directly ───────
 ```
 | 노드 | 방식 |
 |---|---|
-| `understand` | LLM 구조화 출력 `ChatPlan` (intent·질문에 **명시된** 배치·기준·공정·지표·원인 요인·`batch_ref`·확인 질문). 입력: 요약 + 최근 대화 + 세션. `SKIP_STREAM_TAG` |
+| `understand` | LLM 구조화 출력 `ChatPlan` (intent·질문에 **명시된** 배치·기준·공정·지표·원인 요인·`batch_ref`·확인 질문). 입력: 요약 + 최근 대화 + 세션. `SKIP_STREAM_TAG`. 배치 없는 cause인데 '저번에·지난번' 표현이면 `apply_history_hint`가 history로 바로잡는다 |
 | `resolve` | 결정적 `targets.resolve_targets(plan, session, data)` → 대상 확정 + 배치 상태 issue + 활성 컨텍스트 + 경로 |
 | `answer_directly` | 결정적 문장을 `emit_answer`로 (확인 질문, 요청 배치가 모두 없음/범위 밖, 원인 요인 데이터 없음 → "확정할 수 없습니다") |
-| `agent` ⇄ `tools` | 공용 툴 12개 + `compare_across_products` + `get_past_cases` + `search_regulation` + `search_sop` ReAct (배치 데이터가 없으면 문서 검색 2개·`get_past_cases`만). 문서 검색 결과(KGMP·SOP)가 `sources`가 된다. 툴 루프는 `work`에 쌓는다. `SKIP_STREAM_TAG`, 툴 호출마다 `emit_step`. 예산 `CHAT_MAX_TOOL_CALLS` |
+| `agent` ⇄ `tools` | 공용 툴 12개 + `compare_across_products` + 사건 툴 3개(`get_past_cases`·`get_incident_status`·`get_my_tasks`) + `search_regulation` + `search_sop` ReAct (배치 데이터가 없으면 문서 검색 2개·사건 툴 3개만, `BATCHLESS_TOOLS`). 프롬프트는 질문자 역할(`asker_role`)로 답의 관점을 정한다 (`prompts.role_note`). 문서 검색 결과(KGMP·SOP)가 `sources`가 된다. 툴 루프는 `work`에 쌓는다. `SKIP_STREAM_TAG`, 툴 호출마다 `emit_step`. 예산 `CHAT_MAX_TOOL_CALLS` |
 | `respond` | 툴 결과로 최종 답 LLM 1회 — **이 노드 토큰만** SSE `delta`로 나간다 |
 | `finalize` | 결정적. 성공한 툴 결과에서 `sources`·`issues`·`comparisons` → `ChatResult`, 세션 갱신(`update_session`), 대화에 질문·답 추가, 턴 임시 값 비우기 |
 | `compact` | 대화가 `CHAT_MEMORY_MAX_TOKENS`(근사)를 넘으면 최근 `CHAT_MEMORY_KEEP_TURNS`턴만 남기고 이전 대화를 기존 요약과 합쳐 다시 요약(LLM 1회, `SKIP_STREAM_TAG`) → 접은 메시지 `RemoveMessage`. 실패하면 경고 로그(`error_type`)만 남기고 다음 턴에 다시 시도. `result`를 비운다 |
@@ -722,8 +730,8 @@ START → understand → resolve ─┬→ answer_directly ───────
 | 세션 | `messages` | 대화만 — 턴마다 질문 + 최종 답. 툴 루프(`work`)는 넣지 않는다 |
 | 세션 | `summary` | `compact`가 접은 이전 대화 요약 (배치·비교 방향·확인된 수치·확정 못 한 원인·인용 규정을 남기게 한다) |
 | 세션 | `session` | `ChatSessionMemory`(dict로 저장): `focus`(지금 대상: 배치·기준 배치·공정·지표·intent), `interest`(관심 배치 ≤20, 오래 안 본 것부터 밀어냄), `recent_sources`(≤5), `turn` |
-| 턴 입력 | `question`, `chat_contexts`, `missing_batch_nos`, `excluded_batches` | 서비스가 `nodes.turn_input()`으로 넣는다 (임시 값 초기화 포함) |
-| 임시·출력 | `chat_context`, `work`, `plan`, `targets`, `issues` / `result` | `finalize` / `compact`가 비운다 — 큰 컨텍스트·툴 결과·pydantic 출력이 세션에 남지 않는다 |
+| 턴 입력 | `question`, `chat_contexts`, `missing_batch_nos`, `excluded_batches`, `past_cases`(사건 목록), `asker_role`·`my_tasks`(질문자 역할·처리 대기) | 서비스가 `nodes.turn_input()`으로 넣는다 (임시 값 초기화 포함) |
+| 임시·출력 | `chat_context`, `work`, `plan`, `targets`, `issues`, `case_exclude` / `result` | `finalize` / `compact`가 비운다 — 큰 컨텍스트·툴 결과·pydantic 출력이 세션에 남지 않는다 |
 
 - 실행은 `durability="exit"`: 턴이 끝날 때 한 번만 저장한다. 턴이 실패하면 LangGraph가 실패 지점 state를 저장하지만
   대화·세션 필드는 바뀌지 않았고, 다음 턴 입력(`turn_input`)이 임시 값(`work` 등)을 먼저 비운다.
@@ -735,7 +743,21 @@ START → understand → resolve ─┬→ answer_directly ───────
   → `compare_across_products`(기록값만, 통계 비교 없음을 답에 밝힌다).
 - 서비스(`ChatService.prepare`)가 질문에서 배치 번호 후보를 정규식으로 뽑아(`extract_batch_candidates`, 최대 10개,
   `10개`·`97%`·`2021년`처럼 단위가 붙은 수 제외) 세션의 관심 배치와 합쳐 `build_batch_contexts`로 적재한다.
-  둘 다 없으면 적재하지 않는다. 실제 대상은 LLM(understand)이 정한다.
+  둘 다 없으면 적재하지 않는다. 실제 대상은 LLM(understand)이 정한다. 한국어 단위(개·년·월·일·시·분·초·회·정)는 수가
+  그 단위로 **끝날 때만**(뒤에 조사·공백·문장 끝) 뺀다 — `851 분말`·`851 일탈`·`851 정제`의 851은 후보다.
+- 제조지시 수량·하한·부족분·작업 시각·설비·주성분 로트는 분석 변수가 아니라 배치 기본 정보(`get_focus_batch`)다.
+  지표로 읽혀도 `unknown_metric`으로 알리지 않는다 (`targets.FOCUS_FIELDS`) — 알리면 답이 '기록 없음'이 된다.
+- **사건 질문** — 서비스가 최근 사건 20건(발생 일시 최신순, 상태 무관, `IncidentRepository.list_cases` → `chat_service.case_view`)을
+  턴마다 `past_cases`로 넣는다. 서술 칸은 `CASE_TEXT_CHARS`로 자른다.
+  - `history`(지난 사건의 원인·조치: '저번에 수율이 떨어졌을 때 원인이 뭐였어?', '717 때 원인'): 배치 데이터 없이 사건 툴로 답한다.
+    배치를 쓰지 않았으면 '저번' = RCA가 승인된(근본원인 확정) 가장 최근 사건, **보던 배치(focus)의 사건은 뺀다**
+    (`case_exclude`, 결정적). 진행 중인 사건은 `in_progress`로 따로 넘겨 답에 덧붙인다. focus·관심 배치는 바꾸지 않는다.
+  - `report`(이번 사건의 진행·결과: 'RCA 결과는?', '조치 다 끝났어?', '유효성 평가 결과는?', '내가 처리할 보고서 있어?'):
+    질문의 배치 → 없으면 보던 배치. 배치 데이터가 없어도 되묻지 않는다. 승인 전 RCA·유효성 평가는 `초안(승인 전)`으로
+    넘기고 답도 확정처럼 쓰지 않는다 (`rca_result`, `effectiveness_review.result`).
+- **역할** — 라우터가 로그인 프로필(`CurrentProfileDep`)을 넘기고, 서비스는 역할(`people.role`)만 `asker_role`로 그래프에 넣는다
+  (이름·로그인 ID는 LLM에 보내지 않는다). 내 처리 대기(`chat_service.my_tasks`) = `list_assigned` 중 `wf.SUMMARY_CARDS`의 내 역할
+  상태이고 `wf.is_assignee`인 사건 (보고서 관리 카드와 같은 기준). 다룰 수 있는 데이터는 역할과 무관하게 같다.
 
 ### 데이터 상태 구별 — `ChatIssue.kind`
 | kind | 상황 |
@@ -747,6 +769,7 @@ START → understand → resolve ─┬→ answer_directly ───────
 | `unknown_metric` | 분석 데이터에 없는 지표 |
 | `no_documents` | 문헌 검색(규정·SOP) 결과 없음 (`no_results`). `tool`로 어느 검색인지 구별 |
 | `tool_failed` | 검색 저장소 장애, 예상 못한 툴 예외 (`ToolNode(handle_tool_errors=tool_error_message)` → `[tool_failed]`) |
+| `no_cases` | 찾는 사건이 없음 — 배치의 사건 기록 없음, 원인이 확정된 지난 사건 없음 (`get_past_cases`·`get_incident_status`의 `no_results`) |
 | `insufficient_evidence` | 원인 질문인데 그 요인 데이터가 없음 (예: 외기 온도. 작업실 온습도·외기 습도는 IPC `ipc_powder_room_*`·`ipc_powder_outdoor_rh`로 있다) → 원인을 확정하지 않는다 |
 
 ### API
@@ -784,13 +807,20 @@ POST …/messages {"message": "..."}
 - 그래프: `tests/agents/chat/fake_model.ScriptedChatModel` — `with_structured_output`(plan)·`bind_tools`(툴 턴 대본)·`ainvoke`
   (`GenericFakeChatModel`로 실제 토큰 스트리밍, 요약 호출은 `SUMMARY_SYSTEM`으로 구별해 `summary` 대본). 툴·통계는 실제로 돈다.
   규정 검색은 `get_vector_search_repository`만 monkeypatch. 여러 턴은 `ChatConversation`(InMemorySaver, 같은 thread_id).
-  `test_session.py`(지식 질문 끼우기·관심 배치·다른 제품 비교), `test_compaction.py`(요약·삭제·보존·실패).
+  `test_session.py`(지식 질문 끼우기·관심 배치·다른 제품 비교), `test_compaction.py`(요약·삭제·보존·실패),
+  `test_history.py`('저번에…' → 보던 배치를 뺀 지난 사건·focus 유지, 사건 진행·초안), `test_my_tasks.py`(역할별 처리 대기·관점),
+  `tests/agents/tools/test_case_tools.py`(최근 확정 사건 선택·진행 중 사건).
 - 턴 실행: `tests/test_chat_turns.py` — done이 압축 전에 나가고 연결을 닫아도 턴이 저장됨, 실패한 턴은 세션 불변·다음 턴 정상,
   압축 중 질문은 기다림, 답하는 중 409.
 - API: `tests/db/test_chat.py` — 대본 그래프(registry override)로 SSE 순서·`done`/`error` 종료·스트림 중 열린 트랜잭션 0,
   대화 소유(404)·409·제목, 실제 Chat 그래프 + 대본 LLM으로 seed 값·차이·없는 배치·누락값·후속 질문·다시 열기,
   Postgres checkpointer로 풀·그래프를 새로 만들어도(재시작) 이어지는 대화.
   `_ask`는 SSE 뒤 `chat_turns.wait(thread_id)`로 저장까지 기다린다.
+  `tests/db/test_chat_seed.py` — dump.sql + 시연 851 적재 상태에서 '저번' 사건이 717(발생일·수율·근본원인·조치), 851은 진행 중,
+  717·851의 진행 상황 값, 공정 엔지니어·품질 담당자의 처리 대기가 다름.
+- 시연 흐름 질문 평가(실제 LLM): `scripts/demo_scenario.py --chat` — 단계(851 적재 → RCA → 발송 → CAPA 진행 → 평가 초안 → 종결)마다
+  두 역할의 질문(`scripts/chat_scenario.py`, 이슈 #54 표)을 `--chat-runs`(3)번씩 새 대화로 묻고 필수 말·내부 용어·출처로
+  PASS/FAIL, TTFT·완료 P95를 출력한다. 프롬프트를 바꾼 뒤 돌려 비교한다.
 
 ## Notifications (알림) — `app/services/notification_service.py`, `app/api/v1/notifications.py`
 
@@ -957,7 +987,8 @@ local·dev일 때만 라우터를 등록한다 (`app/main.py`).
 - **전체 시연 검증 (배치 프로그램)**: `DEMO_PRO_PASSWORD=… DEMO_QA_PASSWORD=… uv run python scripts/demo_scenario.py` — 실행 중인 로컬 서버에
   851 적재부터 종결까지 API로 실행(실제 LLM)하고 응답을 `scripts/out/<시각>/`에 남긴 뒤 프롬프트 목표(유보 문구·비교시험 값 인용·
   조치 수행의 852 적재·유효성 판정·알림 수)를 PASS/FAIL로 출력한다. 852는 따로 적재하지 않는다 (조치 수행이 적재).
-  프롬프트를 바꾼 뒤 다시 돌려 비교한다. 사용법·종료 코드는 README "시연 시나리오 스크립트 (배치 프로그램)".
+  프롬프트를 바꾼 뒤 다시 돌려 비교한다. `--chat`을 주면 단계마다 챗봇 질문도 평가한다 (Chat Agent "테스트").
+  사용법·종료 코드는 README "시연 시나리오 스크립트 (배치 프로그램)".
 
 ## SSE — `app/api/sse.py`
 

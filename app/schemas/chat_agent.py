@@ -18,7 +18,11 @@ class ChatPlan(BaseModel):
 
     intent: ChatIntent = Field(
         description="lookup 값 조회, compare 배치 비교, analysis 통계 분석, "
-        "knowledge 규정·전문 지식, cause '…때문이야?' 같은 원인 질문, other 그 밖"
+        "knowledge 규정·전문 지식, cause '…때문이야?' 같은 이 배치의 원인 질문, "
+        "history 지난 사건의 원인·조치 ('저번에 수율이 떨어졌을 때 원인', '지난번 일탈 조치', "
+        "'717 때 원인'), report 사건 진행·보고서 결과 ('RCA 결과는?', '조치 다 끝났어?', "
+        "'CA-R1-01 담당자·기한', '유효성 평가 결과', '이번 사건 요약', '지금 어느 단계야?'), "
+        "other 그 밖"
     )
     batch_nos: list[str] = Field(
         default=[], description="질문에 쓰인 배치 번호만 (예: ['850', '851']). 언급 순서대로"
