@@ -11,6 +11,9 @@
 - RCA·CAPA·유효성 평가는 실제 LLM으로 돈다 (수 분). 단계마다 응답을 `--out`에 JSON으로 남기고,
   끝에 프롬프트 목표(유보 문구, 비교시험 값 인용 등)를 PASS/FAIL로 출력한다.
   검사가 실패해도 실행은 멈추지 않는다.
+- `--chat`: 단계마다(851 적재 → RCA 끝 → RCA 발송 → CAPA 진행 → 유효성 평가 초안 → 종결) 두 역할의
+  챗봇 질문을 `--chat-runs`번씩 묻고 검사에 더한다 (`chat_scenario.py`, 질문 표는 이슈 #54).
+  답은 `chat.json`에 남는다.
 - 비밀번호는 환경변수로만 받는다. localhost가 아니면 실행하지 않는다 (시연 API가 데이터를 지운다).
 """
 
@@ -26,6 +29,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+import chat_scenario
 import httpx
 
 API = "/api/v1"
@@ -48,7 +52,11 @@ class ScenarioError(RuntimeError):
 
 
 class Scenario:
-    def __init__(self, base_url: str, out: Path, timeouts: dict[str, float]) -> None:
+    def __init__(
+        self, base_url: str, out: Path, timeouts: dict[str, float], chat_runs: int = 0
+    ) -> None:
+        self.chat_runs = chat_runs
+        self.chat_rows: list[dict[str, Any]] = []
         self.base_url = base_url
         self.out = out
         self.timeouts = timeouts
@@ -98,6 +106,16 @@ class Scenario:
                 raise ScenarioError(f"{name} {self.timeouts[name]:.0f}초 안에 끝나지 않음")
             await asyncio.sleep(POLL_SECONDS)
 
+    async def ask_chat(self, stage: str, pro: httpx.AsyncClient, qa: httpx.AsyncClient) -> None:
+        """`--chat`이면 이 단계의 챗봇 질문을 묻는다."""
+        if not self.chat_runs:
+            return
+        rows = await chat_scenario.ask_stage(stage, {"pro": pro, "qa": qa}, self.chat_runs)
+        self.chat_rows.extend(rows)
+        self.save("chat", self.chat_rows)
+        passed = sum(r["passed"] == r["runs"] for r in rows)
+        self.log("-", f"챗봇 질문 [{stage}]", f"{passed}/{len(rows)} 문항 통과")
+
     async def run(self, pro: httpx.AsyncClient, qa: httpx.AsyncClient) -> int:
         # 1. 시연 배치 초기화·적재 (851을 지우면 852도 지워진다)
         await self.call(pro, "DELETE", f"/demo/batches/{BATCH}", expect=(200, 404))
@@ -105,6 +123,7 @@ class Scenario:
         incident_id = loaded["incident_id"]
         self.save("load", loaded)
         self.log("pro", f"{BATCH} 적재", f"사건 {incident_id}, 수율 {loaded['yield_pct']}%")
+        await self.ask_chat("loaded", pro, qa)
 
         # 2. 발생보고서 승인 → RCA
         await self.call(pro, "POST", f"/incidents/{incident_id}/approve", expect=(202,))
@@ -122,10 +141,12 @@ class Scenario:
         )
         self.save("rca", rca)
         self.log("pro", "RCA 완료", f"{rca['run'].get('duration_sec')}초")
+        await self.ask_chat("rca_done", pro, qa)
 
         # 3. RCA 보고서 발송 → 4. 품질 담당자 승인 → CAPA Agent
         self.save("rca_report", await self.call(pro, "POST", f"/rca/{incident_id}/report/submit"))
         self.log("pro", "RCA 보고서 발송")
+        await self.ask_chat("rca_submitted", pro, qa)
         await self.call(qa, "POST", f"/rca/{incident_id}/report/approve")
         self.log("qa", "RCA 보고서 승인 → CAPA 시작")
         capa = await self.poll(
@@ -139,6 +160,7 @@ class Scenario:
         # 5. CAPA 승인 → 6. 조치 수행 (조치 후 배치 852 적재) → 7. 852로 유효성 평가 초안
         await self.call(qa, "POST", f"/capa/{incident_id}/approve")
         self.log("qa", "CAPA 승인 → CAPA 진행 중")
+        await self.ask_chat("capa_running", pro, qa)
         # 조치 수행은 사건 단위: CA·PA를 한 번에 완료하고, 852가 없으면 이 호출이 적재한 뒤
         # 유효성 평가를 시작한다 (852를 따로 적재하지 않는다)
         done = await self.call(pro, "POST", f"/demo/capa/{incident_id}/actions")
@@ -161,6 +183,7 @@ class Scenario:
         )
         self.save("effectiveness_draft", effectiveness)
         self.log("qa", "유효성 평가 초안", str(effectiveness["review"]["overall_judgment"]))
+        await self.ask_chat("evaluated", pro, qa)
 
         # 8. 유효성 평가 승인 → CAPA 보고서 승인 → 완료보고서 종결
         capa_path = f"/capa/{incident_id}"
@@ -178,6 +201,7 @@ class Scenario:
         closed = await self.call(qa, "POST", f"{completion}/approve")
         self.save("completion", closed)
         self.log("qa", "완료보고서 승인", closed["status"])
+        await self.ask_chat("closed", pro, qa)
 
         for who, client in (("pro", pro), ("qa", qa)):
             items = (await self.call(client, "GET", "/notifications?limit=100"))["items"]
@@ -298,6 +322,8 @@ async def main() -> int:
     parser.add_argument("--rca-timeout", type=float, default=600)
     parser.add_argument("--capa-timeout", type=float, default=600)
     parser.add_argument("--eval-timeout", type=float, default=300)
+    parser.add_argument("--chat", action="store_true", help="단계별 챗봇 질문 평가")
+    parser.add_argument("--chat-runs", type=int, default=3, help="질문마다 반복 횟수")
     args = parser.parse_args()
 
     if urlparse(args.base_url).hostname not in LOCAL_HOSTS:
@@ -311,12 +337,12 @@ async def main() -> int:
     out = args.out or Path(__file__).parent / "out" / datetime.now().strftime("%Y%m%d-%H%M%S")
     out.mkdir(parents=True, exist_ok=True)
     timeouts = {"rca": args.rca_timeout, "capa": args.capa_timeout, "evaluation": args.eval_timeout}
-    scenario = Scenario(args.base_url, out, timeouts)
+    scenario = Scenario(args.base_url, out, timeouts, args.chat_runs if args.chat else 0)
 
     status = 0
     async with (
-        httpx.AsyncClient(base_url=args.base_url, timeout=60) as pro,
-        httpx.AsyncClient(base_url=args.base_url, timeout=60) as qa,
+        httpx.AsyncClient(base_url=args.base_url, timeout=120) as pro,
+        httpx.AsyncClient(base_url=args.base_url, timeout=120) as qa,
     ):
         try:
             await _login(pro, args.pro_id, passwords[0])
@@ -328,7 +354,7 @@ async def main() -> int:
             status = 1
     scenario.save("timeline", scenario.timeline)
 
-    results = checks(scenario.saved)
+    results = checks(scenario.saved) + chat_scenario.summary(scenario.chat_rows)
     scenario.save("checks", [{"check": n, "pass": ok, "detail": d} for n, ok, d in results])
     print("\n검사 결과")
     for name, ok, detail in results:
