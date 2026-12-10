@@ -128,54 +128,19 @@ flowchart TD
 
 ## API
 
-모든 경로 앞에 `/api/v1`이 붙습니다 (`/health` 제외). `{id}`는 사건의 `incident_id`입니다. 응답 예시와 자세한 동작은 [docs/API.md](docs/API.md), 요청·응답 형식은 Swagger에 있습니다.
+전체 목록은 Swagger(<http://localhost:8000/docs>), 자세한 동작과 예시는 [docs/API.md](docs/API.md)에 있습니다. 모든 경로 앞에 `/api/v1`이 붙습니다.
 
-| 영역 | Method | Path | 하는 일 |
-|---|---|---|---|
-| 상태 | GET | `/health` | 서버·DB 상태 |
-| 인증 | POST | `/auth/login` · `/auth/logout` | 로그인(세션 쿠키 8시간)·로그아웃 |
-| | GET | `/auth/status` · `/users/me` | 로그인 여부·내 정보 |
-| 대시보드 | GET | `/campaigns/active` | 운영 중인 캠페인과 배치별 수율 |
-| | GET | `/campaigns/history` | 과거 이력 (3개월·6개월·1년·전체·날짜 범위) |
-| | GET | `/batches/{batch_no}/card` | 배치 카드 |
-| 사건 | GET | `/incidents` · `/incidents/summary` | 내 사건 목록·처리 대기 카드 |
-| | GET | `/incidents/events` | 목록 변경 알림 (SSE) |
-| | GET | `/incidents/{id}/lifecycle` | 단계별 진행 상태 |
-| | GET·PATCH | `/incidents/{id}/report` | 발생보고서 조회·저장 |
-| | POST | `/incidents/{id}/approve` | 발생보고서 승인 → RCA 시작 |
-| RCA | POST·GET | `/rca/{id}` | 분석 시작·결과 |
-| | GET | `/rca/{id}/events` | 진행 상황 (SSE) |
-| | GET | `/rca/{id}/evidence` | 6M 범주별 근거 자료 |
-| | GET·PATCH | `/rca/{id}/report` | RCA 보고서 조회·저장 |
-| | POST | `/rca/{id}/report/submit` · `/rca/{id}/report/approve` | 작성 완료·승인 |
-| CAPA | GET·PATCH | `/capa/{id}` | CAPA 보고서 조회·저장 |
-| | POST | `/capa/{id}` | CAPA Agent 다시 시작 |
-| | POST | `/capa/{id}/approve` · `/capa/{id}/report/approve` | CAPA 분석 승인·CAPA 보고서 승인 |
-| | GET | `/capa/{id}/actions` · `/capa/{id}/actions/{action_id}` | 조치 이행 기록 |
-| | GET·PATCH | `/capa/{id}/effectiveness` | 유효성 평가 조회·저장 |
-| | POST | `/capa/{id}/effectiveness/approve` | 유효성 평가 승인 |
-| 완료보고서 | GET·PATCH | `/completion/{id}` | 조회·저장 |
-| | POST | `/completion/{id}/approve` | 승인 → 사건 종결 |
-| 알림 | GET | `/notifications` · `/notifications/unread-count` | 목록·안 읽은 수 |
-| | GET | `/notifications/events` | 새 알림 (SSE) |
-| | POST | `/notifications/{notification_id}/read` | 읽음 처리 |
-| | POST | `/notifications/yield-events` | 수율 감지 결과 받기 |
-| 물어보기 | POST·GET | `/chat/threads` · `/chat/threads/{thread_id}` | 대화 만들기·다시 열기 |
-| | POST | `/chat/threads/{thread_id}/messages` | 질문 → 답 (SSE) |
-| 시연 (local·dev) | POST·DELETE | `/demo/batches/{batch_no}` | 시연 배치 적재·삭제 |
-| | POST | `/demo/capa/{id}/actions` | 조치 수행 |
-| 예시 | GET·POST | `/products…` · `/agents…` | 샘플 제품 조회·범용 Agent 실행 |
-
-오류 본문의 `detail`은 항상 한국어 문장이라 화면에 그대로 보여 줄 수 있습니다.
-
-| 코드 | 뜻 |
+| 경로 | 하는 일 |
 |---|---|
-| 401 | 로그인 필요 |
-| 403 | 역할이 다르거나 그 배치의 담당자가 아님 |
-| 404 | 없는 사건·보고서·대화 |
-| 409 | 지금 상태에서 할 수 없음, 이미 승인함 (원인은 `code`) |
-| 422 | 입력 오류(`errors`) 또는 필수 칸 누락(`missing_fields`) |
-| 503 | DB나 문서 검색에 연결할 수 없음 |
+| `/auth` | 로그인·로그아웃 |
+| `/campaigns` · `/batches` | 수율 대시보드, 과거 이력 |
+| `/incidents` | 사건 목록, 발생보고서 |
+| `/rca` | 근본원인 분석, RCA 보고서 |
+| `/capa` | CAPA 보고서, 유효성 평가 |
+| `/completion` | 완료보고서, 사건 종결 |
+| `/notifications` | 알림 |
+| `/chat` | 물어보기 |
+| `/demo` | 시연 배치 적재·조치 수행 (local·dev) |
 
 ## Directory Structure
 
