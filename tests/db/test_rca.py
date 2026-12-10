@@ -42,7 +42,7 @@ from app.repositories.batch_analysis_repository import BatchAnalysisRepository
 from app.repositories.rca_repository import RcaRepository
 from app.schemas.agent import EndUser
 from app.schemas.investigation import EvidenceRef
-from app.schemas.rca import STAGE_LABELS, RcaProgressResponse, RcaStartRequest
+from app.schemas.rca import PHASE_LABELS, RcaProgressResponse, RcaStartRequest
 from app.schemas.rca_agent import (
     EvidenceRow,
     HypothesisOutcome,
@@ -168,38 +168,71 @@ def _result(ctx: Any, observed: str) -> RcaResult:
     )
 
 
+CELLS = [
+    {"category_6m": c, "hypothesis_code": code, "title": t, "detail": None, "status": "대기"}
+    for c, code, t in (("방법", "H2", "셋업 장기화"), ("자재", "H1", "주성분 로트"))
+]
+RANKED = [
+    {"category_6m": "방법", "hypothesis_code": "H2", "status": "결과",
+     "cause_label": "R1", "review_status": "채택"},
+    {"category_6m": "자재", "hypothesis_code": "H1", "status": "결과",
+     "cause_label": None, "review_status": "보류"},
+]  # fmt: skip
+
+
+async def _scripted_progress(
+    gates: dict[str, asyncio.Event] | None = None, *, fail: bool = False
+) -> None:
+    """실제 RCA 노드와 같은 모양의 진행 이벤트 (시작 → 완료, phase).
+
+    gates[이름]이 있으면 그 일을 시작한 뒤 풀릴 때까지 멈춘다 (hypothesize·H2·H1·draft).
+    """
+    gates = gates or {}
+
+    async def pause(name: str) -> None:
+        if name in gates:
+            await gates[name].wait()
+
+    def start(stage: int, phase: str, **data: Any) -> None:
+        emit_step(stage, PHASE_LABELS[phase], event="start", phase=phase, **data)
+
+    def done(stage: int, phase: str, text: str, **data: Any) -> None:
+        emit_step(stage, text, event="done", phase=phase, **data)
+
+    start(1, "compare")
+    done(1, "compare", "과거 7배치와 비교: 3개 항목 중 1개가 평소와 달라요")
+    start(1, "train")
+    done(1, "train", "데이터가 부족해 모델 학습을 건너뛰었어요", skipped=True)
+    start(2, "hypothesize")
+    await pause("hypothesize")
+    done(2, "hypothesize", "원인 가설 2개를 세웠어요", five_why_total=2, cells=CELLS)
+    for cell in CELLS:
+        start(3, "five_why", **{**cell, "status": "5 Why 중"})
+        await pause(cell["hypothesis_code"])
+        if fail:
+            raise RuntimeError("boom")
+        done(
+            3,
+            "five_why",
+            f"5 Why, {cell['category_6m']} '{cell['title']}': 2단계 중 1단계를 근거로 확인했어요",
+            stop_reason=f"{cell['title']} 끝",
+            **{**cell, "status": "5 Why 끝"},
+        )
+    start(4, "relate")
+    done(4, "relate", "통계 검정: 항목 1개 중 1개가 수율과 유의한 관계예요")
+    start(5, "consolidate")
+    done(5, "consolidate", "가설 2개를 원인 후보 1개로 묶었어요")
+    start(6, "prioritize")
+    done(6, "prioritize", "유력한 원인 1개를 찾았어요: R1 셋업 장기화", cells=RANKED)
+    start(6, "draft")
+    await pause("draft")
+    done(6, "draft", "조사 보고서 초안을 작성했어요")
+
+
 def _fake_rca_graph(observed: str = "B8 타정 수율 96.506%", *, fail: bool = False):
     async def run(state: RcaState) -> dict:
         ctx = as_context(state[CONTEXT_KEY], CONTEXT_KEY)
-        emit_step(1, "자료 모으기, 비교 7배치")
-        cells = [
-            {
-                "category_6m": c,
-                "hypothesis_code": code,
-                "title": t,
-                "detail": None,
-                "status": "대기",
-            }
-            for c, code, t in (("방법", "H2", "셋업 장기화"), ("자재", "H1", "주성분 로트"))
-        ]
-        emit_step(2, "가설 세우기, 2개 남김", five_why_total=2, cells=cells)
-        for cell in cells:
-            emit_step(3, "5 Why", event="start", **cell)
-            if fail:
-                raise RuntimeError("boom")
-            emit_step(3, "5 Why", event="done", stop_reason=f"{cell['title']} 끝", **cell)
-        emit_step(4, "수율과의 관계 확인")
-        emit_step(5, "겹치는지 확인, 원인 후보 1개")
-        emit_step(
-            6,
-            "원인 번호 매기기, R1",
-            cells=[
-                {"category_6m": "방법", "hypothesis_code": "H2", "status": "결과",
-                 "cause_label": "R1", "review_status": "채택"},
-                {"category_6m": "자재", "hypothesis_code": "H1", "status": "결과",
-                 "cause_label": None, "review_status": "보류"},
-            ],
-        )  # fmt: skip
+        await _scripted_progress(fail=fail)
         return {"result": _result(ctx, observed)}
 
     builder = StateGraph(RcaState)
@@ -265,14 +298,18 @@ async def test_rca_start_progress_and_result(
 
     progress = await _final_progress(client)
     assert progress["run"]["status"] == "done"
-    assert (progress["stage"], progress["stage_label"]) == (6, STAGE_LABELS[6])
+    assert (progress["stage"], progress["stage_label"]) == (6, "분석 완료")
     assert (progress["five_why_done"], progress["five_why_total"]) == (2, 2)
     cells = {c["category_6m"]: c for c in progress["six_m"]}
     assert len(cells) == 6
     assert (cells["방법"]["status"], cells["방법"]["cause_label"]) == ("결과", "R1")
     assert cells["환경"]["status"] == "대기"
-    # 5 Why 시작 이벤트는 화면 목록에서 뺀다
-    assert all(s["data"].get("event") != "start" for s in progress["steps"])
+    # 시작 이벤트는 화면 목록에서 뺀다 (한 일만)
+    assert all(s["data"].get("event") == "done" for s in progress["steps"])
+    assert [s["text"] for s in progress["steps"]][-2:] == [
+        "유력한 원인 1개를 찾았어요: R1 셋업 장기화",
+        "조사 보고서 초안을 작성했어요",
+    ]
 
     result = (await client.get(URL)).json()
     assert result["steps"] == progress["steps"] != []
@@ -457,7 +494,8 @@ async def test_rca_failure_is_recorded(
 
     progress = await _final_progress(client)
     assert progress["run"]["status"] == "failed"
-    assert progress["steps"][-1]["text"] == "분석 중 오류로 멈춤"
+    assert progress["steps"][-1]["text"] == "오류로 분석이 멈췄어요. 다시 시작해 주세요"
+    assert progress["stage_label"] == "분석 중단"
     assert (await client.get(URL)).status_code == 404
     async with database.transaction() as session:
         assert (await session.get(IncidentReport, INCIDENT)).status == "RCA 진행 중"
@@ -531,7 +569,7 @@ async def test_rca_stale_run_expires(
     async with database.transaction() as session:
         old = await session.get(RcaAgentRun, stale)
         assert old.status == "failed"
-        assert old.steps[-1]["text"] == "분석이 시간 안에 끝나지 않아 멈춤"
+        assert old.steps[-1]["text"] == "시간이 초과돼 분석이 멈췄어요. 다시 시작해 주세요"
 
 
 async def test_rca_not_found(
@@ -600,28 +638,12 @@ async def test_rca_events_stale_run_ends_as_failed(
     assert last == "[DONE]"
 
 
-def _paused_rca_graph(gates: list[asyncio.Event]):
-    """5 Why 도중 멈추는 대본 그래프. gates[0]: H2 5 Why, gates[1]: H1 5 Why."""
+def _paused_rca_graph(gates: dict[str, asyncio.Event]):
+    """멈추는 대본 그래프. gates 키: hypothesize, H2·H1(5 Why), draft."""
 
     async def run(state: RcaState) -> dict:
         ctx = as_context(state[CONTEXT_KEY], CONTEXT_KEY)
-        cells = [
-            {"category_6m": c, "hypothesis_code": code, "title": t, "detail": None,
-             "status": "대기"}
-            for c, code, t in (("방법", "H2", "셋업 장기화"), ("자재", "H1", "주성분 로트"))
-        ]  # fmt: skip
-        emit_step(1, "자료 모으기, 비교 7배치")
-        emit_step(2, "가설 세우기, 2개 남김", five_why_total=2, cells=cells)
-        for cell, gate in zip(cells, gates, strict=True):
-            emit_step(3, "5 Why", event="start", **cell)
-            await gate.wait()
-            emit_step(3, "5 Why", event="done", stop_reason="끝", **cell)
-        emit_step(4, "수율과의 관계 확인")
-        emit_step(5, "겹치는지 확인, 원인 후보 1개")
-        emit_step(6, "원인 번호 매기기, R1", cells=[
-            {"category_6m": "방법", "hypothesis_code": "H2", "status": "결과",
-             "cause_label": "R1", "review_status": "채택"},
-        ])  # fmt: skip
+        await _scripted_progress(gates)
         return {"result": _result(ctx, "관찰")}
 
     builder = StateGraph(RcaState)
@@ -655,7 +677,7 @@ async def test_rca_events_leave_and_return_match_live_progress(
     다시 구독하면 끊긴 사이의 진행까지 담긴 실제 상태부터 받는다.
     """
     await _prepare(database)
-    gates = [asyncio.Event(), asyncio.Event()]
+    gates = {"H2": asyncio.Event(), "H1": asyncio.Event()}
     registry = AgentRegistry()
     registry.register(
         "rca", Agent(description="paused", graph_like=_paused_rca_graph(gates), chat=False)
@@ -685,7 +707,7 @@ async def test_rca_events_leave_and_return_match_live_progress(
         await watch_a.aclose()  # 페이지 이탈
 
         # 이탈한 동안 분석이 진행된다
-        gates[0].set()
+        gates["H2"].set()
         live = await _wait_until(service, lambda p: p.five_why_done == 1)
         await asyncio.sleep(0.05)
         assert live.run.elapsed_sec is not None
@@ -698,10 +720,10 @@ async def test_rca_events_leave_and_return_match_live_progress(
         assert (cells["방법"], cells["자재"]) == ("5 Why 끝", "5 Why 중")
         assert first_b.five_why_done == 1
 
-        gates[1].set()
+        gates["H1"].set()
         snapshots = [p async for p in watch_b if p is not None]
     finally:
-        for gate in gates:
+        for gate in gates.values():
             gate.set()
         await rca_runs.wait(INCIDENT)
 
@@ -715,11 +737,111 @@ async def test_rca_events_leave_and_return_match_live_progress(
     assert await _count(database, RcaHypothesis) == 3
 
 
+def _paused_service(database: Database, gates: dict[str, asyncio.Event]) -> RcaService:
+    registry = AgentRegistry()
+    registry.register(
+        "rca", Agent(description="paused", graph_like=_paused_rca_graph(gates), chat=False)
+    )
+    settings = get_settings().model_copy(update={"RCA_PROGRESS_POLL_SECONDS": 0.02})
+    return RcaService(
+        database,
+        AgentService(registry, settings),
+        settings,
+        repository_factory=RcaRepository,
+        context_service_factory=lambda s: InvestigationContextService(BatchAnalysisRepository(s)),
+    )
+
+
+async def test_rca_stage_label_follows_current_work(database: Database) -> None:
+    """'지금 하는 일'은 가장 최근에 시작한 일이다.
+
+    2·6단계 시작 이벤트는 5 Why 수·6M 칸을 바꾸지 않는다."""
+    await _prepare(database)
+    gates = {name: asyncio.Event() for name in ("hypothesize", "H2", "draft")}
+    service = _paused_service(database, gates)
+    await service.start(INCIDENT, RcaStartRequest(), EndUser(id="anonymous", source="anonymous"))
+    try:
+        writing = await _wait_until(service, lambda p: p.stage == 2)
+        assert writing.stage_label == "분석 결과로 원인 가설을 세우고 있어요"
+        assert [s.text for s in writing.steps] == [
+            "과거 7배치와 비교: 3개 항목 중 1개가 평소와 달라요",
+            "데이터가 부족해 모델 학습을 건너뛰었어요",
+        ]
+
+        gates["hypothesize"].set()
+        checking = await _wait_until(service, lambda p: p.stage == 3)
+        assert checking.stage_label == (
+            "5 Why로 가설 검증 중 (0/2): 통계 분석과 문서 검색으로 확인하고 있어요"
+        )
+        assert (checking.five_why_done, checking.five_why_total) == (0, 2)
+        cells = {c.category_6m: c.status for c in checking.six_m}
+        assert (cells["방법"], cells["자재"]) == ("5 Why 중", "대기")
+
+        gates["H2"].set()
+        drafting = await _wait_until(
+            service, lambda p: p.stage_label == "조사 보고서 초안을 쓰고 있어요"
+        )
+        assert (drafting.stage, drafting.five_why_done, drafting.five_why_total) == (6, 2, 2)
+        cells = {c.category_6m: c for c in drafting.six_m}
+        assert (cells["방법"].status, cells["방법"].cause_label) == ("결과", "R1")
+        assert all(s.data.get("event") == "done" for s in drafting.steps)
+        assert drafting.steps[-1].text == "유력한 원인 1개를 찾았어요: R1 셋업 장기화"
+
+        gates["draft"].set()
+        await rca_runs.wait(INCIDENT)
+        final = await _snapshot(service)
+        assert (final.run.status, final.stage, final.stage_label) == ("done", 6, "분석 완료")
+        assert final.steps[-1].text == "조사 보고서 초안을 작성했어요"
+    finally:
+        for gate in gates.values():
+            gate.set()
+        await rca_runs.wait(INCIDENT)
+
+
+async def test_rca_progress_reads_runs_without_start_events(database: Database) -> None:
+    """시작 이벤트(phase)가 없는 이전 실행 기록도 오류 없이 단계의 기본 문구로 보인다."""
+    await _prepare(database)
+    old_steps = [
+        {"stage": 1, "text": "자료 모으기, 비교 7배치", "at": "2026-12-01T00:00:00Z",
+         "data": {"n_batches": 8}},
+        {"stage": 2, "text": "가설 세우기, 2개 남김", "at": "2026-12-01T00:00:01Z",
+         "data": {"five_why_total": 2, "cells": CELLS}},
+        {"stage": 3, "text": "5 Why, 방법 셋업 장기화", "at": "2026-12-01T00:00:02Z",
+         "data": {"event": "start", **CELLS[0]}},
+        {"stage": 3, "text": "5 Why, 방법 셋업 장기화", "at": "2026-12-01T00:00:03Z",
+         "data": {"event": "done", **CELLS[0]}},
+        {"stage": 4, "text": "수율과의 관계 확인", "at": "2026-12-01T00:00:04Z", "data": {}},
+    ]  # fmt: skip
+    async with database.transaction() as session:
+        await session.execute(
+            insert(RcaAgentRun).values(
+                run_id=uuid.uuid4(),
+                incident_id=INCIDENT,
+                run_no=1,
+                status="running",
+                started_at=text("LOCALTIMESTAMP"),
+                steps=old_steps,
+            )
+        )
+    progress = await _snapshot(_paused_service(database, {}))
+    assert (progress.stage, progress.stage_label) == (
+        4,
+        "가설이 수율과 관계있는지 통계로 검정하고 있어요",
+    )
+    assert (progress.five_why_done, progress.five_why_total) == (1, 2)
+    assert [s.text for s in progress.steps] == [
+        "자료 모으기, 비교 7배치",
+        "가설 세우기, 2개 남김",
+        "5 Why, 방법 셋업 장기화",
+        "수율과의 관계 확인",
+    ]
+
+
 async def test_rca_late_result_after_expiry_is_discarded(database: Database) -> None:
     """시작부터 타임아웃이 지난 실행은 진행 기록이 최근이어도 정리한다 (시작 시각 기준).
     정리된 뒤 끝난 결과는 저장하지 않는다."""
     await _prepare(database)
-    gates = [asyncio.Event(), asyncio.Event()]
+    gates = {"H2": asyncio.Event(), "H1": asyncio.Event()}
     registry = AgentRegistry()
     registry.register(
         "rca", Agent(description="paused", graph_like=_paused_rca_graph(gates), chat=False)
@@ -741,7 +863,7 @@ async def test_rca_late_result_after_expiry_is_discarded(database: Database) -> 
             )
             assert await RcaRepository(session).expire_stale_runs(INCIDENT, 60) == 1
     finally:
-        for gate in gates:
+        for gate in gates.values():
             gate.set()
         await rca_runs.wait(INCIDENT)
 

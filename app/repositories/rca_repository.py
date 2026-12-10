@@ -35,7 +35,7 @@ class RcaRepository(AgentRunRepository):
     model = RcaAgentRun
     table = "rca_agent_run"
     owner = "incident_id"
-    stale_text = "분석이 시간 안에 끝나지 않아 멈춤"
+    stale_text = "시간이 초과돼 분석이 멈췄어요. 다시 시작해 주세요"
     stale_since = STARTED  # 시작부터 RCA_RUN_TIMEOUT_SECONDS
 
     # ── 발생보고서 ───────────────────────────────────────────────────────────
