@@ -14,6 +14,8 @@
 CAPA 분석 화면(5-3)의 값도 이 응답에 있다. 둘 다 CAPA Agent의 승인된 검토 이력에서 읽는다.
 - 조치의 도출 이유(`rationale`): 승인된 '초안' 버전의 rationale
 - 문서 근거(`document_evidence`): 승인된 '초안'·'평가 계획' 버전이 인용한 문서 구절 (SOP → KGMP)
+- 유사 사례(`similar_cases`): 종결된 다른 사건의 CA·PA (근본원인 6M이 겹치는 사건 먼저, 최신 순).
+  도출 이유는 그 사건의 승인된 '초안' 버전에서 읽는다.
 """
 
 import logging
@@ -31,10 +33,10 @@ from app.core.exceptions import (
     ReportNotFoundError,
 )
 from app.db import Database
-from app.models import CapaAction, CapaActionRevision, CapaPlan, IncidentReport
+from app.models import CapaAction, CapaActionRevision, CapaPlan, IncidentReport, RcaRootCause
 from app.models.incident import CAPA_ACTION_DONE
 from app.repositories.capa_repository import CapaRepository
-from app.repositories.incident_repository import IncidentRepository
+from app.repositories.incident_repository import IncidentRepository, Row
 from app.repositories.rca_repository import RcaRepository
 from app.schemas.auth import UserProfile
 from app.schemas.capa import (
@@ -47,6 +49,8 @@ from app.schemas.capa import (
     CapaReportResponse,
     CapaReportSections,
     CapaReportUpdate,
+    CapaSimilarAction,
+    CapaSimilarCase,
     CapaTrackingSection,
     EffectivenessSummary,
     EvalBatch,
@@ -79,6 +83,10 @@ SOURCE_ORDER: tuple[DocumentSource, ...] = ("sop", "kgmp")
 """문서 근거 순서: 사내 SOP(작업 절차) → 관련 기준(KGMP)."""
 CHUNK_PREFIXES: dict[str, DocumentSource] = {"SOP-": "sop", "KGMP-": "kgmp"}
 """출처를 저장하기 전의 근거는 청크 ID 형식(`app/schemas/vector_search.py`)으로 출처를 정한다."""
+
+SIMILAR_CASE_POOL = 20
+"""유사 사례를 고르는 최근 종결 사건 수."""
+MAX_SIMILAR_CASES = 5
 
 _EDIT = wf.EDIT_STEPS["capa"]
 _APPROVE = wf.APPROVE_STEPS["capa.approve"]
@@ -321,6 +329,7 @@ class CapaService:
         rationales = {
             (r.action_type, r.cause_no): r.rationale for r in revisions if r.stage == DRAFT
         }
+        similar = await self._similar_cases(session, incident.incident_id, causes)
         documents = wf.report_documents(row)
         assignees = {"engineer_id": incident.engineer_id, "qa_id": incident.qa_id}
         owner_name = await incidents.person_name(plan.owner_id)
@@ -421,8 +430,56 @@ class CapaService:
                     approved_at=review["review"].approved_at if review else None,
                 ),
             ),
+            similar_cases=similar,
             document_evidence=document_evidence(revisions),
         )
+
+    async def _similar_cases(
+        self, session: AsyncSession, incident_id: int, causes: Iterable[RcaRootCause]
+    ) -> list[CapaSimilarCase]:
+        cases = [
+            c
+            for c in await self._incidents(session).list_cases([wf.CLOSED], limit=SIMILAR_CASE_POOL)
+            if c["incident_id"] != incident_id and c["actions"]
+        ]
+        ranked = rank_similar_cases({c.category_6m for c in causes}, cases)
+        revisions = await self._capa(session).approved_revisions(
+            [case["rca_id"] for case, _ in ranked], (DRAFT,)
+        )
+        rationales = {(r.rca_id, r.action_type, r.cause_no): r.rationale for r in revisions}
+        return [
+            CapaSimilarCase(
+                incident_id=case["incident_id"],
+                incident_no=case["incident_no"],
+                batch_no=case["batch_no"],
+                product_code=case["product_code"],
+                product_name=case["product_name"],
+                process_name=case["process_name"],
+                capa_no=case["capa_no"],
+                matched_categories=matched,
+                root_causes=[
+                    LinkedCause(
+                        cause_no=c["cause_no"],
+                        label=f"R{c['cause_no']}",
+                        category_6m=c["category_6m"],
+                        cause_desc=c["cause_desc"],
+                    )
+                    for c in case["root_causes"]
+                ],
+                actions=[
+                    CapaSimilarAction(
+                        action_id=wf.action_code(a["action_type"], a["cause_no"]),
+                        action_type=a["action_type"],
+                        cause_label=f"R{a['cause_no']}",
+                        action_desc=a["action_desc"],
+                        scope=a["scope"],
+                        rationale=rationales.get((case["rca_id"], a["action_type"], a["cause_no"])),
+                    )
+                    for a in case["actions"]
+                ],
+            )
+            for case, matched in ranked
+        ]
 
 
 def _missing(plan: CapaPlan, actions: list[CapaAction]) -> list[str]:
@@ -436,6 +493,24 @@ def _missing(plan: CapaPlan, actions: list[CapaAction]) -> list[str]:
             f"{code}.{f}" for f in wf.missing({f: getattr(a, f) for f in ACTION_TEXT_FIELDS})
         ]
     return missing
+
+
+def rank_similar_cases(
+    categories: set[str], cases: Iterable[Row], *, limit: int = MAX_SIMILAR_CASES
+) -> list[tuple[Row, list[str]]]:
+    """유사 사례 순위: 근본원인 6M이 많이 겹치는 사건 먼저, 같으면 받은 순서(최신 순)를 지킨다.
+
+    돌려주는 값은 (사건, 겹친 6M — 그 사건의 원인 순서대로).
+    """
+    scored = []
+    for case in cases:
+        matched = list(
+            dict.fromkeys(
+                c["category_6m"] for c in case["root_causes"] if c["category_6m"] in categories
+            )
+        )
+        scored.append((case, matched))
+    return sorted(scored, key=lambda item: -len(item[1]))[:limit]
 
 
 def document_evidence(revisions: Iterable[CapaActionRevision]) -> list[CapaDocumentEvidence]:

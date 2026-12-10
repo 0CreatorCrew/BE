@@ -5,7 +5,7 @@ from httpx import AsyncClient
 from sqlalchemy import select, update
 
 from app.db import Database
-from app.models import CapaAction, CapaPlan, IncidentReport
+from app.models import CapaAction, CapaPlan, IncidentReport, RcaRootCause
 from app.services import report_workflow as wf
 from tests.db import report_seed as seed
 from tests.db.accounts import login
@@ -173,6 +173,81 @@ async def test_capa_report_rationale_and_document_evidence(
             "action_ids": ["CA-R1-01"],
         },
     ]
+
+
+async def _past_case(
+    db: Database, incident_id: int, *, status: str = wf.CLOSED, capa: bool = True
+) -> None:
+    """같은 시드 배치에 지난 사건 + RCA(R1 설비) + (capa면) CAPA 조치 2건."""
+    await seed.add_incident(
+        db, incident_id, incident_id + 3, incident_no=f"INC-PAST-{incident_id}", status=status
+    )
+    await seed.add_rca(db, incident_id=incident_id, rca_id=incident_id, rca_no=f"RCA-{incident_id}")
+    if capa:
+        await seed.add_capa(
+            db, rca_id=incident_id, capa_id=incident_id, capa_no=f"CAPA-PAST-{incident_id}"
+        )
+
+
+async def test_capa_report_similar_cases(client: AsyncClient, database: Database) -> None:
+    """CAPA 분석 '유사 사례': 종결된 다른 사건의 CA·PA, 근본원인 6M이 겹치는 사건 먼저."""
+    await _prepare(database)  # 이 사건 R1 = 설비
+    await _past_case(database, 2)  # 종결, R1 설비
+    await seed.add_capa_revision(database, rca_id=2, rationale="지난 사례의 도출 이유")
+    await _past_case(database, 3, capa=False)  # 종결이지만 CAPA 조치 없음 → 제외
+    await _past_case(database, 4, status=wf.CAPA_RUNNING)  # 종결 전 → 제외
+    await _past_case(database, 5)  # 종결, 더 최근이지만 R1 환경 → 겹치는 사건 뒤
+    async with database.transaction() as session:
+        await session.execute(
+            update(RcaRootCause).where(RcaRootCause.rca_id == 5).values(category_6m="환경")
+        )
+    await login(client, seed.QA)
+
+    body = await _report(client)
+
+    cases = body["similar_cases"]
+    assert [(c["incident_id"], c["matched_categories"]) for c in cases] == [(2, ["설비"]), (5, [])]
+    first = cases[0]
+    assert (first["incident_no"], first["capa_no"], first["batch_no"]) == (
+        "INC-PAST-2",
+        "CAPA-PAST-2",
+        "B5",
+    )
+    assert [c["label"] for c in first["root_causes"]] == ["R1"]
+    assert first["actions"] == [
+        {
+            "action_id": "CA-R1-01",
+            "action_type": "시정조치",
+            "cause_label": "R1",
+            "action_desc": "펀치 셋업 절차 개정",
+            "scope": "타정기 2",
+            "rationale": "지난 사례의 도출 이유",
+        },
+        {
+            "action_id": "PA-R1-01",
+            "action_type": "예방조치",
+            "cause_label": "R1",
+            "action_desc": "셋업 시간 모니터링",
+            "scope": "타정기 2",
+            "rationale": None,  # 검토 이력 없음
+        },
+    ]
+
+    # 종결된 사건 자신은 후보가 아니다
+    async with database.transaction() as session:
+        await session.execute(
+            update(IncidentReport)
+            .where(IncidentReport.incident_id == seed.INCIDENT)
+            .values(status=wf.CLOSED)
+        )
+    assert [c["incident_id"] for c in (await _report(client))["similar_cases"]] == [2, 5]
+
+
+async def test_capa_report_without_similar_cases(client: AsyncClient, database: Database) -> None:
+    await _prepare(database)
+    await _past_case(database, 2, status=wf.COMPLETION_WRITING)
+    await login(client, seed.QA)
+    assert (await _report(client))["similar_cases"] == []
 
 
 async def test_edit_capa_report(client: AsyncClient, database: Database) -> None:
