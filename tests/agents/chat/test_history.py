@@ -1,4 +1,5 @@
-"""지난 사건 질문(intent history) — '저번에 수율이 떨어졌을 때 원인이 뭐였어?'.
+"""사건 질문 — 지난 사건(history, '저번에 수율이 떨어졌을 때 원인이 뭐였어?')과
+이번 사건의 진행(report, 'RCA 결과는?').
 
 - 배치 없이 사건 툴로 답하고, 되묻지 않는다.
 - 보던 배치(focus)의 사건은 '저번'에서 빠지고, 세션의 focus·관심 배치는 그대로다.
@@ -169,3 +170,55 @@ async def test_no_past_case_is_reported() -> None:
     run = await run_chat(model, None, "저번 일탈 원인은?", past_cases=CASES[:1])
 
     assert [i.kind for i in run.result.issues] == ["no_cases"]
+
+
+# ── 이번 사건 진행 (intent report) ──────────────────────────────────────────────
+
+
+def test_report_follows_focus_without_batch_issues() -> None:
+    resolution = resolve_targets(ChatPlan(intent="report"), ON_851, as_data(make_chat_context()))
+
+    assert resolution.route == "agent"
+    assert resolution.targets.batch_nos == ["851"]
+    assert resolution.targets.carried_over is True
+    assert resolution.active is not None  # 배치 값 툴도 함께 쓸 수 있다
+    assert resolution.issues == []
+
+
+def test_report_without_any_batch_still_answers() -> None:
+    """'지금 진행 중인 사건 있어?' — 볼 배치가 없어도 되묻지 않는다 (진행 중인 사건 목록)."""
+    resolution = resolve_targets(ChatPlan(intent="report"), ChatSessionMemory(), as_data(None))
+
+    assert (resolution.route, resolution.targets.batch_nos) == ("agent", [])
+
+
+async def test_rca_result_question_reads_draft_case() -> None:
+    """851의 RCA가 승인 전이면 툴 결과가 초안이라고 알려 준다 (답이 확정처럼 말하지 않게)."""
+    seen: list[dict] = []
+    draft = {
+        **CASES[0],
+        "rca_result": "초안(승인 전)",
+        "root_causes": [{"cause": "R1", "category_6m": "방법", "cause_desc": "개방 대기 흡습"}],
+    }
+
+    def turn(messages):
+        if results := tool_results(messages):
+            seen.append(json.loads(results[0].content))
+            return one_call(_past_cases_call)(messages)
+        return call("get_incident_status", {"batch_nos": ["851"]})
+
+    model = ScriptedChatModel(ChatPlan(intent="report"), turn)
+
+    run = await run_chat(
+        model,
+        make_chat_context(("851",)),
+        "RCA에서 원인이 뭐로 나왔어?",
+        session=ON_851,
+        past_cases=[draft, CASES[1]],
+    )
+
+    [body] = seen
+    [case] = body["cases"]
+    assert (case["batch_no"], case["rca_result"]) == ("851", "초안(승인 전)")
+    assert run.result.intent == "report"
+    assert run.result.session.focus.batch_nos == ["851"]

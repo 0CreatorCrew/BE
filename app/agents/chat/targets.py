@@ -18,6 +18,9 @@
 - 지난 사건 질문(intent history: '저번에 수율이 떨어졌을 때 원인')은 배치 데이터 없이 사건 툴로
   답한다. 질문에 쓴 배치가 있으면 그 배치의 사건, 없으면 원인이 확정된 가장 최근 사건이고
   지금 보던 배치(focus)의 사건은 뺀다(`case_exclude`). 세션의 focus·관심 배치는 바꾸지 않는다.
+- 사건 진행 질문(intent report: 'RCA 결과는?', '조치 다 끝났어?')은 배치 데이터가 없어도
+  사건 툴로 답한다. 배치는 질문의 것 → 없으면 보던 배치. 배치 상태 issue를 만들지 않는다
+  (사건 툴이 사건 유무를 알려 준다).
 - 경로 `direct`: LLM 없이 정해진 문장 (확인 질문, 대상 배치가 모두 없음,
   데이터가 필요한데 범위를 모름, 원인 질문인데 지목한 요인이 분석 데이터에 하나도 없음).
   그 밖은 `agent`(툴 루프).
@@ -235,6 +238,34 @@ def _resolve_history(plan: ChatPlan, session: ChatSessionMemory, explicit: list[
     return Resolution(targets=targets, case_exclude=exclude)
 
 
+def _resolve_report(
+    plan: ChatPlan, session: ChatSessionMemory, data: BatchContextSet, explicit: list[str]
+) -> Resolution:
+    """사건 진행 질문: 질문의 배치 → 없으면 보던 배치. 배치 데이터가 있으면 배치 툴도 붙인다."""
+    focus = session.focus
+    carried = not explicit and plan.batch_ref == "focus" and focus is not None
+    batches = explicit or (list(focus.batch_nos) if carried and focus else [])
+    batches = batches[:MAX_CONTEXT_BATCHES]
+    valid = [b for b in batches if data.context_of(b) is not None]
+    active = _pick_active(data, valid, None) if valid else None
+    targets = ChatTargets(
+        intent="report",
+        batch_nos=batches,
+        process_name=active.scope.process_name if active is not None else None,
+        carried_over=carried and bool(batches),
+        batch_scopes={b: scope_label(c) for b in valid if (c := data.context_of(b)) is not None},
+    )
+    if plan.clarification:
+        return Resolution(
+            targets=targets,
+            active=active,
+            route="direct",
+            needs_clarification=True,
+            direct_answer=plan.clarification,
+        )
+    return Resolution(targets=targets, active=active)
+
+
 def resolve_targets(
     plan: ChatPlan, session: ChatSessionMemory, data: BatchContextSet
 ) -> Resolution:
@@ -243,6 +274,8 @@ def resolve_targets(
     explicit = list(dict.fromkeys(normalize_batch_no(b) for b in plan.batch_nos if b.strip()))
     if intent == "history":
         return _resolve_history(plan, session, explicit)
+    if intent == "report":
+        return _resolve_report(plan, session, data, explicit)
     carried = False
     if explicit:
         requested = explicit

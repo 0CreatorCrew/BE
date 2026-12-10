@@ -1,6 +1,6 @@
 """지난 사건 툴 거르기 — DB·LLM 없음."""
 
-from app.agents.tools.case_tools import find_cases
+from app.agents.tools.case_tools import find_cases, incident_status
 
 
 def _case(batch: str, product: str, *, occurred: str, closed: bool, approved: bool) -> dict:
@@ -67,3 +67,10 @@ def test_no_past_case_is_reported_not_invented() -> None:
 def test_unknown_batch_is_reported_not_invented() -> None:
     result = find_cases(CASES, batch_nos=["999"])
     assert (result["status"], result["cases"], result["not_found"]) == ("no_results", [], ["999"])
+
+
+def test_incident_status_of_a_batch_or_open_cases() -> None:
+    assert [c["batch_no"] for c in incident_status(CASES, batch_nos=["851"])["cases"]] == ["851"]
+    # 배치를 말하지 않으면 종결되지 않은 사건 전부
+    assert [c["batch_no"] for c in incident_status(CASES)["cases"]] == ["851", "760"]
+    assert incident_status(CASES[2:])["status"] == "no_results"

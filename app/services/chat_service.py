@@ -72,6 +72,8 @@ from app.services.investigation_context_service import InvestigationContextServi
 logger = logging.getLogger(__name__)
 PAST_CASES_LIMIT = 20
 """턴마다 그래프에 넘기는 사건 수 (발생 일시 최신순, 상태 무관)."""
+CASE_TEXT_CHARS = 300
+"""사건 툴 결과의 서술 칸(원인·조치·근거) 최대 글자 수."""
 
 AGENT_ID = "chat"
 ERROR_MESSAGE = "답변을 만드는 중 오류가 났습니다. 잠시 후 다시 시도해 주세요."
@@ -191,14 +193,35 @@ def _day(value: Any) -> str | None:
     return value.isoformat() if value is not None else None
 
 
+def _clip(text: str | None) -> str | None:
+    """사건 툴 결과가 길어지지 않게 서술 칸을 자른다 (툴 결과 상한 `TOOL_RESULT_CHARS`)."""
+    if text is None or len(text) <= CASE_TEXT_CHARS:
+        return text
+    return text[: CASE_TEXT_CHARS - 1] + "…"
+
+
+def _review_view(review: dict[str, Any] | None) -> dict[str, Any] | None:
+    if review is None or (review["overall_judgment"] is None and not review["evidence_summary"]):
+        return None
+    return {
+        "result": "승인" if review["approved_at"] is not None else "초안(승인 전)",
+        "overall_judgment": review["overall_judgment"],
+        "evidence_summary": _clip(review["evidence_summary"]),
+    }
+
+
 def case_view(row: dict[str, Any]) -> dict[str, Any]:
     """`IncidentRepository.list_cases` 한 행 → 사건 툴이 읽는 값.
 
-    `rca_approved`: RCA 보고서가 승인돼(CAPA 보고서 작성 중 이후) 근본원인이 확정된 사건.
-    "저번" 사건은 이것만 고른다. 승인 전 사건의 근본원인은 넘기지 않는다.
+    - `rca_approved`: RCA 보고서가 승인돼(CAPA 보고서 작성 중 이후) 근본원인이 확정된 사건.
+      "저번" 사건은 이것만 고른다. 승인 전 근본원인은 `rca_result: "초안(승인 전)"`으로 넘긴다
+      — 답이 확정된 결과처럼 말하지 않게.
+    - `next_role`: 지금 단계를 처리할 역할, `display_status`: 보고서 관리 화면의 상태.
+    - 유효성 평가(`effectiveness_review`)도 품질 담당자 승인 전이면 초안이다.
     """
     status = row["status"]
     approved = wf.stage_of(status) > wf.stage_of(wf.RCA_REVIEW)
+    causes = row["root_causes"]
     return {
         "incident_no": row["incident_no"],
         "batch_no": row["batch_no"],
@@ -210,34 +233,50 @@ def case_view(row: dict[str, Any]) -> dict[str, Any]:
         "yield_lower_limit": _number(row["yield_lower_limit"]),
         "status": status,
         "display_status": wf.display_status(status),
+        "next_role": None if status == wf.CLOSED else wf.stage_owner_role(status),
         "closed": status == wf.CLOSED,
-        "rca_approved": approved,
         "rca_no": row["rca_no"],
-        "capa_no": row["capa_no"],
+        "rca_run_status": row["rca_run_status"],
+        "rca_approved": approved,
+        "rca_result": ("확정" if approved else "초안(승인 전)") if causes else "없음",
         "root_causes": [
             {
                 "cause": f"R{c['cause_no']}",
                 "category_6m": c["category_6m"],
-                "cause_desc": c["cause_desc"],
+                "cause_desc": _clip(c["cause_desc"]),
             }
-            for c in row["root_causes"]
-        ]
-        if approved
-        else [],
+            for c in causes
+        ],
+        "capa_no": row["capa_no"],
+        "capa_approved_date": _day(row["capa_approved_date"]),
+        "capa_report_approved": row["capa_report_approved_at"] is not None,
         "capa_actions": [
             {
                 "action_id": wf.action_code(a["action_type"], a["cause_no"]),
                 "action_type": a["action_type"],
                 "cause": f"R{a['cause_no']}",
-                "action_desc": a["action_desc"],
+                "action_desc": _clip(a["action_desc"]),
+                "assignee": a["assignee_name"],
+                "due_date": _day(a["due_date"]),
                 "status": a["status"],
                 "actual_done_date": _day(a["actual_done_date"]),
-                "execution_evidence": a["execution_evidence"],
+                "execution_evidence": _clip(a["execution_evidence"]),
                 "effectiveness": a["effectiveness"],
-                "judgment_basis": a["judgment_basis"],
+                "judgment_basis": _clip(a["judgment_basis"]),
             }
             for a in row["actions"]
         ],
+        "effectiveness_review": _review_view(row["review"]),
+        "eval_batches": [
+            {
+                "batch_no": b["batch_no"],
+                "yield_pct": _number(b["yield_pct"]),
+                "yield_lower_limit": _number(b["yield_lower_limit"]),
+            }
+            for b in row["eval_batches"]
+        ],
+        "completion_no": row["completion_no"],
+        "completion_approved": row["completion_approved_at"] is not None,
     }
 
 

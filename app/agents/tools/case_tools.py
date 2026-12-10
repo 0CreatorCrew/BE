@@ -60,6 +60,22 @@ def find_cases(
     }
 
 
+def incident_status(
+    cases: list[dict[str, Any]], *, batch_nos: list[str] | None = None
+) -> dict[str, Any]:
+    """배치의 사건 진행 상황. 배치가 없으면 종결되지 않은 사건 전부(최신순, 최대 MAX_CASES)."""
+    if batch_nos:
+        result = find_cases(cases, batch_nos=batch_nos)
+        return {k: result[k] for k in ("status", "n_cases", "cases", "not_found")}
+    found = [c for c in cases if not c["closed"]]
+    return {
+        "status": "ok" if found else "no_results",
+        "n_cases": len(found),
+        "cases": found[:MAX_CASES],
+        "not_found": [],
+    }
+
+
 def build_case_tools(cases_key: str, exclude_key: str) -> list[BaseTool]:
     """`exclude_key`: "저번" 사건에서 뺄 배치 목록이 든 state 키."""
     Cases = Annotated[Any, InjectedState(cases_key)]  # noqa: N806 — 타입 별칭
@@ -89,4 +105,21 @@ def build_case_tools(cases_key: str, exclude_key: str) -> list[BaseTool]:
         )
         return json.dumps(result, ensure_ascii=False, default=_json_default)
 
-    return [get_past_cases]
+    @tool
+    async def get_incident_status(
+        cases: Cases,
+        batch_nos: Annotated[
+            list[str] | None,
+            Field(max_length=10, description="사건 배치 번호 (예: ['851']). 생략: 진행 중인 사건"),
+        ] = None,
+    ) -> str:
+        """배치 사건(발생보고서)의 진행 상황을 본다: 화면 상태(display_status)·다음 처리 역할
+        (next_role), RCA 결과(rca_result: 확정 | 초안(승인 전) | 없음)와 근본원인, CAPA 조치(담당자·
+        기한·진행 상태·실제 완료일·유효성), CAPA 승인일·CAPA 보고서 승인 여부, 유효성 평가(승인 |
+        초안, 종합 판정·근거 요약)와 평가 배치(수율·하한), 완료보고서 승인 여부.
+        'RCA 결과는?', '조치 다 끝났어?', 'CA-R1-01 담당자는?', '유효성 평가 결과는?',
+        '이번 사건 요약해 줘', '지금 어느 단계야?'에 쓴다."""
+        result = incident_status(cases or [], batch_nos=batch_nos)
+        return json.dumps(result, ensure_ascii=False, default=_json_default)
+
+    return [get_past_cases, get_incident_status]

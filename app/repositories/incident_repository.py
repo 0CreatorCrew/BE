@@ -15,6 +15,8 @@ from sqlalchemy.orm import aliased
 from app.models import (
     BrStep,
     CapaAction,
+    CapaEffectivenessReview,
+    CapaEvalBatch,
     CapaPlan,
     CompletionReport,
     Equipment,
@@ -49,6 +51,7 @@ bs = BrStep.__table__
 eq = Equipment.__table__
 eng = aliased(People.__table__, name="engineer")
 qa = aliased(People.__table__, name="qa")
+assignee = aliased(People.__table__, name="assignee")
 
 
 def _sort_column(
@@ -204,14 +207,18 @@ class IncidentRepository:
 
     async def list_cases(self, statuses: Sequence[str] = (), *, limit: int) -> list[Row]:
         """사건 발생 일시 최신순 `limit`건 (`statuses`가 없으면 상태 무관): 목록 행 + 발생 일시·
-        공정 수율·하한 + `root_causes` + `actions`(CAPA 조치·수행 기록).
-        RCA가 없는 사건은 둘 다 빈 목록."""
+        공정 수율·하한·승인 일시 + `root_causes` + `actions`(CAPA 조치·담당자·기한·수행 기록)
+        + `review`(유효성 평가, 없으면 None) + `eval_batches`(조치 후 평가 배치).
+        RCA가 없는 사건은 목록이 비어 있다. 조회는 사건 수와 관계없이 5번."""
         stmt = (
             self._rows()
             .add_columns(
                 ir.c.occurred_from,
                 ir.c.yield_lower_limit,
                 bs.c.yield_pct,
+                cp.c.approved_date.label("capa_approved_date"),
+                cp.c.report_approved_at.label("capa_report_approved_at"),
+                cr.c.qa_approved_at.label("completion_approved_at"),
             )
             .outerjoin(bs, and_(bs.c.step_no == ir.c.step_no, bs.c.order_id == ir.c.order_id))
             .order_by(ir.c.occurred_from.desc(), ir.c.incident_id.desc())
@@ -220,7 +227,7 @@ class IncidentRepository:
         if statuses:
             stmt = stmt.where(ir.c.status.in_(statuses))
         cases = [
-            {**r, "root_causes": [], "actions": []}
+            {**r, "root_causes": [], "actions": [], "review": None, "eval_batches": []}
             for r in (await self._session.execute(stmt)).mappings()
         ]
         by_rca: dict[int, Row] = {c["rca_id"]: c for c in cases if c["rca_id"] is not None}
@@ -244,14 +251,44 @@ class IncidentRepository:
                 ca.c.execution_evidence,
                 ca.c.effectiveness,
                 ca.c.judgment_basis,
+                ca.c.due_date,
+                assignee.c.person_name.label("assignee_name"),
             )
+            .outerjoin(assignee, assignee.c.person_id == ca.c.assignee_id)
             .where(ca.c.rca_id.in_(by_rca))
             .order_by(ca.c.cause_no, case((ca.c.action_type == "시정조치", 0), else_=1))
+        )
+        er = CapaEffectivenessReview.__table__
+        reviews = await self._session.execute(
+            select(
+                cp.c.rca_id,
+                er.c.overall_judgment,
+                er.c.evidence_summary,
+                er.c.approved_at,
+            )
+            .select_from(er)
+            .join(cp, cp.c.capa_id == er.c.capa_id)
+            .where(cp.c.rca_id.in_(by_rca))
+        )
+        eb = CapaEvalBatch.__table__
+        eval_batches = await self._session.execute(
+            select(eb.c.rca_id, mo.c.batch_no, bs.c.yield_pct, ms.c.yield_lower_limit)
+            .distinct()
+            .select_from(eb)
+            .join(mo, mo.c.order_id == eb.c.order_id)
+            .join(ms, and_(ms.c.order_id == eb.c.order_id, ms.c.step_no == eb.c.step_no))
+            .outerjoin(bs, and_(bs.c.order_id == eb.c.order_id, bs.c.step_no == eb.c.step_no))
+            .where(eb.c.rca_id.in_(by_rca))
+            .order_by(eb.c.rca_id, mo.c.batch_no)
         )
         for r in causes.mappings():
             by_rca[r["rca_id"]]["root_causes"].append(dict(r))
         for r in actions.mappings():
             by_rca[r["rca_id"]]["actions"].append(dict(r))
+        for r in reviews.mappings():
+            by_rca[r["rca_id"]]["review"] = dict(r)
+        for r in eval_batches.mappings():
+            by_rca[r["rca_id"]]["eval_batches"].append(dict(r))
         return cases
 
     async def list_capa_actions(self, rca_id: int) -> list[Row]:

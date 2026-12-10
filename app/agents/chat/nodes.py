@@ -77,7 +77,7 @@ CHARS_PER_TOKEN = 2.0
 
 STAGE_UNDERSTAND, STAGE_LOOKUP, STAGE_RESPOND = 1, 2, 3
 
-BATCHLESS_TOOLS = {"search_regulation", "search_sop", "get_past_cases"}
+BATCHLESS_TOOLS = {"search_regulation", "search_sop", "get_past_cases", "get_incident_status"}
 """배치 데이터 없이 쓸 수 있는 툴."""
 
 NO_DOCUMENT_MESSAGES: dict[str, str] = {
@@ -103,6 +103,7 @@ TOOL_STATUS: dict[str, str] = {
     "search_regulation": "규정 문서를 찾고 있어요",
     "search_sop": "SOP를 찾고 있어요",
     "get_past_cases": "지난 사건의 원인과 CAPA를 찾고 있어요",
+    "get_incident_status": "사건 진행 상황을 확인하고 있어요",
 }
 
 # 툴 오류 코드 → 데이터 상태. invalid_input(LLM 인자 실수)은 LLM이 고쳐 다시 부르므로 남기지 않는다.
@@ -212,7 +213,7 @@ def collect_tool_outcomes(
         elif name in ("compare_batches", "compare_across_products"):
             comparisons.extend(ChatComparison.model_validate(row) for row in body.get("rows", []))
             issues.extend(_missing_issue(name, body.get("missing", [])))
-        elif name == "get_past_cases":
+        elif name in ("get_past_cases", "get_incident_status"):
             if body.get("status") == "no_results":
                 issues.append(_no_cases_issue(body))
         elif name == "get_batch_values":

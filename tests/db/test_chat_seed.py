@@ -1,4 +1,4 @@
-"""물어보기 × 시연 데이터(dump.sql) — 지난 사건("저번에…")을 실제 사건 데이터로 고르는지.
+"""물어보기 × 시연 데이터(dump.sql) — 지난 사건("저번에…")과 사건 진행 상황을 실제 데이터로.
 
 빈 postgres:18에 schema.sql → dump.sql을 넣고(717 종결) 시연 API로 851을 적재한 상태에서,
 서비스가 그래프에 넘기는 사건 목록과 사건 툴의 선택을 확인한다 (LLM 없음).
@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from httpx import AsyncClient
 
-from app.agents.tools.case_tools import find_cases
+from app.agents.tools.case_tools import find_cases, incident_status
 from app.db import Database
 from app.repositories.incident_repository import IncidentRepository
 from app.services import chat_service
@@ -48,3 +48,33 @@ async def test_last_deviation_is_717_while_851_is_open(
     [open_case] = result["in_progress"]
     assert open_case["batch_no"] == "851"
     assert open_case["occurred_at"] > case["occurred_at"]  # 851이 더 최근이지만 원인 확정 전
+
+
+async def test_incident_status_of_closed_717_and_new_851(
+    client: AsyncClient,
+    seed_db: SeedDb,  # noqa: F811 (fixture)
+    seed_database: Database,  # noqa: F811 (fixture)
+) -> None:
+    """717: 조치 담당자·기한, 승인된 유효성 평가·평가 배치 718, 완료보고서 승인.
+    851: 발생보고서 단계, 다음 처리 역할은 공정 엔지니어, RCA 결과 없음."""
+    seed_db.load()
+    await _login(client, "pro")
+    await _load_demo(client, "851")
+    cases = await _cases(seed_database)
+
+    [closed] = incident_status(cases, batch_nos=["717"])["cases"]
+    assert closed["rca_result"] == "확정"
+    assert closed["next_role"] is None and closed["completion_approved"]
+    assert closed["capa_report_approved"]
+    assert all(a["assignee"] and a["due_date"] for a in closed["capa_actions"])
+    review = closed["effectiveness_review"]
+    assert (review["result"], review["overall_judgment"]) == ("승인", "효과적")
+    assert [b["batch_no"] for b in closed["eval_batches"]] == ["718"]
+
+    [open_case] = incident_status(cases)["cases"]  # 진행 중인 사건만
+    assert open_case["batch_no"] == "851"
+    assert (open_case["display_status"], open_case["next_role"]) == (
+        "발생 보고서 검토 중",
+        "공정 엔지니어",
+    )
+    assert (open_case["rca_result"], open_case["capa_actions"]) == ("없음", [])
