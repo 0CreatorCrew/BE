@@ -36,6 +36,10 @@ class DemoActionsPerformed(BaseModel):
     incident_id: int
     batch_no: str
     actions: list[str] = Field(description="이번에 완료로 기록한 조치 ID (CA-R1-01, PA-R1-01 …)")
+    loaded_batch: DemoBatchLoaded | None = Field(
+        description="조치 후 배치로 이번에 적재한 시연 배치 (851 사건이면 852). "
+        "이미 적재돼 있었거나 다음 시연 배치가 없으면 null"
+    )
     evaluation_started: bool = Field(
         description="CAPA Agent가 유효성 평가 초안을 쓰기 시작했는지. 끝나면 공정 엔지니어·"
         "품질 담당자에게 알림이 간다"
