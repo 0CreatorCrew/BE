@@ -127,14 +127,13 @@ uv run uvicorn app.main:app      # 서버 실행
 | 9 | `qa` | 로그인 → RCA 승인 | `POST /api/v1/auth/login` → `POST /api/v1/rca/{id}/report/approve` | `{"login_id": "qa", "password": "<공유된 비밀번호>"}` | `CAPA 보고서 작성 중`, `pro`에게 `RCA 보고서 승인 완료` 알림, CAPA Agent 자동 시작 |
 | 10 | `qa` | CAPA 알림 → 보고서 확인 | `GET /api/v1/capa/{id}` | 고칠 때만 `PATCH /api/v1/capa/{id}` | CAPA Agent가 끝나면 `pro`·`qa`에게 `CAPA 분석 완료` 알림. 원인마다 `CA-R1-01`·`PA-R1-01` …, 담당 = `pro`, 기한 = 오늘 + 30일 |
 | 11 | `qa` | CAPA 분석 승인 (조치 시작) | `POST /api/v1/capa/{id}/approve` | — | `CAPA 진행 중` (조치 수행 대기), `pro`에게 `CAPA 분석 승인 완료` 알림 |
-| 12 | `qa` | 다음 배치 적재 (조치 후 배치) | `POST /api/v1/demo/batches/852` | — | 852 수율 98.3%로 회복 |
-| 13 | `qa` | 시정조치·예방조치 수행 | `POST /api/v1/demo/capa/{id}/actions` | — | 사건의 CA·PA 전부에 수행일·증빙·`완료`를 한 번에 기록. `evaluation_started` = `true`, 유효성 평가 초안 자동 시작 |
-| 14 | `qa` | 유효성 평가 알림 → 초안 확인 | `GET /api/v1/capa/{id}/effectiveness` | — | `pro`·`qa`에게 `조치 수행·유효성 평가 완료` 알림 (조치 수행과 평가 완료를 함께 알림). 852가 하한 95% 이상이고 평균이 94.002%보다 높아 종합 판정 초안 `효과적`. 사건은 `CAPA 진행 중` |
-| 15 | `qa` | 유효성 평가 저장·승인 | `PATCH /api/v1/capa/{id}/effectiveness` → `POST …/effectiveness/approve` | `{"review_opinion": "조치 후 852 수율 98.3% 회복, 재발 없음"}` | 사건 `완료보고서 작성 중`. 평가 의견·종합 판정이 비면 422 `missing_fields` |
-| 16 | `qa` | CAPA 보고서 승인 | `POST /api/v1/capa/{id}/report/approve` | — | `pro`에게 `CAPA 보고서 승인 완료` 알림. 사건은 `완료보고서 작성 중` 그대로, 완료보고서 `can_approve` = true |
-| 17 | `qa` | 완료보고서 확인 | `GET /api/v1/completion/{id}` | — | 유효성 평가 결과가 들어간 초안 (`CR-…`). 빈 필수 칸은 `missing_fields`(`final_disposition`·`qa_review_comment`) |
-| 18 | `qa` | 완료보고서 저장 | `PATCH /api/v1/completion/{id}` | `{"final_disposition": "출하 승인", "qa_review_comment": "조치 후 852 수율 98.3% 회복 확인"}` | `missing_fields` = `[]`. `final_disposition`은 `출하 승인`·`폐기`·`재가공` 중 하나 |
-| 19 | `qa` | 완료보고서 승인 | `POST /api/v1/completion/{id}/approve` | — | `완료` (종결), `pro`에게 `완료보고서 승인 완료` 알림. 16번을 건너뛰었으면 409 `capa_report_pending`, 필수 칸이 비어 있으면 422 `missing_fields` |
+| 12 | `qa` | 시정조치·예방조치 수행 → 조치 후 배치 생산 | `POST /api/v1/demo/capa/{id}/actions` | — | 사건의 CA·PA 전부에 수행일·증빙·`완료`를 한 번에 기록하고, 조치 후 배치 852를 적재(`loaded_batch`, 수율 98.3%로 회복). `evaluation_started` = `true`, 852로 유효성 평가 초안 자동 시작 |
+| 13 | `qa` | 유효성 평가 알림 → 초안 확인 | `GET /api/v1/capa/{id}/effectiveness` | — | `pro`·`qa`에게 `조치 수행·유효성 평가 완료` 알림 (조치 수행과 평가 완료를 함께 알림). 852가 하한 95% 이상이고 평균이 94.002%보다 높아 종합 판정 초안 `효과적`. 사건은 `CAPA 진행 중` |
+| 14 | `qa` | 유효성 평가 저장·승인 | `PATCH /api/v1/capa/{id}/effectiveness` → `POST …/effectiveness/approve` | `{"review_opinion": "조치 후 852 수율 98.3% 회복, 재발 없음"}` | 사건 `완료보고서 작성 중`. 평가 의견·종합 판정이 비면 422 `missing_fields` |
+| 15 | `qa` | CAPA 보고서 승인 | `POST /api/v1/capa/{id}/report/approve` | — | `pro`에게 `CAPA 보고서 승인 완료` 알림. 사건은 `완료보고서 작성 중` 그대로, 완료보고서 `can_approve` = true |
+| 16 | `qa` | 완료보고서 확인 | `GET /api/v1/completion/{id}` | — | 유효성 평가 결과가 들어간 초안 (`CR-…`). 빈 필수 칸은 `missing_fields`(`final_disposition`·`qa_review_comment`) |
+| 17 | `qa` | 완료보고서 저장 | `PATCH /api/v1/completion/{id}` | `{"final_disposition": "출하 승인", "qa_review_comment": "조치 후 852 수율 98.3% 회복 확인"}` | `missing_fields` = `[]`. `final_disposition`은 `출하 승인`·`폐기`·`재가공` 중 하나 |
+| 18 | `qa` | 완료보고서 승인 | `POST /api/v1/completion/{id}/approve` | — | `완료` (종결), `pro`에게 `완료보고서 승인 완료` 알림. 15번을 건너뛰었으면 409 `capa_report_pending`, 필수 칸이 비어 있으면 422 `missing_fields` |
 
 끝나면 851 알림은 `pro` 8건(수율 일탈 + 진행 알림 7종), `qa` 4건(수율 일탈 + Agent 작업 완료 3종)입니다.
 
@@ -143,7 +142,8 @@ uv run uvicorn app.main:app      # 서버 실행
 
 시연 API는 `APP_ENV`가 `local`·`dev`일 때만 있고 로그인이 필요합니다.
 
-852를 적재하지 않고 조치를 수행하면 비교할 조치 후 배치가 없어 종합 판정 초안이 `추가 관찰`입니다. 품질 담당자가 고쳐 승인할 수 있습니다.
+852는 따로 적재하지 않습니다. 12번 조치 수행이 852가 없으면 적재한 뒤 유효성 평가를 시작합니다
+(조치 수행 → 조치 후 배치 생산 → 유효성 평가). 852를 먼저 `POST /api/v1/demo/batches/852`로 넣었다면 그 배치를 그대로 씁니다.
 
 `seed`를 다시 실행해도 데이터가 늘지 않습니다. DB를 다시 만들라는 안내가 나오면 `docker compose down -v`(**데이터 삭제**) 후 처음부터 실행합니다.
 
