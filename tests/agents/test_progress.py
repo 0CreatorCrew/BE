@@ -10,8 +10,8 @@ pytestmark = pytest.mark.anyio
 
 
 async def _node(state: MessagesState) -> dict:
-    emit_step(1, "자료 모으기, 비교 130배치", compared=130)
-    emit_step(2, "가설 세우기, 6개 남김")
+    emit_step(1, "과거 130배치와 비교: 24개 항목 중 8개가 평소와 달라요", compared=130)
+    emit_step(2, "원인 가설 6개를 세웠어요")
     return {}
 
 
@@ -30,7 +30,7 @@ async def test_emit_step_streams_custom_messages() -> None:
     first = chat_messages[0].custom_data
     assert first["type"] == CUSTOM_TYPE
     assert first["stage"] == 1
-    assert first["text"] == "자료 모으기, 비교 130배치"
+    assert first["text"] == "과거 130배치와 비교: 24개 항목 중 8개가 평소와 달라요"
     assert first["data"] == {"compared": 130}
     assert first["at"]
 

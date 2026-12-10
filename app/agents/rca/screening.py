@@ -7,12 +7,14 @@ LLM 없이 같은 컨텍스트면 같은 결과가 나온다. 서비스도 결�
 import re
 import statistics
 from collections.abc import Iterable
+from dataclasses import dataclass
 from typing import Any
 
 from app.agents.tools import analysis
 from app.core.exceptions import StatsInputError
+from app.core.stats import importance
 from app.schemas.investigation import InvestigationContext
-from app.schemas.rca_agent import Screening, SimilarCase, VariableDeviation
+from app.schemas.rca_agent import ModelFit, Screening, SimilarCase, VariableDeviation
 
 MAX_SIMILAR_CASES = 5
 SIMILAR_BY_LOT = 3
@@ -50,57 +52,93 @@ def split_value(text: str | None, units: Iterable[str] = ()) -> tuple[float | No
     return float(match[1].replace(",", "")), match[2] or None
 
 
-async def build_screening(ctx: InvestigationContext) -> Screening:
-    warnings: list[str] = []
+async def compare_deviations(
+    ctx: InvestigationContext,
+) -> tuple[list[VariableDeviation], list[str]]:
+    """조사 배치 값 vs 평소 값(비교 배치 중앙값), |z| 큰 순서. (벗어남 목록, 경고)."""
     factors = ctx.factor_names()
-
-    deviations: list[VariableDeviation] = []
-    if factors:
-        report = await analysis.compare_to_usual(ctx, variables=factors, top_k=len(factors))
-        warnings.extend(report["warnings"])
-        for row in report["rows"]:
-            info = ctx.variables[row["variable"]]
-            deviations.append(
-                VariableDeviation(
-                    variable=row["variable"],
-                    label=info.label,
-                    unit=info.unit,
-                    category_6m=info.category_6m,
-                    source_system=info.source_system,
-                    current=row["current"],
-                    usual=row["usual"],
-                    z=row["z"],
-                    outlier=bool(row["outlier"]),
-                )
+    if not factors:
+        return [], []
+    report = await analysis.compare_to_usual(ctx, variables=factors, top_k=len(factors))
+    deviations = []
+    for row in report["rows"]:
+        info = ctx.variables[row["variable"]]
+        deviations.append(
+            VariableDeviation(
+                variable=row["variable"],
+                label=info.label,
+                unit=info.unit,
+                category_6m=info.category_6m,
+                source_system=info.source_system,
+                current=row["current"],
+                usual=row["usual"],
+                z=row["z"],
+                outlier=bool(row["outlier"]),
             )
+        )
+    return deviations, list(report["warnings"])
 
-    importance_ranks: dict[str, int] = {}
-    if factors:
-        try:
-            rf = await analysis.rank_factors(ctx, variables=factors, max_importances=len(factors))
-        except StatsInputError as exc:
-            warnings.append(f"변수 중요도(RF+SHAP)를 계산하지 못함: {exc}")
-        else:
-            importance_ranks = {imp["variable"]: imp["rank"] for imp in rf["importances"]}
-            warnings.extend(rf["warnings"])
 
+@dataclass(frozen=True)
+class FittedModel:
+    """변수 중요도 모델 학습 결과. `fit`이 None이면 학습하지 못했다 (데이터 부족)."""
+
+    fit: ModelFit | None
+    importance_ranks: dict[str, int]
+    warnings: list[str]
+
+
+async def fit_model(ctx: InvestigationContext) -> FittedModel:
+    """RandomForest + SHAP으로 수율에 영향을 준 항목의 순위를 매긴다."""
+    factors = ctx.factor_names()
+    if not factors:
+        return FittedModel(None, {}, [])
+    try:
+        rf = await analysis.rank_factors(ctx, variables=factors, max_importances=len(factors))
+    except StatsInputError as exc:
+        return FittedModel(None, {}, [f"변수 중요도(RF+SHAP)를 계산하지 못함: {exc}"])
+    weak = rf["oob_metric"] == "r2" and rf["oob_score"] < importance.WEAK_OOB_R2
+    fit = ModelFit(
+        n_rows=rf["n_rows"],
+        n_variables=rf["n_variables"],
+        oob_metric=rf["oob_metric"],
+        oob_score=rf["oob_score"],
+        for_reference=rf["n_rows"] < importance.FEW_ROWS or weak,
+    )
+    ranks = {imp["variable"]: imp["rank"] for imp in rf["importances"]}
+    return FittedModel(fit, ranks, list(rf["warnings"]))
+
+
+def assemble_screening(
+    ctx: InvestigationContext,
+    deviations: list[VariableDeviation],
+    model: FittedModel,
+    warnings: Iterable[str] = (),
+) -> Screening:
+    factors = ctx.factor_names()
     present = {
         ctx.variables[name].category_6m
         for name in factors
         if ctx.variables[name].category_6m is not None
         and any(v is not None for v in ctx.table.features[name])
     }
-    focus_batch = ctx.focus.batch_no
     return Screening(
         n_batches=len(ctx.table.row_ids),
         n_reference_batches=ctx.scope.n_reference_batches,
         deviations=deviations,
-        importance_ranks=importance_ranks,
-        focus_record=ctx.records.get(focus_batch),
+        importance_ranks=model.importance_ranks,
+        model=model.fit,
+        focus_record=ctx.records.get(ctx.focus.batch_no),
         similar_cases=similar_cases(ctx, deviations),
         categories_with_data=sorted(present),
-        warnings=list(dict.fromkeys(warnings)),
+        warnings=list(dict.fromkeys([*warnings, *model.warnings])),
     )
+
+
+async def build_screening(ctx: InvestigationContext) -> Screening:
+    """1단계 전체 (진행 이벤트 없이). 그래프의 `gather`는 단계마다 이벤트를 내며 같은 일을 한다."""
+    deviations, warnings = await compare_deviations(ctx)
+    return assemble_screening(ctx, deviations, await fit_model(ctx), warnings)
 
 
 def similar_cases(

@@ -362,6 +362,7 @@ async def rank_factors(
         "outcome": _var(ctx, outcome),
         "task": report.task,
         "n_rows": report.n_rows,
+        "n_variables": report.n_variables,
         "oob_metric": report.oob_metric,
         "oob_score": _num(report.oob_score),
         "importances": shown,

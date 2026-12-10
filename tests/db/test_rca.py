@@ -42,7 +42,7 @@ from app.repositories.batch_analysis_repository import BatchAnalysisRepository
 from app.repositories.rca_repository import RcaRepository
 from app.schemas.agent import EndUser
 from app.schemas.investigation import EvidenceRef
-from app.schemas.rca import RcaProgressResponse, RcaStartRequest
+from app.schemas.rca import STAGE_LABELS, RcaProgressResponse, RcaStartRequest
 from app.schemas.rca_agent import (
     EvidenceRow,
     HypothesisOutcome,
@@ -265,7 +265,7 @@ async def test_rca_start_progress_and_result(
 
     progress = await _final_progress(client)
     assert progress["run"]["status"] == "done"
-    assert (progress["stage"], progress["stage_label"]) == (6, "원인 번호 매기기")
+    assert (progress["stage"], progress["stage_label"]) == (6, STAGE_LABELS[6])
     assert (progress["five_why_done"], progress["five_why_total"]) == (2, 2)
     cells = {c["category_6m"]: c for c in progress["six_m"]}
     assert len(cells) == 6
