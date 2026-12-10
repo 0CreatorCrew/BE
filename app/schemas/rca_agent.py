@@ -52,6 +52,18 @@ class SimilarCase(BaseModel):
     reason: str = Field(description="예: 같은 주성분 로트 205, 같은 설비 타정기 2")
 
 
+class ModelFit(BaseModel):
+    """1단계에서 학습한 RandomForest(수율 ~ 인자)의 규모와 설명력. 진행 문구에 쓴다."""
+
+    n_rows: int = Field(description="학습에 쓴 배치 수")
+    n_variables: int = Field(description="학습에 쓴 항목(변수) 수")
+    oob_metric: Literal["r2", "accuracy"]
+    oob_score: float = Field(description="out-of-bag 설명력")
+    for_reference: bool = Field(
+        description="학습 배치가 적거나 설명력이 낮아 중요도를 참고용으로만 볼 것"
+    )
+
+
 class Screening(BaseModel):
     """1단계 결과. 가설 세우기의 입력이자 점수 계산의 재료."""
 
@@ -60,6 +72,9 @@ class Screening(BaseModel):
     deviations: list[VariableDeviation] = Field(description="|z| 큰 순서")
     importance_ranks: dict[str, int] = Field(
         default={}, description="변수 → RF+SHAP 중요도 순위 (1이 가장 큼). 분석 불가면 비어 있음"
+    )
+    model: ModelFit | None = Field(
+        default=None, description="변수 중요도 모델. 학습하지 못했으면(데이터 부족) 없음"
     )
     focus_record: BatchFacts | None = None
     similar_cases: list[SimilarCase] = []

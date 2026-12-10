@@ -150,7 +150,8 @@ app/
 │   │   ├── state.py         # RcaState (CONTEXT_KEY="rca_context"), FiveWhyTask
 │   │   ├── nodes.py         # 단계 노드 (gather·hypothesize·five_why·relate·consolidate·prioritize·draft)
 │   │   ├── five_why.py      # 가설 하나의 5 Why 서브그래프 + 근거 검증(verify_chain)
-│   │   ├── screening.py     # 1단계 결정적 분석, 유사 사례, 인자 차트 series
+│   │   ├── screening.py     # 1단계 결정적 분석(평소 값 비교·RF 학습 ModelFit), 유사 사례, 인자 차트 series
+│   │   ├── progress_text.py # 진행 화면 '한 일' 문구 (완료 이벤트, 순수 함수, 70자)
 │   │   ├── scoring.py       # 근거 점수·판정 가드·우선순위 (순수 함수)
 │   │   └── prompts.py       # 프롬프트 + 6M별 툴 playbook
 │   ├── chat/            # Chat Agent (물어보기) — 아래 "Chat Agent" 참고
@@ -223,6 +224,7 @@ tests/
 ├── test_response_time.py # 응답 시각 +09:00, CustomModel 누락 검사 (DB 불필요)
 ├── test_notification_text.py # 알림 제목·요약·부족분(%p), SSE id 줄 (DB 불필요)
 ├── test_report_workflow.py # 보고서 상태 전이·권한·문서 상태 문구 (DB 불필요)
+├── test_rca_progress.py # RCA 진행 스냅샷 — 지금 하는 일·5 Why 수·6M 칸, 종료 문구, 이전 기록 (DB 불필요)
 ├── test_capa_similar.py / test_capa_document_evidence.py # CAPA 분석 유사 사례 순위·문서 근거 묶기 (DB 불필요)
 ├── stats/               # app/core/stats 단위 테스트 (합성 데이터, 외부 의존 없음)
 ├── agents/              # 공용 툴·progress 테스트 (합성 InvestigationContext, 외부 의존 없음)
@@ -537,13 +539,26 @@ START → gather(1) → hypothesize(2) ─Send×N→ five_why(3) → relate(4) �
 ```
 | 단계 | 노드 | 방식 |
 |---|---|---|
-| 1 자료 모으기 | `gather` | 결정적. 전체 인자 compare_to_usual + rank_factors + focus 기록 + 유사 사례 → `Screening` |
+| 1 데이터 분석·모델 학습 | `gather` | 결정적. 전체 인자 compare_to_usual(`compare_deviations`) → rank_factors(`fit_model`, RF+SHAP) + focus 기록 + 유사 사례 → `Screening`(학습 정보 `model: ModelFit`) |
 | 2 가설 세우기 | `hypothesize` | LLM 구조화 + `normalize_hypotheses`: 6M 칸 6개 보장, 범주당 2개·전체 8개, 없는 변수 제거, 데이터 없는 범주는 `data_gap` 자리 가설 |
 | 3 5 Why | `five_why` | 가설마다 서브그래프(`five_why.py`): 6M별 playbook 툴 ReAct → 구조화 → `verify_chain`. `data_gap` 가설은 LLM 없이 미확인 |
 | 4 수율과의 관계 | `relate` | 결정적. 모든 가설의 핵심 변수를 한 Holm family로 Spearman + Mann-Whitney(하한 미만 vs 이상) |
 | 5 겹치는지 확인 | `consolidate` | LLM이 같은 메커니즘의 가설을 원인 그룹으로 묶음 (`normalize_groups`로 누락·중복 정리) |
-| 6 원인 번호 | `prioritize` | `scoring.score_hypothesis` + LLM 판정 제안 + `scoring.guard_status` → 채택 그룹에 R1..Rn |
-| — | `draft` | 보고서 서술 칸 LLM 1회 + 근거 행·결과 결정적 조립 → `RcaResult` |
+| 6 원인 순위 | `prioritize` | `scoring.score_hypothesis` + LLM 판정 제안 + `scoring.guard_status` → 채택 그룹에 R1..Rn |
+| 6 보고서 | `draft` | 보고서 서술 칸 LLM 1회 + 근거 행·결과 결정적 조립 → `RcaResult` (새 단계 번호 없이 6단계) |
+
+### 진행 문구 (화면 4 — FE는 받은 문구를 그대로 보여 준다)
+- 노드는 일을 **시작할 때** `emit_step(stage, PHASE_LABELS[phase], event="start", phase=…)`, **끝날 때**
+  `event="done"`(문구 = `progress_text`)을 낸다. phase: `compare`·`train`(1), `hypothesize`(2), `five_why`(3), `relate`(4),
+  `consolidate`(5), `prioritize`·`draft`(6). 0단계 `load`(컨텍스트 적재)는 이벤트 없이 스텝이 0개일 때의 문구다.
+- 시작 문구의 정본은 `app/schemas/rca.py`의 `PHASE_LABELS`("지금 하는 일"), 완료 문구는 `app/agents/rca/progress_text.py`("한 일").
+  완료 문구 예: `과거 13배치와 비교: 24개 항목 중 8개가 평소와 달라요`, `모델 학습 완료(14배치, 항목 27개): 영향이 큰 항목은 …이에요 (참고용)`,
+  `5 Why, 자재 '…': 3단계 중 3단계를 근거로 확인했어요`, `통계 검정: 항목 n개 중 m개가 수율과 유의한 관계예요`, `유력한 원인 1개를 찾았어요: R1 …`.
+- 예외 문구: 모델 학습 실패(`StatsInputError`) → 건너뜀(분석은 계속, `Screening.model` None), 학습 30배치 미만(`importance.FEW_ROWS`)
+  또는 OOB R² < 0.1(`WEAK_OOB_R2`) → `ModelFit.for_reference` → 끝에 "(참고용)". 5 Why는 `outcome`(`confirmed`·`unconfirmed`·
+  `data_gap`·`error`)마다 다른 문구, 검정할 항목 없음 → 건너뜀, 채택 원인 없음 → "근거가 충분한 원인을 찾지 못했어요".
+- 사실 규칙: "학습"은 RF에만(LLM은 학습하지 않는다), 숫자는 그 실행의 계산값만, 중요도는 "영향이 큰 항목"까지만(원인 아님),
+  승인 전이라 "확정" 금지. 값을 채운 뒤 70자 이내(`progress_text.MAX_TEXT`, 긴 제목은 `…`). 문구·값은 로그에 남기지 않는다.
 
 ### 근거 규칙 (`verify_chain`, 결정적)
 - Why의 evidence는 `tool_call_id`가 **이 5 Why 루프에서 성공한 툴 호출**을 가리킬 때만 stat/record/document 근거가 된다
@@ -565,7 +580,7 @@ POST /api/v1/rca/{incident_id}  → RcaService.start  [tx] incident FOR UPDATE, 
   rca_runs.spawn(_execute)       [tx] build_context → AgentService.run_state("rca", {rca_context: ctx})
                                    └ emit_step 이벤트마다 [tx] rca_agent_run.steps에 append
                                  [tx] 결과 저장 + run done + incident 'RCA 보고서 작성 중'
-GET  /rca/{id}/events   → steps를 접은 스냅샷(stage·6M 칸·5 Why done/total)을 SSE로 (연결 직후 1번 + 바뀔 때마다, 끝나면 [DONE])
+GET  /rca/{id}/events   → steps를 접은 스냅샷(stage·stage_label·6M 칸·5 Why done/total)을 SSE로 (연결 직후 1번 + 바뀔 때마다, 끝나면 [DONE])
 GET  /rca/{id}          → 저장된 결과 + 컨텍스트로 인자 차트 재구성 + 한 일 목록(steps)
 GET  /rca/{id}/evidence?category_6m=방법
 ```
@@ -575,6 +590,7 @@ GET  /rca/{id}/evidence?category_6m=방법
   LLM이 도는 수 분 동안 트랜잭션을 열어 두지 않고, 진행 단계를 바로 보여 주기 위해서다. repository는 여전히 commit하지 않는다.
 - 시작 가능 상태: `RCA 진행 중`, `RCA 보고서 작성 중`. 실행 중·CAPA 계획 있음 → 409. 조사자는 body → 기존 보고서 → 승인자 → 보고자.
 - 실패 → `failed` + 오류 step, 종료 시 남은 실행 → `cancelled` (lifespan `rca_runs.cancel_all()`).
+  오류 step 문구는 할 일을 알린다: `오류로 분석이 멈췄어요` / `시간이 초과돼 분석이 멈췄어요` / `분석이 취소됐어요` + `. 다시 시작해 주세요`.
   `RCA_RUN_TIMEOUT_SECONDS`가 지나도 running인 실행(워커가 죽은 경우)은 시작·진행 조회 때 `failed`로 정리한다.
 - 다시 분석: 가설·5 Why·근본원인·조사 데이터는 교체하고 `root_cause:*` 편집 기록도 지운다.
   보고서 서술 칸은 `rca_report_field_edit`에 있는 칸(사람이 고친 칸)이면 덮어쓰지 않는다.
@@ -594,6 +610,11 @@ GET  /rca/{id}/evidence?category_6m=방법
   이벤트마다 저장하고, 구독은 그것을 `fold_progress`로 접어 보낸다. 그래서 실시간으로 보던 화면과 페이지를 벗어났다
   다시 들어와 받은 화면이 정의상 같다. 워커 메모리에서 SSE로 바로 밀어 주는 경로를 만들지 않는다.
 - 구독이 끊겨도 분석(`rca_runs`)은 계속된다. 분석 태스크와 SSE 연결은 서로를 모른다.
+- `fold_progress`: `stage` = 지금까지 나온 가장 큰 단계(0~6), `stage_label`("지금 하는 일") = **가장 최근 시작 이벤트**의 `phase` 문구
+  (그 phase가 지금 단계일 때만; 5 Why는 동시에 돌아 `five_why_done/five_why_total`로 채운다). 실행이 끝나면 `분석 완료`,
+  실패·취소면 `분석 중단`. 시작 이벤트가 없는 이전 기록은 단계의 기본 문구(`STAGE_LABELS`).
+  시작 이벤트는 한 일 목록(`steps`)에서 뺀다(`_shown_steps`). 2·6단계 칸·5 Why 수는 `cells`가 있는 완료 이벤트로만 바꾼다
+  (시작·보고서 이벤트가 개수를 0으로, 칸을 '결과'로 바꾸지 않게). `stage` 번호와 6M 칸 상태값(`CellStatus`)은 FE가 검사하므로 바꾸지 않는다.
 - `RcaService.watch_progress`: 첫 스냅샷을 먼저 읽어 404를 스트림 전에 낸다 → `RCA_PROGRESS_POLL_SECONDS`마다
   가벼운 표식(`progress_marker`: run_id·status·steps 수·경과 초)만 보고, 바뀌었을 때만 전체 run을 읽는다.
   틱마다 짧은 트랜잭션, 스트림 동안 세션을 붙잡지 않는다. 오래된 running 정리는 경과가 타임아웃을 넘었을 때만.
@@ -604,6 +625,8 @@ GET  /rca/{id}/evidence?category_6m=방법
 
 ### 테스트
 - 그래프: `tests/agents/rca/fake_model.ScriptedModel`(bind_tools·with_structured_output만 흉내)로 LLM만 대본으로 바꾸고 툴·통계는 실제로 돈다.
+  `test_graph.py`가 진행 이벤트 순서(시작 → 완료, phase)·문구의 숫자·예외 문구(학습 생략·참고용·5 Why 오류·원인 없음)를,
+  `test_progress_text.py`가 문구 빌더(70자·줄임표)를 확인한다.
 - API: `tests/db/test_rca.py`는 대본 RCA 그래프를 `get_agent_registry` override로 넣고 `rca_runs.wait(incident_id)`로 끝을 기다린다.
   진행 SSE의 이탈·재진입은 `asyncio.Event`로 멈추는 대본 그래프 + `RcaService.watch_progress` 직접 소비로 확인한다
   (httpx `ASGITransport`는 끝나지 않는 스트림을 점진적으로 읽지 못한다).
