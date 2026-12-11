@@ -9,6 +9,7 @@
   용기 개방·대기 시간(`METHOD_IPC_ITEMS`)과 개방/밀폐 대기 비교시험(`TRIAL_IPC_PREFIX`)은 방법,
   혼합분말 투입 수분(`MATERIAL_IPC_ITEMS`)은 자재다
 (분말 자체의 상태값이라 측정 관리 문제가 아니다).
+- 화면·대화에서 다르게 부르는 이름은 `VARIABLE_ALIASES`에 둔다 (`variable_of_alias`).
 """
 
 from app.schemas.investigation import VariableInfo
@@ -120,3 +121,32 @@ def ipc_variable(item_code: str, item_name: str, unit: str | None) -> VariableIn
     elif item_code in MATERIAL_IPC_ITEMS:
         category = "자재"
     return _v(f"{IPC_PREFIX}{item_code}", item_name, unit, category, "LIMS")
+
+
+VARIABLE_ALIASES: dict[str, tuple[str, ...]] = {
+    f"{IPC_PREFIX}powder_container_moisture": (
+        "분말 수분",
+        "혼합분말 수분",
+        "투입 수분",
+        "투입 시 수분",
+        "투입 시 분말 수분",
+        "투입 시 혼합분말 수분",
+    ),
+}
+"""변수 → 화면 이름과 다르게 부르는 말. RCA 화면의 원인은 '투입 시 분말 수분 상승'인데 변수의
+화면 이름은 '용기 투입 시 수분'이라, 별칭이 없으면 '분말 수분'이 없는 지표가 된다 (이슈 #75).
+원료 시험의 '주성분 수분'(`api_*`)은 다른 측정이므로 넣지 않는다."""
+
+
+def _alias_key(name: str) -> str:
+    return "".join(name.split())
+
+
+_VARIABLE_BY_ALIAS: dict[str, str] = {
+    _alias_key(alias): variable for variable, names in VARIABLE_ALIASES.items() for alias in names
+}
+
+
+def variable_of_alias(name: str) -> str | None:
+    """부르는 말 → 변수 이름. 공백만 무시하고 정확히 같을 때만 (비슷한 이름을 짐작하지 않는다)."""
+    return _VARIABLE_BY_ALIAS.get(_alias_key(name))

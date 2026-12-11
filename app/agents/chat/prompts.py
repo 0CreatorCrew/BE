@@ -8,6 +8,7 @@ from typing import Any
 
 from langchain_core.messages import AnyMessage, HumanMessage
 
+from app.core.batch_variables import VARIABLE_ALIASES
 from app.schemas.chat import ChatIssue, ChatSessionMemory
 from app.schemas.chat_agent import ChatTargets
 from app.schemas.investigation import BatchContextSet, InvestigationContext
@@ -105,11 +106,14 @@ def scope_digest(ctx: InvestigationContext) -> dict[str, Any]:
 
 
 def variable_catalog(contexts: list[InvestigationContext]) -> list[dict[str, Any]]:
-    """여러 컨텍스트의 변수 (이름 기준 중복 제거)."""
+    """여러 컨텍스트의 변수 (이름 기준 중복 제거). 다르게 부르는 이름이 있으면 `aliases`."""
     catalog: dict[str, dict[str, Any]] = {}
     for ctx in contexts:
         for name, info in ctx.variables.items():
-            catalog.setdefault(name, {"name": name, "label": info.label, "unit": info.unit})
+            row: dict[str, Any] = {"name": name, "label": info.label, "unit": info.unit}
+            if aliases := VARIABLE_ALIASES.get(name):
+                row["aliases"] = list(aliases)
+            catalog.setdefault(name, row)
     return list(catalog.values())
 
 

@@ -11,7 +11,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from app.agents.chat.graph import build_chat_graph
 from app.agents.chat.nodes import turn_input
 from app.agents.tools import document_tools
-from app.core.batch_variables import FIXED_VARIABLES
+from app.core.batch_variables import FIXED_VARIABLES, ipc_variable
 from app.schemas.chat import ChatResult, ChatSessionMemory
 from app.schemas.investigation import BatchContextSet, InvestigationContext
 from app.schemas.vector_search import (
@@ -47,6 +47,18 @@ def make_chat_context(
     base["missing_batch_nos"] = list(missing)
     base["excluded_batches"] = excluded or {}
     return InvestigationContext.model_validate(base)
+
+
+def with_powder_moisture(ctx: InvestigationContext) -> InvestigationContext:
+    """용기 투입 시 수분(분말 수분) 열을 더한다: 851 = 3.382%, 나머지 3.1%."""
+    data = ctx.model_dump()
+    info = ipc_variable("powder_container_moisture", "용기 투입 시 수분", "%")
+    data["variables"][info.name] = info
+    data["table"]["units"][info.name] = "%"
+    data["table"]["features"][info.name] = [
+        3.382 if b == "851" else 3.1 for b in data["table"]["row_ids"]
+    ]
+    return InvestigationContext.model_validate(data)
 
 
 def value(ctx: InvestigationContext, name: str, batch: str) -> float | None:
