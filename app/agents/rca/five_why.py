@@ -14,6 +14,7 @@ START → investigate ⇄ tools → conclude → verify → END
 """
 
 import json
+import logging
 from typing import Annotated, Any, TypedDict
 
 from langchain_core.messages import (
@@ -45,6 +46,8 @@ from app.schemas.rca_agent import (
     WhyEvidence,
     WhyStep,
 )
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_MAX_TOOL_CALLS = 10
 MAX_TOOL_CALLS_KEY = "rca_max_tool_calls"
@@ -173,6 +176,24 @@ def verify_chain(
     )
 
 
+def evidence_counts(draft: FiveWhyDraft, chain: FiveWhyChain) -> dict[str, int]:
+    """근거 인정률 지표 (도구 호출 정확도). 내용 없이 개수만.
+
+    - `cited`: LLM이 데이터·문서 근거로 인용한 수 (domain 제외)
+    - `accepted`: 그중 이 루프에서 성공한 툴 호출을 가리켜 인정된 수
+    - `downgraded`: 없는·오류 호출을 가리켜 domain으로 내린 수
+    """
+    cited = sum(ev.kind != "domain" for why in draft.whys[:MAX_WHYS] for ev in why.evidence)
+    accepted = sum(e.kind != "domain" for why in chain.whys for e in why.evidence)
+    return {
+        "whys": len(chain.whys),
+        "confirmed_whys": sum(w.confirmation == "확인" for w in chain.whys),
+        "cited": cited,
+        "accepted": accepted,
+        "downgraded": cited - accepted,
+    }
+
+
 def data_gap_chain(hypothesis: Hypothesis, yield_text: str) -> FiveWhyChain:
     """분석 데이터가 없는 가설. LLM을 부르지 않고 추가 조사 항목으로 남긴다."""
     return FiveWhyChain(
@@ -243,11 +264,18 @@ def build_five_why_graph(model_factory: ModelFactory):
         return {"draft": draft}
 
     def verify(state: FiveWhyState) -> dict:
-        return {
-            "chain": verify_chain(
-                state["hypothesis"], state["draft"], answered_messages(state["messages"])
-            )
-        }
+        chain = verify_chain(
+            state["hypothesis"], state["draft"], answered_messages(state["messages"])
+        )
+        logger.info(
+            "five why verified",
+            extra={
+                "category_6m": state["hypothesis"].category_6m,
+                "verdict": chain.verdict,
+                **evidence_counts(state["draft"], chain),
+            },
+        )
+        return {"chain": chain}
 
     builder = StateGraph(FiveWhyState)
     builder.add_node("investigate", investigate)

@@ -5,15 +5,18 @@ from collections.abc import AsyncIterator, Iterator
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from langchain_core.exceptions import OutputParserException
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
-from langchain_core.runnables import RunnableConfig
-from langchain_core.tools import tool
+from langchain_core.runnables import RunnableConfig, RunnableLambda
+from langchain_core.tools import ToolException, tool
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import START, MessagesState, StateGraph
 
 from app.agents import Agent, AgentRegistry
+from app.agents.callbacks import AgentRunLogger
 from app.api.deps import get_agent_registry
+from app.core.llm_models import ModelPrice, OpenAIModelName
 from app.core.logging_config import JsonFormatter
 from app.main import app
 
@@ -157,3 +160,99 @@ async def test_failed_run_is_logged_as_error(
     record = _run_summary(caplog)
     assert record.levelno == logging.ERROR
     assert (record.status, record.error_type) == ("error", "ValueError")
+
+
+# ── 모델 선택 지표 (이슈 #71): 모델별 토큰·추정 비용·작업별 집계·정확도 ─────────────
+
+LUNA_PRICE = ModelPrice(input=0.1, output=0.5, cached_input=0.01)
+
+
+def _fake_llm(model_name: str | None, n_in: int, n_out: int, cached: int = 0):
+    usage: dict = {"input_tokens": n_in, "output_tokens": n_out, "total_tokens": n_in + n_out}
+    if cached:
+        usage["input_token_details"] = {"cache_read": cached}
+    metadata = {"model_name": model_name} if model_name else {}
+    return GenericFakeChatModel(
+        messages=iter(
+            [AIMessage(content=SECRET_OUTPUT, usage_metadata=usage, response_metadata=metadata)]
+        )
+    )
+
+
+async def test_tokens_cost_and_tasks_are_counted_per_model_and_task() -> None:
+    run_logger = AgentRunLogger({OpenAIModelName.GPT_6_LUNA: LUNA_PRICE})
+
+    for task, n_in in [("chat.respond", 1_000_000), ("chat.respond", 0), ("rca.draft", 0)]:
+        model = _fake_llm("gpt-6-luna-2026-11-01", n_in, 200_000, cached=n_in // 2)
+        await model.ainvoke(SECRET_INPUT, {"callbacks": [run_logger], "tags": [f"task:{task}"]})
+
+    summary = run_logger.summary()
+    assert summary["tokens_by_model"] == {
+        "gpt-6-luna-2026-11-01": {"input": 1_000_000, "output": 600_000, "cached": 500_000}
+    }
+    assert summary["cached_input_tokens"] == 500_000
+    # 50만×0.1 + 50만×0.01 + 60만×0.5 (USD / 1M)
+    assert summary["cost_usd"] == pytest.approx(0.05 + 0.005 + 0.3)
+    assert set(summary["tasks"]) == {"chat.respond", "rca.draft"}
+    assert summary["tasks"]["chat.respond"]["calls"] == 2
+    assert summary["tasks"]["chat.respond"]["input_tokens"] == 1_000_000
+    assert summary["tasks"]["rca.draft"]["output_tokens"] == 200_000
+    assert summary["tasks"]["rca.draft"]["duration_ms"] >= 0
+
+
+async def test_cost_is_null_when_a_model_has_no_price() -> None:
+    run_logger = AgentRunLogger({OpenAIModelName.GPT_6_LUNA: LUNA_PRICE})
+
+    await _fake_llm("gpt-6-luna", 10, 5).ainvoke("q", {"callbacks": [run_logger]})
+    await _fake_llm("gpt-6.1-terra", 10, 5).ainvoke("q", {"callbacks": [run_logger]})
+
+    summary = run_logger.summary()
+    assert summary["cost_usd"] is None  # 일부 모델만 더한 비용은 비교에 쓸 수 없다
+    # task tag가 없는 호출은 "-"로 묶인다
+    [(task, stats)] = summary["tasks"].items()
+    assert (task, stats["calls"], stats["input_tokens"]) == ("-", 2, 20)
+    assert AgentRunLogger().summary()["cost_usd"] is None  # LLM 호출 없음
+
+
+async def test_handled_tool_errors_are_counted() -> None:
+    @tool
+    async def strict(query: str) -> str:
+        """Fails with a handled error."""
+        raise ToolException(f"[unknown_variable] {SECRET_TOOL_ARG}")
+
+    strict.handle_tool_error = True
+    run_logger = AgentRunLogger()
+    call = {"type": "tool_call", "id": "1", "name": "strict", "args": {"query": SECRET_TOOL_ARG}}
+
+    result = await strict.ainvoke(call, {"callbacks": [run_logger]})
+
+    assert result.status == "error"
+    assert (run_logger.tool_calls, run_logger.tool_errors) == (1, 1)
+
+
+async def test_structured_output_failures_are_counted_once_per_task() -> None:
+    def parse(_: object) -> object:
+        raise OutputParserException("bad json")
+
+    chain = RunnableLambda(lambda x: x) | RunnableLambda(parse)
+    run_logger = AgentRunLogger()
+
+    with pytest.raises(OutputParserException):
+        await chain.ainvoke("q", {"callbacks": [run_logger], "tags": ["task:rca.draft"]})
+
+    assert run_logger.summary()["structured_errors"] == {"rca.draft": 1}
+
+
+async def test_run_summary_log_has_model_metrics_without_content(
+    client: AsyncClient, registry: AgentRegistry, caplog: pytest.LogCaptureFixture
+) -> None:
+    await client.post("/api/v1/agents/llm/invoke", json={"message": SECRET_INPUT})
+
+    record = _run_summary(caplog)
+    assert record.tokens_by_model == {"unknown": {"input": 10, "output": 5, "cached": 0}}
+    assert record.cost_usd is None
+    assert record.tasks["-"]["calls"] == 1
+    assert record.structured_errors == {}
+    logs = _all_logs_as_json(caplog)
+    assert '"tokens_by_model"' in logs
+    assert SECRET_INPUT not in logs and SECRET_OUTPUT not in logs

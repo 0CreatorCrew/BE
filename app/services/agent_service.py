@@ -477,7 +477,7 @@ class AgentService:
             "model": model,
             MODELS_KEY: {str(task): spec.to_config() for task, spec in routes.items()},
         }
-        run_logger = AgentRunLogger()
+        run_logger = AgentRunLogger(self._settings.MODEL_PRICING)
         config = RunnableConfig(
             run_name=agent_id,
             run_id=run_id,  # LangSmith 루트 run id = 로그의 run_id
