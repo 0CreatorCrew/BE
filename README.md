@@ -25,38 +25,29 @@
 | 유료 API | OpenAI (필수). 사이트와 키 설정은 [외부 서비스](#외부-서비스) |
 | 문의 | 이 저장소의 [Issues](https://github.com/0CreatorCrew/BE/issues) |
 
-### 가장 빠른 실행
-
-```bash
-uv sync && cp .env.example .env     # .env에 DB 값과 OPENAI_API_KEY를 넣는다
-docker compose up -d                # PostgreSQL 18
-uv run uvicorn app.main:app --reload
-```
-
-<http://localhost:8000/health>에서 `"database": "ok"`가 보이면 성공입니다. 자세한 순서는 [실행](#실행)에 있습니다.
-
 ## 목차
 
-| 처음 온 사람 | 운영하는 사람 | 코드를 고치는 사람 |
+| 환경을 구성하고 동작을 확인하는 사람 | 운영하는 사람 | 코드를 고치는 사람 |
 |---|---|---|
-| [실행](#실행) | [배포](#배포) | [Architecture](#architecture) |
-| [시연: 배치 851](#시연-배치-851-일탈부터-종결까지) | [배포 순서](#배포-순서) | [Directory Structure](#directory-structure) |
-| [배경](#배경) | [접속과 확인](#접속과-확인) | [API](#api) |
-| [Overview](#overview) | [되돌리기](#되돌리기) | [DB 관리](#db-관리) |
-| [Features](#features) | [RDS 만들기](#rds-만들기) | [테스트](#테스트) |
-| [업무 단계와 권한](#업무-단계와-권한) | [문제 해결](#문제-해결) | [Tech Stack](#tech-stack) |
+| [방법 고르기](#방법-고르기) | [배포](#배포) | [Architecture](#architecture) |
+| [A. RDS](#a-rds-배포-서버에-api-보내기) | [배포 순서](#배포-순서) | [Directory Structure](#directory-structure) |
+| [B. Docker](#b-docker-내-컴퓨터에-띄우기) | [접속과 확인](#접속과-확인) | [API](#api) |
+| [DB에 들어가는 배치](#db에-들어가는-배치) | [되돌리기](#되돌리기) | [DB 관리](#db-관리) |
+| [문제 해결](#문제-해결) | [RDS 만들기](#rds-만들기) | [테스트](#테스트) |
+| [업무 단계와 권한](#업무-단계와-권한) | [로그](#로그) | [Tech Stack](#tech-stack) |
 | [한계](#한계) | [외부 서비스](#외부-서비스) | [참고자료](#참고자료) |
 
 <details>
 <summary>전체 목차</summary>
 
-- [실행](#실행)
-  - [0. 준비](#0-준비)
-  - [1. 환경변수](#1-환경변수)
-  - [2. DB 띄우기](#2-db-띄우기)
-  - [3. 서버 실행](#3-서버-실행)
-  - [4. 시연 데이터 적재](#4-시연-데이터-적재)
-  - [5. LangSmith 추적 (선택)](#5-langsmith-추적-선택)
+- [설치와 동작 가이드](#설치와-동작-가이드)
+  - [방법 고르기](#방법-고르기)
+  - [DB에 들어가는 배치](#db에-들어가는-배치)
+  - [A. RDS: 배포 서버에 API 보내기](#a-rds-배포-서버에-api-보내기)
+  - [B. Docker: 내 컴퓨터에 띄우기](#b-docker-내-컴퓨터에-띄우기)
+  - [문제 해결](#문제-해결)
+- [환경변수](#환경변수)
+  - [LangSmith 추적 (선택)](#langsmith-추적-선택)
   - [로그](#로그)
 - [시연: 배치 851 일탈부터 종결까지](#시연-배치-851-일탈부터-종결까지)
   - [스크립트로 전체 흐름 확인](#스크립트로-전체-흐름-확인)
@@ -64,9 +55,7 @@ uv run uvicorn app.main:app --reload
   - [스크립트 결과 읽기](#스크립트-결과-읽기)
   - [모델 조합 비교](#모델-조합-비교)
   - [Swagger에서 직접 진행](#swagger에서-직접-진행)
-  - [curl로 시연 API만 호출](#curl로-시연-api만-호출)
   - [다시 시작하기](#다시-시작하기)
-  - [문제 해결](#문제-해결)
 - [배경](#배경)
   - [전체 프로젝트에서의 위치](#전체-프로젝트에서의-위치)
 - [Overview](#overview)
@@ -94,23 +83,371 @@ uv run uvicorn app.main:app --reload
 
 </details>
 
-## 실행
+## 설치와 동작 가이드
 
-### 0. 준비
+이 저장소를 넘겨받은 운영팀이 환경을 구성하고, 배치 851의 일탈부터 종결까지 동작을 확인하는 절차입니다.
 
-명령은 모두 저장소 루트에서 실행합니다.
+### 방법 고르기
 
-| 도구 | 용도 |
-|---|---|
-| [uv](https://docs.astral.sh/uv/) | 의존성 관리. Python 3.12는 `.python-version`을 보고 uv가 설치합니다 |
-| Docker | 로컬 PostgreSQL 18, 시연 데이터 적재, DB 통합 테스트 |
+| | [A. RDS](#a-rds-배포-서버에-api-보내기) | [B. Docker](#b-docker-내-컴퓨터에-띄우기) |
+|---|---|---|
+| 언제 | 이미 배포된 서비스가 동작하는지 확인할 때 | 새 환경을 구성하거나 코드를 바꿔 볼 때 |
+| 서버 | 배포 서버 `https://p8-3.skala-ai.com` | 내 컴퓨터 `http://localhost:8000` |
+| DB | RDS. **팀이 함께 쓰므로 끝나면 배치 852·851을 지웁니다** | Docker의 PostgreSQL 18. 나만 씁니다 |
+| 필요한 것 | 터미널, `curl`, Python 3, 허용된 망 | [uv](https://docs.astral.sh/uv/), Docker, git, OpenAI·Qdrant 키 |
+
+명령은 macOS·Linux 터미널 기준입니다. Windows에서는 WSL을 씁니다.
+
+두 환경 모두 시연 계정은 같습니다.
+
+| 로그인 ID | 비밀번호 | 역할 |
+|---|---|---|
+| `pro` | `1234` | 공정 엔지니어. 발생보고서 승인, RCA 보고서 작성 |
+| `qa` | `1234` | 품질 담당자. 나머지 보고서 승인 |
+
+### DB에 들어가는 배치
+
+시연 데이터([data/dump.sql](data/dump.sql))는 배치 **39개**를 넣습니다. 28개는 생산 기록이 있고, 11개는 제조지시만 있는 예정 배치입니다.
+
+| 제품 | 캠페인 | 배치 | 전체 | 기록 있음 | 예정 | 내용 |
+|---|---|---|---|---|---|---|
+| 17 | 143 (종료) | 704~715 | 12 | 12 | 0 | RCA 통계 비교용 과거 배치 (합성) |
+| 17 | 144 (종료) | 716~718 | 3 | 3 | 0 | 717은 발생부터 종결까지 끝난 일탈 사건 |
+| 13 | 920012 (종료) | 838~849 | 12 | 12 | 0 | RCA 통계 비교용 과거 배치 (합성) |
+| 13 | 920013 (운영 중) | 850~861 | 12 | 1 | 11 | 850만 생산됨. 851~861은 예정 배치 |
+| | | **합계** | **39** | **28** | **11** | |
+
+851과 852를 적재하면 예정 배치에 기록이 채워지고, 지우면 다시 예정으로 돌아갑니다. 전체 개수는 늘 39개입니다.
+
+| 시점 | 전체 | 기록 있음 | 예정 |
+|---|---|---|---|
+| `dump.sql` 적재 직후 | 39 | 28 | 11 |
+| 851 적재 뒤 | 39 | 29 | 10 |
+| 조치 수행 뒤 (852 적재) | 39 | 30 | 9 |
+| 852·851 삭제 뒤 | 39 | 28 | 11 |
+
+### A. RDS: 배포 서버에 API 보내기
+
+배포 서버는 RDS에 연결되어 있어, API를 보내면 RDS의 데이터가 바뀝니다. 터미널 하나에서 A-1부터 A-5까지 순서대로 붙여 넣습니다. 사람이 하는 승인은 모두 명령에 들어 있고, 중간에 Agent를 기다리는 시간을 포함해 @@TOTAL@@ 걸립니다.
+
+#### A-1. 접속 준비
+
+서버가 살아 있는지 봅니다. `"database":"ok"`가 나오면 RDS까지 연결된 것입니다.
 
 ```bash
+curl -s https://p8-3.skala-ai.com/health
+```
+
+이 터미널에서 쓸 명령 세 개(`signin` 로그인, `api` API 호출, `count` 배치 세기)를 만듭니다. 블록 전체를 한 번에 붙여 넣습니다.
+
+```bash
+B=https://p8-3.skala-ai.com/api/v1
+T=$(mktemp -d)
+
+signin() {
+  curl -s -o /dev/null -w "$1 로그인 %{http_code}\n" -c "$T/$1" -X POST "$B/auth/login" \
+    -H 'Content-Type: application/json' -d "{\"login_id\": \"$1\", \"password\": \"1234\"}"
+}
+
+api() {
+  curl -s -o "$T/out.json" -w "%{http_code} $2 $3 " -b "$T/$1" -X "$2" "$B$3" \
+    -H 'Content-Type: application/json' -d "$4"
+  python3 -c '
+import json, sys
+body = json.load(open(sys.argv[1]))
+keys = "incident_id batch_no yield_pct judgment status actions evaluation_started capa_running missing_fields batch_nos rca_error detail"
+out = {k: body[k] for k in keys.split() if k in body}
+out.update({"rca": d["status_label"] for d in body.get("documents", []) if d["kind"] == "rca"})
+print(json.dumps(out, ensure_ascii=False))' "$T/out.json"
+}
+
+count() {
+  for p in 17 13; do
+    curl -s -b "$T/pro" "$B/campaigns/history?product_code=$p&period=all" | python3 -c '
+import json, sys
+body = json.load(sys.stdin)
+planned = sum(c["planned_count"] for c in body["campaigns"])
+print("제품", body["product_code"], "기록", body["batch_count"], "예정", planned)'
+  done
+}
+```
+
+로그인하고 배치 수를 셉니다.
+
+```bash
+signin pro
+signin qa
+count
+```
+
+```text
+pro 로그인 204
+qa 로그인 204
+제품 17 기록 15 예정 0
+제품 13 기록 13 예정 11
+```
+
+제품 13이 `기록 14`나 `15`로 나오면 누군가 적재한 851·852가 남아 있는 것입니다. 쓰고 있는 사람이 없는지 확인한 뒤 [A-5](#a-5-배치-852와-851-삭제)를 먼저 합니다.
+
+#### A-2. 배치 851 적재
+
+851은 타정 수율이 94.002%로 하한 95%보다 낮은 배치입니다. 적재하면 일탈로 판정되어 발생보고서 초안이 생깁니다.
+
+```bash
+api pro POST /demo/batches/851
+ID=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["incident_id"])' "$T/out.json")
+echo "사건 ID: $ID"
+```
+
+정상: `201`, `"judgment": "하한 미달"`. 사건 ID는 적재할 때마다 바뀝니다.
+
+#### A-3. 발생보고서 승인부터 CAPA 조치 승인까지
+
+**발생보고서를 승인합니다.** RCA Agent가 시작됩니다.
+
+```bash
+api pro POST /incidents/$ID/approve
+```
+
+정상: `202`, `"status": "RCA 진행 중"`
+
+**RCA가 끝나기를 기다립니다** (@@RCA@@). 10초마다 상태를 찍다가 `RCA 보고서 작성 중`이 되면 멈춥니다.
+
+```bash
+until api pro GET /incidents/$ID/lifecycle | tee /dev/stderr | grep -qE '"status": "RCA 보고서 작성 중"|RCA 분석 실패'; do sleep 10; done
+```
+
+마지막 줄이 `RCA 분석 실패`면 위의 발생보고서 승인 명령을 다시 실행합니다. RCA만 다시 시작됩니다.
+
+**RCA 보고서를 보내고 승인합니다.** CAPA Agent가 시작됩니다.
+
+```bash
+api pro POST /rca/$ID/report/submit
+api qa POST /rca/$ID/report/approve
+```
+
+정상: 둘 다 `200`, `"status"`가 `RCA 보고서 검토 중` → `CAPA 보고서 작성 중`
+
+**CAPA 초안을 기다립니다** (@@CAPA@@). 쓰는 동안은 `404`이고, 다 쓰면 `200`이 되면서 멈춥니다.
+
+```bash
+until api qa GET /capa/$ID | tee /dev/stderr | grep -q '^200'; do sleep 10; done
+```
+
+**CAPA 조치를 승인합니다.**
+
+```bash
+api qa POST /capa/$ID/approve
+```
+
+정상: `200`, `"status": "CAPA 진행 중"`
+
+#### A-4. 조치 수행부터 완료보고서까지
+
+**조치를 수행합니다.** 시정조치와 예방조치가 모두 완료로 기록되고, 조치 후 배치 852가 함께 적재됩니다.
+
+```bash
+api pro POST /demo/capa/$ID/actions
+count
+```
+
+정상: `200`, `"evaluation_started": true`. 배치 수는 제품 13이 `기록 15 예정 9`
+
+**유효성 평가 초안을 기다립니다** (@@EVAL@@).
+
+```bash
+until api qa GET /capa/$ID/effectiveness | tee /dev/stderr | grep -qF '"capa_running": false, "missing_fields": ["review_opinion"]'; do sleep 10; done
+```
+
+**평가 의견을 쓰고 승인합니다.** 완료보고서 초안이 생깁니다.
+
+```bash
+api qa PATCH /capa/$ID/effectiveness '{"review_opinion": "조치 후 배치 852의 수율이 하한 이상으로 회복됨"}'
+api qa POST /capa/$ID/effectiveness/approve
+```
+
+정상: 둘 다 `200`, 두 번째 `"status": "완료보고서 작성 중"`
+
+**CAPA 보고서를 승인하고 완료보고서를 종결합니다.**
+
+```bash
+api qa POST /capa/$ID/report/approve
+api qa PATCH /completion/$ID '{"final_disposition": "출하 승인", "qa_review_comment": "조치 후 852 수율 회복 확인"}'
+api qa POST /completion/$ID/approve
+```
+
+정상: 셋 다 `200`, 마지막 `"status": "완료"`. 완료보고서가 나온 것입니다.
+
+전체 내용은 아래 명령으로 봅니다.
+
+```bash
+curl -s -b "$T/qa" $B/completion/$ID | python3 -m json.tool --no-ensure-ascii
+```
+
+#### A-5. 배치 852와 851 삭제
+
+완료보고서까지 확인했으면 **852, 851 순서로** 지웁니다. 두 배치의 기록과 851 사건의 보고서·알림이 모두 지워지고 **되돌릴 수 없습니다.**
+
+```bash
+api pro DELETE /demo/batches/852
+api pro DELETE /demo/batches/851
+count
+rm -r "$T"
+```
+
+```text
+200 DELETE /demo/batches/852 {"batch_nos": ["852"]}
+200 DELETE /demo/batches/851 {"batch_nos": ["851"]}
+제품 17 기록 15 예정 0
+제품 13 기록 13 예정 11
+```
+
+배치 수가 A-1과 같으면 끝입니다. 851을 먼저 지우면 852도 같이 지워져, 뒤이은 852 삭제는 `404`가 나옵니다. 이때도 배치 수가 맞으면 문제없습니다.
+
+### B. Docker: 내 컴퓨터에 띄우기
+
+#### B-1. 내려받기
+
+[uv](https://docs.astral.sh/uv/getting-started/installation/)와 [Docker](https://docs.docker.com/get-started/get-docker/)를 설치하고 Docker를 켭니다. Python 3.12는 uv가 알아서 설치합니다.
+
+```bash
+git clone https://github.com/0CreatorCrew/BE.git creatorcrew-be
+cd creatorcrew-be
 uv sync
 cp .env.example .env
 ```
 
-### 1. 환경변수
+이후 명령은 모두 이 폴더에서 실행합니다.
+
+#### B-2. 환경변수
+
+`.env`를 열어 아래 값을 채웁니다. 나머지는 그대로 둡니다. 전체 목록은 [환경변수](#환경변수)에 있습니다.
+
+| 키 | 넣을 값 |
+|---|---|
+| `POSTGRES_USER`·`POSTGRES_PASSWORD`·`POSTGRES_DB` | 셋 다 `creatorcrew` (내 컴퓨터에만 쓰는 값이라 무엇이든 됩니다) |
+| `OPENAI_API_KEY` | 인수인계 담당자에게 받은 키 |
+| `QDRANT_URL`·`QDRANT_API_KEY` | 인수인계 담당자에게 받은 주소와 키 |
+
+5432 포트를 쓰는 프로그램(설치된 PostgreSQL 등)이 있으면 `POSTGRES_PORT`를 `55432`처럼 비어 있는 번호로 바꿉니다. 아래 명령에 아무것도 나오지 않으면 바꾸지 않아도 됩니다.
+
+```bash
+lsof -nP -iTCP:5432 -sTCP:LISTEN
+```
+
+이어서 시연 계정의 비밀번호 `1234`를 해시로 바꿔 `.env` 끝에 추가합니다.
+
+```bash
+uv run python -c "
+from argon2 import PasswordHasher
+h = PasswordHasher().hash('1234')
+print(f\"\nSEED_ENGINEER_PWD_HASH='{h}'\nSEED_QA_PWD_HASH='{h}'\")" >> .env
+```
+
+#### B-3. DB 띄우고 데이터 넣기
+
+```bash
+docker compose up -d --wait
+docker compose run --rm seed
+```
+
+첫 명령이 테이블 48개를 만들고, 두 번째 명령이 시연 데이터를 넣습니다. 생산 기록이 있는 배치 목록과 `(28 rows)`가 나오면 성공입니다. 다시 실행해도 데이터가 늘지 않습니다.
+
+예정 배치까지 세어 봅니다.
+
+```bash
+docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+SELECT c.campaign_no AS campaign, count(*) AS total, count(r.record_id) AS recorded, count(*) - count(r.record_id) AS planned
+FROM manufacturing_order o JOIN campaign c USING (campaign_id) LEFT JOIN batch_record r USING (order_id)
+GROUP BY ROLLUP (c.campaign_no) ORDER BY 1;
+SQL
+```
+
+```text
+ campaign | total | recorded | planned 
+----------+-------+----------+---------
+ 143      |    12 |       12 |       0
+ 144      |     3 |        3 |       0
+ 920012   |    12 |       12 |       0
+ 920013   |    12 |        1 |      11
+          |    39 |       28 |      11
+(5 rows)
+```
+
+#### B-4. 서버 실행
+
+터미널에 설정된 환경변수는 `.env`보다 우선합니다. 예전에 설정한 키가 남아 있을 수 있어 먼저 지우고 실행합니다.
+
+```bash
+unset OPENAI_API_KEY QDRANT_URL QDRANT_API_KEY
+uv run uvicorn app.main:app
+```
+
+`Application startup complete`가 나오면 준비된 것입니다. 처음에는 임베딩 모델(약 470MB)을 내려받아 몇 분 걸릴 수 있습니다. 이 터미널은 켜 두고, 새 터미널에서 확인합니다.
+
+```bash
+curl -s http://localhost:8000/health
+```
+
+`"status":"ok"`와 `"database":"ok"`가 보이면 설치가 끝났습니다. API 문서는 <http://localhost:8000/docs>에 있습니다.
+
+#### B-5. 동작 확인
+
+둘 중 하나를 새 터미널에서 합니다.
+
+- **한 번에 자동으로**: 851 적재부터 종결까지 스크립트가 실행하고 결과를 검사합니다. 배치는 남으므로 확인한 뒤 [B-6](#b-6-정리)에서 지웁니다. 결과 보는 법은 [스크립트 결과 읽기](#스크립트-결과-읽기)에 있습니다.
+
+  ```bash
+  DEMO_PRO_PASSWORD=1234 DEMO_QA_PASSWORD=1234 uv run python scripts/demo_scenario.py
+  ```
+
+- **한 단계씩**: [A-1](#a-1-접속-준비)의 명령 블록을 붙여 넣은 뒤 주소만 바꾸고, `signin pro`부터 [A-5](#a-5-배치-852와-851-삭제)까지 똑같이 합니다.
+
+  ```bash
+  B=http://localhost:8000/api/v1
+  ```
+
+#### B-6. 정리
+
+스크립트로 확인했다면 852·851을 지웁니다.
+
+```bash
+T=$(mktemp -d)
+B=http://localhost:8000/api/v1
+curl -s -c "$T/pro" -X POST $B/auth/login -H 'Content-Type: application/json' -d '{"login_id": "pro", "password": "1234"}'
+curl -s -b "$T/pro" -X DELETE $B/demo/batches/852
+curl -s -b "$T/pro" -X DELETE $B/demo/batches/851
+```
+
+서버는 실행한 터미널에서 `Ctrl+C`로 끕니다. DB는 둘 중 하나로 끕니다.
+
+| 명령 | 데이터 |
+|---|---|
+| `docker compose down` | 남습니다. `docker compose up -d`로 이어서 씁니다 |
+| `docker compose down -v` | **모두 지워집니다.** 다시 쓰려면 [B-3](#b-3-db-띄우고-데이터-넣기)부터 합니다 |
+
+### 문제 해결
+
+| 증상 | 원인과 해결 |
+|---|---|
+| 배포 서버에 접속되지 않음 (응답 `000`) | 허용된 망이 아닙니다. 망을 확인하고, 그래도 안 되면 [접속과 확인](#접속과-확인)대로 Pod를 봅니다 |
+| 로그인 `401` | 비밀번호가 다릅니다. Docker라면 처음 넣은 해시가 `1234`의 해시가 아닌 것입니다. seed는 있던 계정을 바꾸지 않으므로 `.env`를 고치고 `docker compose down -v` 후 [B-3](#b-3-db-띄우고-데이터-넣기)부터 다시 합니다 |
+| 중간에 `401` (전에는 되던 명령) | 로그인은 8시간 유지됩니다. 로컬 서버는 재시작해도 풀립니다. `signin pro`, `signin qa`를 다시 실행합니다 |
+| 851 적재 `409` | 이미 적재되어 있습니다. 쓰는 사람이 없으면 [A-5](#a-5-배치-852와-851-삭제)로 지우고 다시 합니다 |
+| 승인·조치 수행 `409`·`404` | 앞 단계가 끝나지 않았습니다. `detail`의 상태를 보고 그 단계부터 다시 합니다 |
+| `/demo/...`가 항상 `404` | `APP_ENV`가 `prod`면 시연 API가 없습니다. `local`·`dev`로 서버를 다시 띄웁니다 |
+| `RCA 분석 실패`, 또는 15분 넘게 `RCA 진행 중` | 발생보고서 승인 명령을 다시 실행하면 RCA만 다시 시작합니다. 되풀이되면 서버 로그에서 `agent run finished`의 `error_type`을 봅니다 |
+| 서버 로그에 OpenAI `401 Unauthorized` | 키가 틀렸습니다. `.env`의 `OPENAI_API_KEY`를 확인합니다. `.env`가 맞다면 터미널에 남은 같은 이름의 환경변수가 덮어쓴 것이므로 `unset OPENAI_API_KEY` 후 서버를 다시 띄웁니다 |
+| CAPA 초안이 10분 넘게 `404` | `api qa POST /capa/$ID`로 다시 시작합니다. 되풀이되면 `QDRANT_URL`·`QDRANT_API_KEY`와 서버 로그를 확인합니다 |
+| `docker compose`가 `POSTGRES_... must be set` | `.env`에 `POSTGRES_*` 값이 비어 있습니다 ([B-2](#b-2-환경변수)) |
+| `port is already allocated`, `/health`가 `unavailable` | 다른 PostgreSQL이 5432를 쓰고 있습니다. `.env`의 `POSTGRES_PORT`를 바꾸고 `docker compose up -d --wait` 후 서버를 다시 띄웁니다 |
+| seed가 `Argon2id 해시를 … 넣으세요` | [B-2](#b-2-환경변수)의 해시 명령을 실행하지 않았습니다 |
+| seed가 `DB를 다시 만들고 실행하세요` | 이전 버전의 데이터가 있습니다. `docker compose down -v`(**데이터 삭제**) 후 [B-3](#b-3-db-띄우고-데이터-넣기)부터 합니다 |
+| 스크립트가 `초 안에 끝나지 않음`으로 멈춤 | LLM 응답이 느립니다. `--rca-timeout 900`처럼 늘리거나 서버 로그를 확인합니다 |
+
+실패한 요청의 서버 로그는 [로그](#로그)의 `X-Request-ID`로 찾습니다.
+
+## 환경변수
 
 `.env`에서 아래 값을 채웁니다. 나머지 키는 `.env.example`의 기본값을 그대로 써도 됩니다.
 
@@ -119,7 +456,7 @@ cp .env.example .env
 | `POSTGRES_USER`·`POSTGRES_PASSWORD`·`POSTGRES_DB` | `docker compose`가 실행되지 않음. 서버는 뜨지만 DB를 쓰는 API가 503, `/health`는 `database: not_configured` | DB 접속. 로컬은 아무 값이나 넣습니다 |
 | `OPENAI_API_KEY` | 서버는 뜨지만 RCA·CAPA·물어보기가 실패 | LLM |
 | `QDRANT_URL`·`QDRANT_API_KEY` | 서버는 뜨지만 CAPA 문서 근거와 물어보기의 KGMP·SOP 답이 비어 있음 (Agent의 문서 검색이 실패) | 값을 넣으면 서버가 이미 적재된 KGMP·SOP·논문을 읽어 와 CAPA 보고서의 문서 근거와 물어보기 답에 보여 줍니다. 읽기만 하므로 Qdrant를 따로 띄우거나 문서를 적재할 필요는 없습니다 |
-| `SEED_ENGINEER_PWD_HASH`·`SEED_QA_PWD_HASH` | 시연 데이터 적재가 오류로 중단됨 | 시연 계정의 비밀번호 해시. [실행 4](#4-시연-데이터-적재)에서 만듭니다 |
+| `SEED_ENGINEER_PWD_HASH`·`SEED_QA_PWD_HASH` | 시연 데이터 적재가 오류로 중단됨 | 시연 계정의 비밀번호 해시. [B-2](#b-2-환경변수)에서 만듭니다 |
 | `SESSION_SECRET` | 로컬은 재시작할 때마다 다시 로그인. dev·prod는 필수 | 세션 서명 키 (무작위 32자 이상, 모든 워커에 같은 값) |
 
 <details>
@@ -138,56 +475,12 @@ cp .env.example .env
 | `NOTIFICATION_POLL_SECONDS`·`INCIDENT_POLL_SECONDS` | | SSE 갱신 주기 |
 | `QDRANT_COLLECTION_*`·`*_SEARCH_MIN_SCORE` | `capa_kgmp`·`capa_sop`·`capa_reason` | 검색할 별칭과 최소 유사도 |
 | `EMBEDDING_*` | | 임베딩 모델 위치와 스레드 수 |
-| `LANGSMITH_*` | | [LangSmith 추적](#5-langsmith-추적-선택) |
+| `LANGSMITH_*` | | [LangSmith 추적](#langsmith-추적-선택) |
 | `POSTGRES_HOST`·`POSTGRES_PORT`·`POSTGRES_SSLMODE` | `localhost`·`5432` | 배포 환경은 RDS 엔드포인트와 `require` |
 
 </details>
 
-### 2. DB 띄우기
-
-```bash
-docker compose up -d     # 빈 볼륨으로 처음 뜰 때 data/schema.sql로 테이블 48개 생성
-```
-
-### 3. 서버 실행
-
-```bash
-uv run uvicorn app.main:app --reload
-```
-
-처음 실행하면 임베딩 모델(약 470MB)을 내려받느라 `Application startup complete`가 나오기까지 몇 분 걸릴 수 있습니다.
-
-- 상태 확인: <http://localhost:8000/health>. `"status": "ok"`와 `"database": "ok"`가 보이면 DB까지 연결된 것입니다
-- API 문서 (Swagger): <http://localhost:8000/docs>
-
-### 4. 시연 데이터 적재
-
-먼저 `pro`·`qa` 비밀번호의 해시를 만듭니다. 아래 명령에 비밀번호를 입력하면 해시가 나옵니다. 계정마다 한 번씩 실행합니다.
-
-```bash
-uv run python -c "from argon2 import PasswordHasher; from getpass import getpass; print(PasswordHasher().hash(getpass()))"
-```
-
-해시를 작은따옴표로 감싸 `.env`의 `SEED_ENGINEER_PWD_HASH`(`pro`)와 `SEED_QA_PWD_HASH`(`qa`)에 넣고 적재합니다. 이후 입력했던 비밀번호로 로그인합니다.
-
-```bash
-docker compose run --rm seed     # data/dump.sql
-```
-
-seed는 다시 실행해도 데이터가 늘지 않습니다. DB를 다시 만들라는 안내가 나오면 `docker compose down -v`(**데이터 삭제**) 후 2번부터 합니다.
-
-| 들어가는 배치 | 캠페인 | 내용 |
-|---|---|---|
-| 716·717·718 (제품 17) | 144 (종료) | 717은 발생부터 종결까지 끝난 일탈 사건 (2026년 8~9월) |
-| 850 (제품 13) | 920013 (운영 중) | 시연 배치 851·852의 비교 기준. 2026년 12월 10일 타정 (시연 전날) |
-| 851~861 (제품 13) | 920013 (운영 중) | **예정 배치** — 제조지시·공정 기준만 있고 기록이 없다. 캠페인은 850~861 12배치, 지시일은 12월 10일~20일. 851·852는 시연 API가 기록을 채운다 |
-| 704~715 (제품 17), 838~849 (제품 13) | 143, 920012 (종료) | RCA 통계 비교용 과거 배치 24개 (합성, 기준 배치와 같은 주성분 로트) |
-
-주성분 로트는 `AP13-2611-001`·`AP17-2607-001`(주성분 + 제품 코드 + 입고 연월 + 일련번호), 타정 설비는 `TP-01 회전식 타정기`입니다.
-
-다른 사람에게 로그인을 허용할 때도 같은 명령으로 만든 해시를 `people.pwd_hash`에, 고유 ID를 `people.login_id`에 저장합니다.
-
-### 5. LangSmith 추적 (선택)
+### LangSmith 추적 (선택)
 
 `.env`에 아래 두 값을 넣으면 Agent 실행이 LangSmith 프로젝트 `creatorcrew-be-{APP_ENV}`로 추적됩니다.
 
@@ -208,14 +501,14 @@ LANGSMITH_API_KEY=lsv2_...
 
 ## 시연: 배치 851 일탈부터 종결까지
 
-시연 데이터의 배치 851은 타정 수율이 하한 95%보다 낮은 94.002%입니다. 이 배치 하나로 일탈 감지부터 종결까지 처리합니다. [실행](#실행) 0~4번을 마치고 서버를 띄운 상태에서 시작합니다.
+시연 데이터의 배치 851은 타정 수율이 하한 95%보다 낮은 94.002%입니다. 이 배치 하나로 일탈 감지부터 종결까지 처리합니다. [B. Docker](#b-docker-내-컴퓨터에-띄우기)의 B-4까지 마치고 서버를 띄운 상태에서 시작합니다.
 
 ### 스크립트로 전체 흐름 확인
 
 [`scripts/demo_scenario.py`](scripts/demo_scenario.py)가 아래 [Swagger 진행](#swagger에서-직접-진행)의 승인·저장 과정을 API로 대신 실행합니다. 서버를 띄운 터미널과 다른 터미널에서 실행합니다. Agent가 실제 LLM으로 돌아 끝까지 몇 분 걸립니다.
 
 ```bash
-DEMO_PRO_PASSWORD=<pro 비밀번호> DEMO_QA_PASSWORD=<qa 비밀번호> uv run python scripts/demo_scenario.py
+DEMO_PRO_PASSWORD=1234 DEMO_QA_PASSWORD=1234 uv run python scripts/demo_scenario.py
 ```
 
 각 단계의 호출과 결과는 [Swagger 진행](#swagger에서-직접-진행) 표와 같습니다. 다른 점은 다음과 같습니다.
@@ -354,7 +647,7 @@ LLM을 부르는 곳(작업)마다 등급이 있고, 등급별 모델은 `.env`�
 
 | 순서 | 누가 | 할 일 | 요청 | 넣을 값 | 결과 |
 |---|---|---|---|---|---|
-| 1 | `pro` | 로그인 | `POST /api/v1/auth/login` | `{"login_id": "pro", "password": "<pro 비밀번호>"}` | 204 |
+| 1 | `pro` | 로그인 | `POST /api/v1/auth/login` | `{"login_id": "pro", "password": "1234"}` | 204 |
 | 2 | `pro` | 배치 적재·일탈 감지·발생보고서 | `POST /api/v1/demo/batches/851` | 없음 | 851 타정 수율 94.002% (하한 95%, 1.0%p 미달), 발생보고서 초안, `pro`·`qa`에게 `수율 일탈` 알림. 응답의 `incident_id`가 `{id}` |
 | 3 | `pro` | 알림 → 발생보고서 확인 | `GET /api/v1/notifications` → `GET /api/v1/incidents/{id}/report` | 없음 | `target.incident_id` = `{id}`. 필수 칸은 초안이 채워 `missing_fields` = `[]` |
 | 4 | `pro` | 발생보고서 승인 | `POST /api/v1/incidents/{id}/approve` | 없음 | 202, `RCA 진행 중`, RCA 자동 시작 |
@@ -362,7 +655,7 @@ LLM을 부르는 곳(작업)마다 등급이 있고, 등급별 모델은 `.env`�
 | 6 | `pro` | RCA 결과·보고서 확인 (고칠 칸만 PATCH) | `GET /api/v1/rca/{id}`, `GET /api/v1/rca/{id}/report` | 예: `PATCH /api/v1/rca/{id}/report` `{"limitations": "외기 온도 기록 없음"}` | 필수 칸(`department`·`investigation_scope`·`observed_problem`)은 Agent가 채움 |
 | 7 | `pro` | 과거 사례 묻기 | `POST /api/v1/chat/threads` `{}` → `POST /api/v1/chat/threads/{thread_id}/messages` | `{"message": "717 사건의 근본원인과 실제로 수행한 CAPA는?"}` | 717의 R1(용기 개방 대기 흡습)·조치·수행일·유효성 판정 |
 | 8 | `pro` | RCA 보고서 작성 완료 | `POST /api/v1/rca/{id}/report/submit` | 없음 | `RCA 보고서 검토 중` |
-| 9 | `qa` | 로그인 → RCA 승인 | `POST /api/v1/auth/login` → `POST /api/v1/rca/{id}/report/approve` | `{"login_id": "qa", "password": "<qa 비밀번호>"}` | `CAPA 보고서 작성 중`, `pro`에게 `RCA 보고서 승인 완료` 알림, CAPA Agent 자동 시작 |
+| 9 | `qa` | 로그인 → RCA 승인 | `POST /api/v1/auth/login` → `POST /api/v1/rca/{id}/report/approve` | `{"login_id": "qa", "password": "1234"}` | `CAPA 보고서 작성 중`, `pro`에게 `RCA 보고서 승인 완료` 알림, CAPA Agent 자동 시작 |
 | 10 | `qa` | CAPA 알림 → 보고서 확인 | `GET /api/v1/capa/{id}` | 고칠 때만 `PATCH /api/v1/capa/{id}` | CAPA Agent가 끝나면 `pro`·`qa`에게 `CAPA 분석 완료` 알림. 원인마다 `CA-R1-01`·`PA-R1-01` …, 담당 = `pro`, 기한 = 오늘 + 30일 |
 | 11 | `qa` | CAPA 분석 승인 (조치 시작) | `POST /api/v1/capa/{id}/approve` | 없음 | `CAPA 진행 중` (조치 수행 대기), `pro`에게 `CAPA 분석 승인 완료` 알림 |
 | 12 | `pro` | 시정조치·예방조치 수행 → 조치 후 배치 생산 | `POST /api/v1/demo/capa/{id}/actions` | 없음 | 사건의 CA·PA 전부에 수행일·증빙·`완료`를 한 번에 기록하고, 조치 후 배치 852를 적재(`loaded_batch`, 수율 98.3%로 회복). `evaluation_started` = `true`, 852로 유효성 평가 초안 자동 시작 |
@@ -378,37 +671,6 @@ LLM을 부르는 곳(작업)마다 등급이 있고, 등급별 모델은 `.env`�
 - 12번은 사건 담당자라면 `pro`·`qa` 누구나 부를 수 있습니다. 조치 담당은 `pro`입니다.
 - 852를 먼저 `POST /api/v1/demo/batches/852`로 넣었다면 12번은 그 배치를 그대로 씁니다.
 
-### curl로 시연 API만 호출
-
-화면(FE)에서 승인하면서 시연할 때는, 화면에 없는 배치 적재와 조치 수행만 터미널에서 호출합니다. 같은 터미널에서 순서대로 실행합니다.
-
-먼저 로그인해 쿠키를 저장합니다. `204`가 나오면 성공입니다.
-
-```bash
-B=http://localhost:8000/api/v1
-J=/tmp/demo-cookie.txt
-curl -s -o /dev/null -w '%{http_code}\n' -c $J -X POST $B/auth/login \
-  -H 'Content-Type: application/json' \
-  -d '{"login_id": "pro", "password": "<pro 비밀번호>"}'
-```
-
-851 배치를 적재하고 사건 ID를 저장합니다. 이미 적재되어 있으면 409가 나오므로 `curl -s -b $J -X DELETE $B/demo/batches/851`로 지우고 다시 합니다.
-
-```bash
-# 851 배치 적재 API 호출
-curl -s -b $J -X POST $B/demo/batches/851 | tee /tmp/851.json; echo
-ID=$(python3 -c 'import json;print(json.load(open("/tmp/851.json"))["incident_id"])'); echo "incident_id=$ID"
-```
-
-화면에서 발생보고서 승인 → RCA 보고서 작성 완료·승인 → CAPA 분석 승인까지 진행해 사건이 `CAPA 진행 중`이 되면 조치를 수행합니다. 그 전에 부르면 404(CAPA 보고서 없음)나 409가 나옵니다.
-
-```bash
-# 시정 및 예방 조치 수행 API 호출 (조치 후 배치 852도 적재)
-curl -s -b $J -X POST $B/demo/capa/$ID/actions; echo
-```
-
-이후 유효성 평가 초안이 자동으로 작성되고, 나머지 승인은 화면에서 합니다.
-
 ### 다시 시작하기
 
 `DELETE /api/v1/demo/batches/851`을 부른 뒤 Swagger 표의 2번부터 합니다. 851·852의 기록과 그 배치에서 생긴 알림·보고서를 모두 지우고, 실행 중인 RCA·CAPA도 멈춥니다. 제조지시·공정 기준은 남아 851·852가 다시 **예정 배치**가 됩니다 — 수율 대시보드의 캠페인은 배치 수·순서가 그대로입니다. `dump.sql`로 넣은 데이터는 남습니다.
@@ -416,18 +678,6 @@ curl -s -b $J -X POST $B/demo/capa/$ID/actions; echo
 적재(`POST /api/v1/demo/batches/{851|852}`)도 새 제조지시를 만들지 않고 예정 제조지시를 채웁니다 (`order_id`·캠페인·지시일 그대로).
 
 적재한 배치의 일시(타정 시작·종료, 제조완료일, 관측·IPC 시각, 발생 시각 등)는 모두 **적재 시각 기준**입니다. 타정 종료가 적재한 시각이고, 시작·중간 기록은 CSV의 간격 그대로 그 앞에 찍힙니다. 같은 타정기라 852의 타정 시작이 851 타정 종료보다 이르면(851 직후 852를 적재하면) 852는 851 종료 1분 뒤에 타정을 시작한 것으로 찍힙니다.
-
-### 문제 해결
-
-| 증상 | 원인과 해결 |
-|---|---|
-| `pro 로그인 실패 (401)` | 비밀번호가 seed할 때 넣은 해시와 맞지 않습니다. seed는 다시 실행해도 기존 데이터를 바꾸지 않으므로, 해시를 바꿨다면 `docker compose down -v` 후 DB와 seed를 다시 만듭니다 |
-| `/demo/... → 404` | `APP_ENV`가 `prod`면 시연 API가 없습니다. `local`·`dev`로 서버를 다시 띄웁니다 |
-| `rca 600초 안에 끝나지 않음` | LLM 응답이 느립니다. `--rca-timeout`을 늘리거나 서버 로그에서 RCA 진행을 확인합니다 |
-| `rca 실패: …`·`rca 시작 실패: …` | 서버 로그에서 `agent run finished`와 오류를 찾습니다. `OPENAI_API_KEY`·`DEFAULT_MODEL`을 확인합니다 |
-| CAPA 단계에서 대기 시간 초과 | `.env`에 `QDRANT_URL`·`QDRANT_API_KEY` 값이 들어 있는지, 서버 로그에 문서 검색 오류가 있는지 확인합니다 |
-
-실패한 요청의 서버 로그는 [로그](#로그)의 `X-Request-ID`로 찾습니다.
 
 ## 배경
 
@@ -540,7 +790,7 @@ flowchart TD
 
 ## API
 
-전체 목록은 Swagger(<http://localhost:8000/docs>), 자세한 동작과 예시는 [docs/API.md](docs/API.md)에 있습니다. 모든 경로 앞에 `/api/v1`이 붙습니다.
+전체 목록과 요청·응답 형식은 Swagger(<http://localhost:8000/docs>)와 [openapi.json](openapi.json)에 있습니다. 모든 경로 앞에 `/api/v1`이 붙습니다.
 
 | 경로 | 하는 일 |
 |---|---|
@@ -594,7 +844,6 @@ data/
 ├── schema.sql           # PostgreSQL DDL 정본
 ├── dump.sql             # 시연 데이터
 └── csv/                 # 시연 배치 원본
-docs/API.md              # API별 동작
 scripts/demo_scenario.py # 시연 순서 자동 실행 (--server-log: 모델 지표)
 scripts/compare_models.py # 모델 조합 비교 (metrics.json)
 k8s/                     # 배포 매니페스트
@@ -626,6 +875,8 @@ AGENTS.md                # 코드 규칙, Agent 그래프, 상태 전이
 | 완료보고서 | `completion_report` |
 | 사람·알림·대화 | `people`, `notification`, `chat_thread` |
 
+다른 사람에게 로그인을 허용할 때는 [B-2](#b-2-환경변수)의 명령으로 만든 해시를 `people.pwd_hash`에, 고유 ID를 `people.login_id`에 저장합니다.
+
 ### RDS 만들기
 
 처음 만들 때는 2번부터 합니다. 로컬의 `data` 폴더에서 실행합니다.
@@ -638,7 +889,7 @@ psql -X -v ON_ERROR_STOP=1 -c 'DROP SCHEMA IF EXISTS agent_memory CASCADE; DROP 
 # 2. 스키마
 psql -X -v ON_ERROR_STOP=1 -f schema.sql
 # 3. 시연 데이터
-export SEED_ENGINEER_PWD_HASH='<해시>' SEED_QA_PWD_HASH='<해시>'
+export SEED_ENGINEER_PWD_HASH='<1234의 해시>' SEED_QA_PWD_HASH='<1234의 해시>'
 psql -X -q -f dump.sql
 ```
 
@@ -722,7 +973,7 @@ kubectl -n p8-3 delete pod pg-tunnel
 | Hugging Face Hub | 임베딩 모델(`intfloat/multilingual-e5-small`) 내려받기 | 무료 | <https://huggingface.co/intfloat/multilingual-e5-small> |
 | AWS (EKS·ECR·RDS) | 배포 환경 | 유료 | <https://aws.amazon.com> |
 
-설정 방법은 [실행 1. 환경변수](#1-환경변수)를 따릅니다.
+설정 방법은 [B-2. 환경변수](#b-2-환경변수)를 따릅니다.
 
 ## 테스트
 
@@ -736,10 +987,10 @@ uv run ruff format .
 
 `report/tc04.js`는 동시 사용자 50명이 화면별 API를 30회씩 조회해 응답 시간 P95가 3초 이하인지 봅니다. 조회만 하고 LLM은 쓰지 않으며, 약 3분 걸립니다.
 
-[실행 2](#2-db-띄우기)·[실행 4](#4-시연-데이터-적재)를 마치고 서버를 띄운 뒤 실행합니다. k6는 설치하지 않고 Docker로 돌립니다.
+[B. Docker](#b-docker-내-컴퓨터에-띄우기)의 B-4까지 마치고 서버를 띄운 뒤 실행합니다. k6는 설치하지 않고 Docker로 돌립니다.
 
 ```bash
-PRO_PW=<pro 비밀번호> QA_PW=<qa 비밀번호> \
+PRO_PW=1234 QA_PW=1234 \
   docker run --rm -i -e PRO_PW -e QA_PW grafana/k6 run - < report/tc04.js
 # 사용자 수·서버: -e VUS=2 -e BASE_URL=http://host.docker.internal:8010
 ```
