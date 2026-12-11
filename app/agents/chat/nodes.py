@@ -38,10 +38,16 @@ from app.agents.chat.state import (
     CONTEXTS_KEY,
     MY_TASKS_KEY,
     PAST_CASES_KEY,
+    PAST_ONLY_KEY,
     ChatState,
     session_of,
 )
-from app.agents.chat.targets import apply_history_hint, resolve_targets, update_session
+from app.agents.chat.targets import (
+    apply_history_hint,
+    apply_similar_hint,
+    resolve_targets,
+    update_session,
+)
 from app.agents.messages import answered_messages, tool_call_log
 from app.agents.model_routing import ModelFactory, task_config, task_model
 from app.agents.progress import SKIP_STREAM_TAG, emit_answer, emit_step
@@ -81,9 +87,12 @@ BATCHLESS_TOOLS = {
     "search_sop",
     "get_past_cases",
     "get_incident_status",
+    "find_similar_cases",
     "get_my_tasks",
 }
 """배치 데이터 없이 쓸 수 있는 툴."""
+PAST_ONLY_TOOLS = {"get_past_cases", "search_regulation", "search_sop"}
+"""배치를 쓰지 않은 지난 사건 질문('저번에…')의 툴. 진행 중인 사건을 돌려주는 사건 툴은 뺀다."""
 
 NO_DOCUMENT_MESSAGES: dict[str, str] = {
     "search_regulation": "검색어와 맞는 규정 조항을 찾지 못했습니다.",
@@ -108,6 +117,7 @@ TOOL_STATUS: dict[str, str] = {
     "search_regulation": "규정 문서를 찾고 있어요",
     "search_sop": "SOP를 찾고 있어요",
     "get_past_cases": "지난 사건의 원인과 CAPA를 찾고 있어요",
+    "find_similar_cases": "원인이 비슷한 사건을 찾고 있어요",
     "get_incident_status": "사건 진행 상황을 확인하고 있어요",
     "get_my_tasks": "처리할 보고서를 확인하고 있어요",
 }
@@ -167,15 +177,35 @@ def _missing_issue(tool: str, entries: list[dict[str, Any]]) -> list[ChatIssue]:
     ]
 
 
-def _no_cases_issue(body: dict[str, Any]) -> ChatIssue:
+SIMILAR_REASONS: dict[str, str] = {
+    "no_base_case": "{batch} 사건 기록이 없어 원인이 비슷한 사건을 찾을 수 없습니다.",
+    "no_base_cause": "{batch} 사건의 원인이 아직 나오지 않아 비슷한 사건을 찾을 수 없습니다.",
+    "unknown_variable": "질문의 원인 지표를 찾지 못해 비슷한 사건을 찾을 수 없습니다.",
+    "no_match": "원인이 비슷한 사건 기록이 없습니다.",
+}
+"""`find_similar_cases`의 `reason` → 결과 없음(`no_cases`) 문구."""
+
+
+def _no_similar_issue(body: dict[str, Any]) -> ChatIssue:
+    batch = body.get("base_batch_no")
+    message = SIMILAR_REASONS[body["reason"]].format(batch=f"{batch}번 배치의" if batch else "기준")
+    return ChatIssue(
+        kind="no_cases",
+        message=message,
+        batches=[batch] if batch else [],
+        tool="find_similar_cases",
+    )
+
+
+def _no_cases_issue(tool: str, body: dict[str, Any]) -> ChatIssue:
     missing = [str(b) for b in body.get("not_found") or []]
     if missing:
         message = f"{', '.join(missing)}번 배치의 사건 기록이 없습니다."
     elif body.get("selection") == "batches":
         message = "그 배치의 사건 기록이 없습니다."
     else:
-        message = "원인이 확정된 지난 사건 기록이 없습니다."
-    return ChatIssue(kind="no_cases", message=message, batches=missing, tool="get_past_cases")
+        message = "종결된 지난 사건 기록이 없습니다."
+    return ChatIssue(kind="no_cases", message=message, batches=missing, tool=tool)
 
 
 def collect_tool_outcomes(
@@ -217,7 +247,10 @@ def collect_tool_outcomes(
             issues.extend(_missing_issue(name, body.get("missing", [])))
         elif name in ("get_past_cases", "get_incident_status"):
             if body.get("status") == "no_results":
-                issues.append(_no_cases_issue(body))
+                issues.append(_no_cases_issue(name, body))
+        elif name == "find_similar_cases":
+            if body.get("status") == "no_results":
+                issues.append(_no_similar_issue(body))
         elif name == "get_batch_values":
             issues.extend(_missing_issue(name, body.get("missing", [])))
         elif name == "aggregate_values":
@@ -270,6 +303,7 @@ TURN_RESET: dict[str, Any] = {
     "excluded_batches": {},
     PAST_CASES_KEY: [],
     CASE_EXCLUDE_KEY: [],
+    PAST_ONLY_KEY: False,
     MY_TASKS_KEY: {},
     "plan": None,
     "targets": None,
@@ -335,7 +369,8 @@ class ChatNodes:
             ],
             task_config(config, model_task, SKIP_STREAM_TAG),
         )
-        return {"plan": apply_history_hint(plan, state["question"])}
+        question = state["question"]
+        return {"plan": apply_history_hint(apply_similar_hint(plan, question), question)}
 
     @staticmethod
     def resolve(state: ChatState) -> dict:
@@ -345,6 +380,7 @@ class ChatNodes:
             "targets": resolution.targets,
             "issues": resolution.issues,
             CASE_EXCLUDE_KEY: resolution.case_exclude,
+            PAST_ONLY_KEY: resolution.past_only,
             "route": resolution.route,
             "needs_clarification": resolution.needs_clarification,
             "direct_answer": resolution.direct_answer or "",
@@ -361,8 +397,10 @@ class ChatNodes:
         return {"answer": answer}
 
     def _tools_for(self, state: ChatState) -> list[BaseTool]:
-        """배치 데이터가 없으면 문서 검색(규정·SOP)·지난 사건만, 한 제품이면 다른 제품 비교 툴은
-        뺀다."""
+        """지난 사건 질문이면 지난 사건·문서 검색만, 배치 데이터가 없으면 문서 검색(규정·SOP)·
+        사건 툴만, 한 제품이면 다른 제품 비교 툴은 뺀다."""
+        if state.get(PAST_ONLY_KEY):
+            return [t for t in self._tools if t.name in PAST_ONLY_TOOLS]
         if state.get(CONTEXT_KEY) is None:
             return [t for t in self._tools if t.name in BATCHLESS_TOOLS]
         if len(state.get(CONTEXTS_KEY) or []) < 2:

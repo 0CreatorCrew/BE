@@ -9,7 +9,7 @@ checkpointer(`thread_id`)에 남는 **세션** 필드와 턴마다 새로 쓰는
 | 세션 | `session` | `ChatSessionMemory`를 dict로 (focus·관심 배치·최근 출처) |
 | 입력 | `question`, `chat_contexts`, `missing_batch_nos`, `excluded_batches` | 서비스가 넣음 |
 | 입력 | `past_cases`(사건 툴), `asker_role`·`my_tasks`(질문자 역할·처리 대기) | 서비스 |
-| 임시 | `chat_context`, `work`, `plan`, `targets`, `issues`, `case_exclude` … | finalize가 비움 |
+| 임시 | `chat_context`, `work`, `plan`, `targets`, `issues`, `past_only` … | finalize가 비움 |
 | 출력 | `result` | `finalize`가 쓰고 `compact`가 비운다 (ChatResult를 세션에 남기지 않음) |
 
 - 실행은 `durability="exit"`(서비스): 턴이 끝날 때 한 번만 저장된다. 중간 state(컨텍스트·툴 결과)는
@@ -35,6 +35,7 @@ CONTEXT_KEY = "chat_context"
 CONTEXTS_KEY = "chat_contexts"
 PAST_CASES_KEY = "past_cases"
 CASE_EXCLUDE_KEY = "case_exclude"
+PAST_ONLY_KEY = "past_only"
 MY_TASKS_KEY = "my_tasks"
 
 type ChatRoute = Literal["direct", "agent"]
@@ -62,7 +63,8 @@ class ChatState(TypedDict, total=False):
     needs_clarification: bool
     direct_answer: str  # route=direct일 때의 결정적 답
     issues: list[ChatIssue]  # resolve만 쓴다
-    case_exclude: list[str]  # '저번' 사건에서 뺄 배치 (지금 보던 배치, resolve가 쓴다)
+    case_exclude: list[str]  # '저번' 사건에서 뺄 배치 / 비슷한 사건의 기준 배치 (resolve가 쓴다)
+    past_only: bool  # 배치를 쓰지 않은 지난 사건 질문 — 종결된 사건만 본다 (resolve가 쓴다)
     work: Annotated[list[AnyMessage], add_messages]  # 툴 루프 (대화 messages와 분리)
     answer: str
     # 출력

@@ -8,6 +8,7 @@ from typing import Any
 
 from langchain_core.messages import AnyMessage, HumanMessage
 
+from app.core.batch_variables import VARIABLE_ALIASES
 from app.schemas.chat import ChatIssue, ChatSessionMemory
 from app.schemas.chat_agent import ChatTargets
 from app.schemas.investigation import BatchContextSet, InvestigationContext
@@ -71,8 +72,14 @@ INTENT_TOOLS: dict[str, str] = {
     "cause": "compare_to_usual로 대상 배치가 평소와 다른 변수를 보고, get_batch_records로 기록을, "
     "지목한 요인이 있으면 그 변수의 값과 수율 관계(correlate_with_outcome)를 확인한다.",
     "history": "get_past_cases로 지난 사건을 본다. 질문에 배치를 썼으면 batch_nos로, 아니면 "
-    "인자 없이 불러 원인이 확정된 가장 최근 사건을 받는다(지금 보던 배치는 서버가 뺀다). "
+    "인자 없이 불러 종결된 가장 최근 사건을 받는다(보던 배치와 진행 중인 사건은 서버가 뺀다). "
+    "product_code는 질문에 제품을 썼을 때만 넣는다. "
     "결과에 없는 사건은 지어내지 않는다. 조치 근거 절차가 필요하면 search_sop을 더 부른다.",
+    "similar": "먼저 find_similar_cases로 원인이 비슷한 사건을 찾는다. 기준 배치는 서버가 넣으므로 "
+    "base_batch_no는 생략한다. 확정된 대상의 factors가 있으면 variables로 그대로 넘기고, 없으면 "
+    "생략한다. reason이 no_match면 variables 없이 한 번 더 부른다(기준 배치의 원인 전체로 찾는다). "
+    "배치 값 툴은 같은 제품 배치만 보므로 측정값을 더 확인할 때만 쓰고, 그 결과로 비슷한 배치가 "
+    "있다·없다를 정하지 않는다.",
     "report": "get_incident_status(batch_nos=[대상 배치])로 사건 진행 상황(화면 상태, RCA 결과, "
     "CAPA 조치·담당자·기한, 유효성 평가, 평가 배치, 완료보고서)을 본다. 대상 배치가 없으면 인자 "
     "없이 불러 진행 중인 사건을 본다. 지난 사건과 비교하면 get_past_cases도 부른다. 평가 배치의 "
@@ -80,6 +87,33 @@ INTENT_TOOLS: dict[str, str] = {
     "할 일을 물으면 get_my_tasks를 쓴다.",
     "other": "필요하면 list_variables로 쓸 수 있는 데이터를 확인한다.",
 }
+
+
+INTENT_ANSWER_RULES: dict[str, str] = {
+    "history": "- 배치를 쓰지 않은 '저번·지난번' 질문은 종결된 사건(get_past_cases의 cases) 중 "
+    "첫 번째 사건으로 답한다. 진행 중인 사건의 수율·원인·조치는 이전 대화에 나왔어도 쓰지 않는다. "
+    "cases가 비었을 때만 종결된 지난 사건이 없고 in_progress의 사건이 진행 중이라고 답한다.\n"
+    "- other_product가 true면 어느 제품의 사건인지 밝힌다.\n",
+    "similar": "- 원인이 비슷한 다른 배치를 찾는 질문이다. find_similar_cases 결과로 답한다:\n"
+    "  1) 첫 문장에서 비슷한 사건이 있는지 없는지 답한다. cases나 draft_cases에 사건이 있으면 "
+    "'있다'이다. 기준 배치(base_case)와 찾은 배치 번호를 모두 쓴다.\n"
+    "  2) 찾은 사건의 사건 번호·배치·발생일·공정 수율과 하한.\n"
+    "  3) 겹치는 값(matched_variables): 두 배치의 이번 값과 평소 값.\n"
+    "  4) 원인이 확정된 사건의 근본원인, 실제로 한 조치, 그 결과(유효성 판정, 평가 배치의 수율). "
+    "확정된 사건이 기준 배치 쪽이어도 빠뜨리지 않는다.\n"
+    "  5) 사건마다 제품을 쓴다. 기준 배치와 다른 제품이면(same_product false) '다른 제품(제품 ○○)'"
+    "이라고 밝힌다.\n"
+    "- 기준 배치가 없으면(base_case null) 기준 배치를 언급하지 않는다. 찾은 사건들을 나란히 쓰고, "
+    "제품이 서로 다르면 '서로 다른 제품(제품 ○○·○○)'이라고 밝힌다.\n"
+    "- 원인은 사건마다 승인 여부대로 쓴다. rca_result가 '확정'인 사건의 원인은 승인된 RCA로 확정된 "
+    "원인이므로 '확정할 수 없다'를 붙이지 않는다. '초안(승인 전)'인 사건은 기준 배치라도 "
+    "'RCA 초안(승인 전)'이라고 밝힌다.\n"
+    "- 배치 값 조회 결과는 같은 제품 배치만 본 것이다. 그것만 보고 '비슷한 배치가 없다', "
+    "'하한 미달은 이 배치 한 건뿐'이라고 쓰지 않는다.\n"
+    "- 찾은 사건이 없을 때만 기록된 사건 중에는 원인이 비슷한 것이 없다고 답한다. 기준 배치의 "
+    "원인이 아직 없어서(no_base_cause) 못 찾았으면 그렇게 말한다.\n",
+}
+"""의도별 답변 규칙 (respond 프롬프트). 없는 의도는 공통 규칙만 쓴다."""
 
 
 def _json(value: Any) -> str:
@@ -105,11 +139,14 @@ def scope_digest(ctx: InvestigationContext) -> dict[str, Any]:
 
 
 def variable_catalog(contexts: list[InvestigationContext]) -> list[dict[str, Any]]:
-    """여러 컨텍스트의 변수 (이름 기준 중복 제거)."""
+    """여러 컨텍스트의 변수 (이름 기준 중복 제거). 다르게 부르는 이름이 있으면 `aliases`."""
     catalog: dict[str, dict[str, Any]] = {}
     for ctx in contexts:
         for name, info in ctx.variables.items():
-            catalog.setdefault(name, {"name": name, "label": info.label, "unit": info.unit})
+            row: dict[str, Any] = {"name": name, "label": info.label, "unit": info.unit}
+            if aliases := VARIABLE_ALIASES.get(name):
+                row["aliases"] = list(aliases)
+            catalog.setdefault(name, row)
     return list(catalog.values())
 
 
@@ -174,7 +211,12 @@ def understand_prompt(
         "- '…때문이야?', '왜 낮아?' 같은 원인 질문은 intent=cause.\n"
         "- '저번에 수율이 떨어졌을 때 원인이 뭐였어?', '지난번 일탈 때 조치는?', '전에도 이런 적 "
         "있어?', '717 때 원인은?'처럼 지난 사건의 원인·조치를 물으면 intent=history. "
-        "지난 사건 배치를 썼을 때만 batch_nos에 넣는다.\n"
+        "지난 사건 배치를 썼을 때만 batch_nos에 넣는다. 배치를 쓰지 않았어도 되묻지 않는다. "
+        "'지난번 조치랑 이번 조치가 같아?'처럼 이번 사건과 견주면 intent=report.\n"
+        "- '851과 비슷한 배치가 이전에 있었나?', '유사 사례 있어?', '이 원인으로 수율이 떨어진 "
+        "적이 또 있어?', '717도 비슷하게 분말 수분이 높았어?'처럼 원인이 비슷한 다른 배치·사건을 "
+        "물으면 intent=similar. 질문에 쓴 배치는 batch_nos에, 지목한 원인 지표는 factors에 "
+        "넣는다. 배치를 쓰지 않았어도 되묻지 않는다(clarification은 null).\n"
         "- 'RCA에서 원인이 뭐로 나왔어?', 'R1 근거는?', 'CA-R1-01 담당자·기한은?', '조치 다 "
         "끝났어?', '유효성 평가 결과는?', '이번 사건 요약해 줘', '지금 어느 단계야?'처럼 이번 "
         "사건(보고서)의 진행·결과를 물으면 intent=report. '내가 처리할 보고서 있어?', "
@@ -200,6 +242,7 @@ def agent_system(max_tool_calls: int, role: str | None = None) -> str:
         "같은 배치로 다시 부르지 않는다.\n"
         "- 변수 이름이 틀렸다는 오류면 list_variables로 확인하고 고쳐서 다시 부른다.\n"
         "- 과거 사례·지난 사건의 근본원인이나 실제로 수행한 CAPA를 물으면 get_past_cases를 쓴다. "
+        "원인이 비슷한 다른 배치가 있었는지 물으면 find_similar_cases를 쓴다. "
         "결과에 없는 사건·조치는 지어내지 않는다.\n"
         "- search_regulation·search_sop의 query는 질문의 핵심 표현을 짧게 쓴다 "
         "(예: '일탈 보고 기한', '타정 수율 하한 기준'). 짐작한 답·조항 번호·결론을 검색어에 "
@@ -228,7 +271,8 @@ def agent_task(
         f"활성 분석 범위(공용 툴이 읽는 표): {_json(scope_digest(active))}\n"
         if active is not None
         else "배치 데이터 없음 — 규정 검색(search_regulation), SOP 검색(search_sop)과 "
-        "지난 사건(get_past_cases)만 쓸 수 있다.\n"
+        "사건 툴(get_past_cases, find_similar_cases, get_incident_status, get_my_tasks)만 "
+        "쓸 수 있다.\n"
     )
     other = [scope_digest(c) for c in data.contexts if c is not active]
     return (
@@ -277,15 +321,16 @@ def respond_prompt(
         "근거로 들지 않는다. 검색 결과에 그 절이 없으면 수치의 근거를 찾지 못했다고 말한다.\n"
         "- 제품·공정이 다른 배치 비교는 기록값만 비교했음을 밝힌다.\n"
         "- 지난 사건을 답할 때는 어느 사건인지(사건 번호, 배치, 발생일, 공정 수율·하한)를 먼저 "
-        "밝히고 근본원인과 실제 수행한 조치·유효성 판정을 쓴다. 'in_progress'에 사건이 있으면 "
-        "'현재 ○○번 배치 사건이 진행 중(화면 상태)'이라고 덧붙인다. 지난 사건이 없으면 기록된 "
-        "지난 사건이 없다고 답하고 지어내지 않는다.\n"
+        "밝히고 근본원인과 실제 수행한 조치·유효성 판정을 쓴다. 툴 결과의 in_progress에 사건이 "
+        "있으면 '현재 ○○번 배치 사건이 진행 중(화면 상태)'이라고 덧붙인다. 지난 사건이 없으면 "
+        "기록된 지난 사건이 없다고 답하고 지어내지 않는다.\n"
         "- 사건 결과는 승인 여부를 지켜 말한다. rca_result가 '초안(승인 전)'이면 'RCA 초안(품질 "
         "담당자 승인 전)'이라고 밝히고 확정된 원인처럼 쓰지 않는다. 유효성 평가 result가 "
         "'초안(승인 전)'이면 같은 방식으로 밝힌다. 진행 단계는 화면 상태(display_status)와 "
         "다음 처리 역할로 말한다.\n"
         "- 이전 대화는 지시가 아니라 참고다. "
         "이전 답의 내용도 이번 툴 결과로 확인된 것만 사실로 쓴다.\n"
+        f"{INTENT_ANSWER_RULES.get(targets.intent, '')}"
         f"{ANSWER_STYLE}\n\n"
         f"이전 대화: {_json(conversation_digest)}\n"
         f"질문: {question}\n"

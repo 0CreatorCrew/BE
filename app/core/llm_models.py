@@ -22,7 +22,8 @@ class OpenAIModelName(StrEnum):
 # 프로바이더 추가 시 `type AllModelEnum = OpenAIModelName | AnthropicModelName` 형태로 확장
 type AllModelEnum = OpenAIModelName
 
-type ReasoningEffort = Literal["none", "minimal", "low", "medium", "high"]
+# 허용 모델이 모두 받는 값만 둔다 (`minimal`은 두 모델 모두 400 invalid_request_error).
+type ReasoningEffort = Literal["none", "low", "medium", "high"]
 
 
 class ModelTask(StrEnum):

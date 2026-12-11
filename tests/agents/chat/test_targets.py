@@ -1,10 +1,13 @@
 """resolve_targets — 질문 이해 + 이전 맥락 → 확정 대상·경로 (결정적)."""
 
+import pytest
+
+from app.agents.chat.prompts import variable_catalog
 from app.agents.chat.targets import NEEDS_COMPARE_PROMPT
 from app.agents.chat.targets import resolve_targets as _resolve
 from app.schemas.chat import ChatFocus, ChatSessionMemory
 from app.schemas.chat_agent import ChatPlan
-from tests.agents.chat.conftest import as_data, make_chat_context
+from tests.agents.chat.conftest import as_data, make_chat_context, with_powder_moisture
 
 COMPARED = ChatSessionMemory(
     focus=ChatFocus(
@@ -180,3 +183,41 @@ def test_llm_clarification_is_returned() -> None:
 
     assert (resolution.route, resolution.needs_clarification) == ("direct", True)
     assert resolution.direct_answer == "어느 공정을 말씀하시나요?"
+
+
+@pytest.mark.parametrize("name", ["분말 수분", "투입 수분", "투입 시 분말 수분", "혼합분말수분"])
+def test_powder_moisture_names_are_one_metric(name: str) -> None:
+    """RCA 화면의 '투입 시 분말 수분'은 '용기 투입 시 수분'과 같은 값이다 (이슈 #75)."""
+    ctx = with_powder_moisture(make_chat_context())
+    plan = ChatPlan(intent="lookup", batch_nos=["851"], metrics=[name])
+
+    resolution = resolve_targets(plan, None, ctx)
+
+    assert resolution.targets.metrics == ["ipc_powder_container_moisture"]
+    assert resolution.issues == []
+
+
+def test_api_water_is_not_powder_moisture() -> None:
+    ctx = with_powder_moisture(make_chat_context())
+    plan = ChatPlan(intent="lookup", batch_nos=["851"], metrics=["주성분 수분", "작업실 수분"])
+
+    resolution = resolve_targets(plan, None, ctx)
+
+    assert resolution.targets.metrics == ["api_water"]
+    assert [i.variables for i in resolution.issues] == [["작업실 수분"]]  # 짐작해 바꾸지 않는다
+
+
+def test_alias_without_that_column_is_unknown() -> None:
+    plan = ChatPlan(intent="lookup", batch_nos=["851"], metrics=["분말 수분"])
+
+    resolution = resolve_targets(plan, None, make_chat_context())
+
+    assert [i.kind for i in resolution.issues] == ["unknown_metric"]
+
+
+def test_understand_prompt_lists_aliases() -> None:
+    catalog = variable_catalog([with_powder_moisture(make_chat_context())])
+
+    [row] = [v for v in catalog if v["name"] == "ipc_powder_container_moisture"]
+    assert "분말 수분" in row["aliases"]
+    assert all("aliases" not in v for v in catalog if v is not row)
