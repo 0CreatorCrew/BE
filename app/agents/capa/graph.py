@@ -21,7 +21,8 @@ from langgraph.graph import END, START, StateGraph
 
 from app.agents.capa import nodes
 from app.agents.capa.state import CapaFlowState
-from app.agents.capa.write import ModelFactory, build_write_graph
+from app.agents.capa.write import build_write_graph
+from app.agents.model_routing import ModelFactory
 from app.core.llm import get_model
 
 

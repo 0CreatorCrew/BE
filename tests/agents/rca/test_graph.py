@@ -12,6 +12,7 @@ from app.agents.rca.nodes import gather
 from app.agents.rca.progress_text import MAX_TEXT
 from app.agents.rca.state import CONTEXT_KEY, RcaState
 from app.core.exceptions import StatsInputError
+from app.core.llm_models import ModelTask
 from app.schemas.investigation import InvestigationContext
 from app.schemas.rca import PHASE_LABELS
 from app.schemas.rca_agent import (
@@ -27,6 +28,7 @@ from app.schemas.rca_agent import (
     WhyEvidenceDraft,
 )
 from tests.agents.rca.fake_model import ScriptedModel, hypothesis_code, tool_results
+from tests.agents.routing import RoutingProbe
 from tests.agents.tools.conftest import N_ROWS, make_context
 
 pytestmark = pytest.mark.anyio
@@ -163,6 +165,24 @@ async def _run(
         else:
             final = event
     return final, events
+
+
+async def test_each_llm_call_uses_its_task_model() -> None:
+    """RCA 노드 6곳이 자기 작업의 모델을 요청하고 `task:` tag를 붙인다."""
+    probe = RoutingProbe(_model())
+
+    await build_rca_graph(probe.factory).ainvoke({CONTEXT_KEY: make_context()}, probe.config())
+
+    expected = {
+        ModelTask.RCA_HYPOTHESIZE,
+        ModelTask.RCA_FIVE_WHY_INVESTIGATE,
+        ModelTask.RCA_FIVE_WHY_CONCLUDE,
+        ModelTask.RCA_CONSOLIDATE,
+        ModelTask.RCA_PRIORITIZE,
+        ModelTask.RCA_DRAFT,
+    }
+    assert probe.requested == expected
+    assert probe.tagged == {str(t) for t in expected}
 
 
 async def test_rca_graph_end_to_end() -> None:

@@ -44,6 +44,8 @@ cp .env.example .env
 | `APP_ENV` | `local` | `local`·`dev`·`prod`. 시연 API와 LangSmith 내용 숨김에 영향 |
 | `CORS_ORIGINS` | `["http://localhost:3000"]` | API를 부를 프런트엔드 주소 (JSON 배열) |
 | `DEFAULT_MODEL` | `.env.example` 참고 | Agent가 쓰는 LLM. 바꾸면 서버 재시작 |
+| `MODEL_LIGHT`·`MODEL_STANDARD`·`MODEL_TOOL`·`MODEL_HEAVY`, `MODEL_*_REASONING_EFFORT`, `MODEL_TASK_OVERRIDES` | 비움 (= `DEFAULT_MODEL`) | 작업 등급별 모델. [모델 조합 비교](#모델-조합-비교)로 정합니다 |
+| `MODEL_PRICING`·`LLM_MAX_RETRIES` | `.env.example` 참고 | 실행 로그의 추정 비용 단가(USD / 1M 토큰), LLM 오류 재시도 횟수 |
 | `AGENT_MEMORY_BACKEND` | `memory` | `postgres`로 두면 재시작 뒤에도 대화가 이어집니다 |
 | `LOG_LEVEL`·`LOG_FORMAT` | `INFO`·`text` | 배포는 `json` |
 | `RCA_*`·`CAPA_*`·`CHAT_*` | | 도구 호출 한도, 동시 실행 수, 실행 시간 제한, 대화 요약 기준 |
@@ -217,6 +219,41 @@ uv run python scripts/demo_scenario.py --out /tmp/run1 --rca-timeout 900
 | `pro` 알림 8건, `qa` 알림 4건 | 851 사건 알림 수 | `notifications_*.json` |
 
 산출물 폴더에는 [단계별 응답 파일](#스크립트가-실행하는-기능)과 `timeline.json`(단계별 경과 시간), `checks.json`(검사 결과)이 남습니다. 프롬프트를 바꾸기 전과 후에 한 번씩 실행해 같은 이름의 파일을 비교하면 달라진 점을 볼 수 있습니다.
+
+### 모델 조합 비교
+
+LLM을 부르는 곳(작업)마다 등급이 있고, 등급별 모델은 `.env`의 `MODEL_*`로 정합니다. 네 기준으로 조합을 비교해 기본 배정을 고릅니다.
+
+| 등급 | 작업 | 우선하는 기준 |
+|---|---|---|
+| `light` | 물어보기 질문 이해·대화 요약 | 응답 속도·비용 |
+| `standard` | 물어보기 답 작성, RCA 원인 묶기 | 균형 |
+| `tool` | 물어보기 조회, RCA 5 Why 조사·정리, CAPA 조사·초안 | 도구 호출 정확도 |
+| `heavy` | RCA 가설·판정·보고서 | 업무 난이도(품질) |
+
+1. 서버를 JSON 로그로 띄우고 로그를 파일로 남깁니다. 조합마다 `.env`의 `MODEL_*`를 바꾸고 서버를 다시 띄웁니다.
+
+   ```bash
+   LOG_FORMAT=json uv run uvicorn app.main:app 2>&1 | tee /tmp/server.log
+   ```
+
+2. 조합마다 시나리오를 3번 실행합니다. 같은 조합은 같은 `--label`을 씁니다. 처음은 지금 설정(모두 `DEFAULT_MODEL`)으로 기준값을 잽니다.
+
+   ```bash
+   uv run python scripts/demo_scenario.py --chat --server-log /tmp/server.log --label default --out scripts/out/default-1
+   ```
+
+   실행 폴더에 `metrics.json`이 남습니다: 에이전트·작업별 시간과 토큰, 추정 비용(`MODEL_PRICING`), 툴 오류율, 구조화 출력 실패, RCA 근거 인정률(인용한 근거 중 실제 성공한 툴 호출을 가리킨 비율), CAPA 초안 검증 거부 수, 챗봇 정답률·TTFT P95.
+
+3. 조합끼리 비교합니다. 수치는 회차 중앙값입니다. 기준 조합 대비 아래를 모두 만족하면 `기본 배정 후보`로 나옵니다.
+   - 품질: 시나리오 검사가 모든 회차 PASS, 챗봇 정답률이 기준 이상
+   - 도구 정확도: 툴 오류율·CAPA 거부가 기준 이하, RCA 근거 인정률이 기준 이상
+   - 속도: 챗봇 TTFT P95·RCA 실행 시간이 기준 이하
+   - 비용: 기준보다 낮음
+
+   ```bash
+   uv run python scripts/compare_models.py scripts/out/default-* scripts/out/light-*
+   ```
 
 ### Swagger에서 직접 진행
 
@@ -472,7 +509,8 @@ data/
 ├── dump.sql             # 시연 데이터
 └── csv/                 # 시연 배치 원본
 docs/API.md              # API별 동작
-scripts/demo_scenario.py # 시연 순서 자동 실행
+scripts/demo_scenario.py # 시연 순서 자동 실행 (--server-log: 모델 지표)
+scripts/compare_models.py # 모델 조합 비교 (metrics.json)
 k8s/                     # 배포 매니페스트
 tests/                   # 단위·Agent·통계·벡터 검색·DB 통합 테스트, load/ (k6 부하 테스트)
 compose.yaml             # 로컬 postgres:18, seed

@@ -7,7 +7,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from app.agents.messages import answered_messages
 from app.agents.rca import prompts
-from app.agents.rca.five_why import verify_chain
+from app.agents.rca.five_why import evidence_counts, verify_chain
 from app.agents.rca.nodes import normalize_hypotheses
 from app.agents.rca.screening import build_screening, format_value
 from app.schemas.rca_agent import (
@@ -79,6 +79,14 @@ def test_verify_chain_accepts_only_successful_tool_calls() -> None:
     assert document.kind == "document"  # LLM이 kind를 stat으로 써도 툴 이름으로 정한다
     assert document.ref.location == "제10조"
     assert chain.tools_used == ["get_batch_records", "compare_to_usual", "search_regulation"]
+    # 근거 인정률 지표: 데이터·문서로 인용한 3건 중 오류 호출을 가리킨 1건이 domain으로 내려감
+    assert evidence_counts(draft, chain) == {
+        "whys": 5,
+        "confirmed_whys": 2,
+        "cited": 3,
+        "accepted": 2,
+        "downgraded": 1,
+    }
 
 
 def test_literature_alone_does_not_confirm_why() -> None:

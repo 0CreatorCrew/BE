@@ -17,10 +17,8 @@
 
 import json
 import logging
-from collections.abc import Callable
 from typing import Any
 
-from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import (
     AIMessage,
     AnyMessage,
@@ -30,7 +28,6 @@ from langchain_core.messages import (
 )
 from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.runnables import RunnableConfig
-from langchain_core.runnables.config import merge_configs
 from langchain_core.tools import BaseTool
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 
@@ -46,8 +43,10 @@ from app.agents.chat.state import (
 )
 from app.agents.chat.targets import apply_history_hint, resolve_targets, update_session
 from app.agents.messages import answered_messages, tool_call_log
+from app.agents.model_routing import ModelFactory, task_config, task_model
 from app.agents.progress import SKIP_STREAM_TAG, emit_answer, emit_step
 from app.agents.tools import as_context, parse_tool_error
+from app.core.llm_models import ModelTask
 from app.schemas.chat import (
     ChatComparison,
     ChatIssue,
@@ -61,7 +60,6 @@ from app.schemas.investigation import BatchContextSet
 
 logger = logging.getLogger(__name__)
 
-type ModelFactory = Callable[[str], BaseChatModel]
 
 DEFAULT_MAX_TOOL_CALLS = 8
 MAX_TOOL_CALLS_KEY = "chat_max_tool_calls"
@@ -142,10 +140,6 @@ def messages_to_fold(messages: list[AnyMessage], *, max_tokens: int, keep_turns:
     if conversation_tokens(messages) <= max_tokens:
         return []
     return messages[: max(len(messages) - keep_turns * 2, 0)]
-
-
-def _model(factory: ModelFactory, config: RunnableConfig) -> BaseChatModel:
-    return factory(config["configurable"]["model"])
 
 
 # ── 결과 조립 (결정적) ──────────────────────────────────────────────────────────
@@ -324,11 +318,8 @@ class ChatNodes:
 
     async def understand(self, state: ChatState, config: RunnableConfig) -> dict:
         emit_step(STAGE_UNDERSTAND, "질문을 이해하고 있어요")
-        structured = (
-            _model(self._factory, config)
-            .with_structured_output(ChatPlan)
-            .with_config(tags=[SKIP_STREAM_TAG])
-        )
+        model_task = ModelTask.CHAT_UNDERSTAND
+        structured = task_model(self._factory, config, model_task).with_structured_output(ChatPlan)
         plan = await structured.ainvoke(
             [
                 SystemMessage(prompts.SYSTEM_BASE),
@@ -342,7 +333,7 @@ class ChatNodes:
                     )
                 ),
             ],
-            config,
+            task_config(config, model_task, SKIP_STREAM_TAG),
         )
         return {"plan": apply_history_hint(plan, state["question"])}
 
@@ -380,11 +371,8 @@ class ChatNodes:
 
     async def agent(self, state: ChatState, config: RunnableConfig) -> dict:
         active = state.get(CONTEXT_KEY)
-        bound = (
-            _model(self._factory, config)
-            .bind_tools(self._tools_for(state))
-            .with_config(tags=[SKIP_STREAM_TAG])
-        )
+        model_task = ModelTask.CHAT_AGENT
+        bound = task_model(self._factory, config, model_task).bind_tools(self._tools_for(state))
         work = state.get("work") or []
         new = []
         if not work:
@@ -399,7 +387,9 @@ class ChatNodes:
         system = SystemMessage(
             prompts.agent_system(max_tool_calls(config), state.get("asker_role"))
         )
-        response = await bound.ainvoke([system, *work, *new], config)
+        response = await bound.ainvoke(
+            [system, *work, *new], task_config(config, model_task, SKIP_STREAM_TAG)
+        )
         for call in response.tool_calls:
             emit_step(
                 STAGE_LOOKUP,
@@ -431,7 +421,10 @@ class ChatNodes:
             _conversation(state),
             state.get("asker_role"),
         )
-        response = await _model(self._factory, config).ainvoke([HumanMessage(prompt)], config)
+        model_task = ModelTask.CHAT_RESPOND
+        response = await task_model(self._factory, config, model_task).ainvoke(
+            [HumanMessage(prompt)], task_config(config, model_task)
+        )
         return {"answer": str(response.content)}
 
     @staticmethod
@@ -485,12 +478,13 @@ class ChatNodes:
         if not old:
             return done
         try:
-            response = await _model(self._factory, config).ainvoke(
+            model_task = ModelTask.CHAT_COMPACT
+            response = await task_model(self._factory, config, model_task).ainvoke(
                 [
                     SystemMessage(prompts.SUMMARY_SYSTEM),
                     HumanMessage(prompts.summary_prompt(state.get("summary") or "", old)),
                 ],
-                merge_configs(config, {"tags": [SKIP_STREAM_TAG]}),
+                task_config(config, model_task, SKIP_STREAM_TAG),
             )
             summary = str(response.content).strip()
             if not summary:

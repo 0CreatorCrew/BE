@@ -14,6 +14,10 @@
 - `--chat`: 단계마다(851 적재 → RCA 끝 → RCA 발송 → CAPA 진행 → 유효성 평가 초안 → 종결) 두 역할의
   챗봇 질문을 `--chat-runs`번씩 묻고 검사에 더한다 (`chat_scenario.py`, 질문 표는 이슈 #54).
   답은 `chat.json`에 남는다.
+- `--server-log PATH --label NAME`: 모델 조합 비교(이슈 #71).
+  서버를 `LOG_FORMAT=json`으로 띄워 stdout을 PATH에 남기면, 시나리오 동안의 실행 로그에서
+  작업별 시간·토큰·추정 비용·툴 오류율·RCA 근거 인정률·CAPA 초안 거부 수를 모아
+  `metrics.json`에 남긴다. 조합끼리는 `compare_models.py`로 비교한다.
 - 비밀번호는 환경변수로만 받는다. localhost가 아니면 실행하지 않는다 (시연 API가 데이터를 지운다).
 """
 
@@ -24,13 +28,14 @@ import os
 import sys
 import time
 from collections.abc import Callable
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
 import chat_scenario
 import httpx
+import model_metrics
 
 API = "/api/v1"
 BATCH, AFTER_BATCH = "851", "852"
@@ -324,6 +329,10 @@ async def main() -> int:
     parser.add_argument("--eval-timeout", type=float, default=300)
     parser.add_argument("--chat", action="store_true", help="단계별 챗봇 질문 평가")
     parser.add_argument("--chat-runs", type=int, default=3, help="질문마다 반복 횟수")
+    parser.add_argument(
+        "--server-log", type=Path, default=None, help="서버 JSON 로그 파일 (모델 지표 수집)"
+    )
+    parser.add_argument("--label", default="default", help="모델 조합 이름 (metrics.json)")
     args = parser.parse_args()
 
     if urlparse(args.base_url).hostname not in LOCAL_HOSTS:
@@ -340,6 +349,7 @@ async def main() -> int:
     scenario = Scenario(args.base_url, out, timeouts, args.chat_runs if args.chat else 0)
 
     status = 0
+    started_at = datetime.now(UTC) - timedelta(seconds=1)
     async with (
         httpx.AsyncClient(base_url=args.base_url, timeout=120) as pro,
         httpx.AsyncClient(base_url=args.base_url, timeout=120) as qa,
@@ -359,6 +369,14 @@ async def main() -> int:
     print("\n검사 결과")
     for name, ok, detail in results:
         print(f"  {'PASS' if ok else 'FAIL'}  {name}{'  (' + detail + ')' if detail else ''}")
+    if args.server_log:
+        records = model_metrics.read_log(args.server_log, since=started_at, until=datetime.now(UTC))
+        rca_run = (scenario.saved.get("rca") or {}).get("run") or {}
+        metrics = model_metrics.build(
+            args.label, records, results, scenario.chat_rows, rca_run.get("duration_sec")
+        )
+        scenario.save("metrics", metrics)
+        print("\n" + "\n".join(model_metrics.format_summary(metrics)))
     print(f"\n산출물: {out}")
     return status or (0 if all(ok for _, ok, _ in results) else 3)
 
