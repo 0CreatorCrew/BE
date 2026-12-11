@@ -4092,7 +4092,7 @@
           "batch_count": {
             "type": "integer",
             "title": "Batch Count",
-            "description": "보여 주는 배치 수 (모든 캠페인 합)"
+            "description": "보여 주는 완료 배치 수 (모든 캠페인 합, 예정 제외)"
           },
           "campaigns": {
             "items": {
@@ -4113,7 +4113,7 @@
           "campaigns"
         ],
         "title": "CampaignHistoryResponse",
-        "description": "과거 이력 조회: 범위에 걸친 캠페인(운영 중·종료)과 그 완료 배치 전부."
+        "description": "과거 이력 조회: 범위에 걸친 캠페인(운영 중·종료)과 그 완료 배치 전부 + 예정 배치."
       },
       "CapaActionListResponse": {
         "properties": {
@@ -7321,10 +7321,17 @@
             "title": "Batch No"
           },
           "work_end": {
-            "type": "string",
-            "format": "date-time",
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Work End",
-            "description": "타정 공정 완료 일시"
+            "description": "타정 공정 완료 일시. 예정 배치는 null"
           },
           "yield_pct": {
             "anyOf": [
@@ -7336,7 +7343,7 @@
               }
             ],
             "title": "Yield Pct",
-            "description": "그 배치의 타정 수율(%). 기록이 없으면 null"
+            "description": "그 배치의 타정 수율(%). 예정 배치는 null"
           },
           "yield_lower_limit": {
             "anyOf": [
@@ -7363,8 +7370,8 @@
             "description": "상한(%). 기준이 없으면 null"
           },
           "state": {
-            "$ref": "#/components/schemas/BatchState",
-            "description": "운영 중 캠페인 그래프와 같은 규칙 (완료 배치만이라 현재 공정·예정은 없다). 조치 필요: 완료되지 않은 사건이 있거나, 상하한을 벗어났는데 사건이 없음. 종결: 사건이 모두 완료. 정상: 상하한 이내. 현재 공정: 시작했고 수율 기록 전. 예정: 시작 전"
+            "$ref": "#/components/schemas/HistoryBatchState",
+            "description": "운영 중 캠페인 그래프와 같은 규칙 (진행 중인 배치는 나오지 않아 현재 공정은 없다). 조치 필요: 완료되지 않은 사건이 있거나, 상하한을 벗어났는데 사건이 없음. 종결: 사건이 모두 완료. 정상: 상하한 이내. 예정: 같은 캠페인에서 아직 시작하지 않은 배치 (진행 예정)"
           },
           "incident_id": {
             "anyOf": [
@@ -7391,7 +7398,11 @@
           "incident_id"
         ],
         "title": "HistoryBatch",
-        "description": "과거 이력 그래프의 점 하나: 그때 기록된 수율."
+        "description": "과거 이력 그래프의 점 하나: 그때 기록된 수율. 예정 배치는 수율·완료 일시 없이 나온다."
+      },
+      "HistoryBatchState": {
+        "type": "string",
+        "enum": ["조치 필요", "종결", "정상", "예정"]
       },
       "HistoryCampaign": {
         "properties": {
@@ -7423,7 +7434,12 @@
           "batch_count": {
             "type": "integer",
             "title": "Batch Count",
-            "description": "이 캠페인의 완료 배치 수"
+            "description": "이 캠페인의 완료 배치 수 (예정 배치 제외)"
+          },
+          "planned_count": {
+            "type": "integer",
+            "title": "Planned Count",
+            "description": "이 캠페인의 예정 배치 수 (아직 시작하지 않음)"
           },
           "batches": {
             "items": {
@@ -7431,7 +7447,7 @@
             },
             "type": "array",
             "title": "Batches",
-            "description": "작업 시작순"
+            "description": "완료 배치는 작업 시작순, 그 뒤에 예정 배치 (제조 ID순)"
           }
         },
         "type": "object",
@@ -7441,6 +7457,7 @@
           "status",
           "yield_lower_limit",
           "batch_count",
+          "planned_count",
           "batches"
         ],
         "title": "HistoryCampaign",

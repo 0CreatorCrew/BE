@@ -9,6 +9,8 @@ from pydantic import BaseModel, Field
 from app.schemas.base import CustomModel
 
 type BatchState = Literal["조치 필요", "종결", "정상", "현재 공정", "예정"]
+type HistoryBatchState = Literal["조치 필요", "종결", "정상", "예정"]
+"""과거 이력의 배치 상태: 완료 배치 3개 + 같은 캠페인의 예정 (진행 중 배치는 안 나옴)."""
 type HistoryPeriod = Literal["3m", "6m", "1y", "all"]
 
 
@@ -63,18 +65,20 @@ class ActiveCampaignResponse(BaseModel):
 
 
 class HistoryBatch(CustomModel):
-    """과거 이력 그래프의 점 하나: 그때 기록된 수율."""
+    """과거 이력 그래프의 점 하나: 그때 기록된 수율. 예정 배치는 수율·완료 일시 없이 나온다."""
 
     order_id: int
     batch_no: str
-    work_end: datetime = Field(description="타정 공정 완료 일시")
-    yield_pct: Decimal | None = Field(description="그 배치의 타정 수율(%). 기록이 없으면 null")
+    work_end: datetime | None = Field(description="타정 공정 완료 일시. 예정 배치는 null")
+    yield_pct: Decimal | None = Field(description="그 배치의 타정 수율(%). 예정 배치는 null")
     yield_lower_limit: Decimal | None = Field(description="이 배치의 제조지시에 적용된 하한(%)")
     yield_upper_limit: Decimal | None = Field(description="상한(%). 기준이 없으면 null")
-    state: BatchState = Field(
+    state: HistoryBatchState = Field(
         description=(
-            "운영 중 캠페인 그래프와 같은 규칙 (완료 배치만이라 현재 공정·예정은 없다). "
-            + STATE_DESCRIPTION
+            "운영 중 캠페인 그래프와 같은 규칙 (진행 중인 배치는 나오지 않아 현재 공정은 없다). "
+            "조치 필요: 완료되지 않은 사건이 있거나, 상하한을 벗어났는데 사건이 없음. "
+            "종결: 사건이 모두 완료. 정상: 상하한 이내. "
+            "예정: 같은 캠페인에서 아직 시작하지 않은 배치 (진행 예정)"
         )
     )
     incident_id: int | None = Field(
@@ -91,12 +95,15 @@ class HistoryCampaign(CustomModel):
     yield_lower_limit: Decimal | None = Field(
         description="캠페인 하한선(%). 배치마다 다르면 가장 최근 배치의 기준"
     )
-    batch_count: int = Field(description="이 캠페인의 완료 배치 수")
-    batches: list[HistoryBatch] = Field(description="작업 시작순")
+    batch_count: int = Field(description="이 캠페인의 완료 배치 수 (예정 배치 제외)")
+    planned_count: int = Field(description="이 캠페인의 예정 배치 수 (아직 시작하지 않음)")
+    batches: list[HistoryBatch] = Field(
+        description="완료 배치는 작업 시작순, 그 뒤에 예정 배치 (제조 ID순)"
+    )
 
 
 class CampaignHistoryResponse(CustomModel):
-    """과거 이력 조회: 범위에 걸친 캠페인(운영 중·종료)과 그 완료 배치 전부."""
+    """과거 이력 조회: 범위에 걸친 캠페인(운영 중·종료)과 그 완료 배치 전부 + 예정 배치."""
 
     product_code: str
     product_name: str
@@ -108,7 +115,7 @@ class CampaignHistoryResponse(CustomModel):
             "적용한 종료일 (포함). 기간 선택이면 가장 최근 완료일. 전체·데이터 없음이면 null"
         )
     )
-    batch_count: int = Field(description="보여 주는 배치 수 (모든 캠페인 합)")
+    batch_count: int = Field(description="보여 주는 완료 배치 수 (모든 캠페인 합, 예정 제외)")
     campaigns: list[HistoryCampaign] = Field(
         description="범위 안에 완료 배치가 하나라도 있는 캠페인, 최근 것부터. 없으면 빈 목록"
     )

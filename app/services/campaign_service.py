@@ -1,7 +1,7 @@
 """수율 대시보드 그래프: 제품 코드별 캠페인(운영 중 / 과거 이력)과 배치별 타정 수율."""
 
 from collections.abc import Mapping, Sequence
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from itertools import groupby
 from typing import Any
 
@@ -81,7 +81,8 @@ class CampaignService:
     ) -> CampaignHistoryResponse:
         """타정이 끝난 배치를 캠페인별로 (운영 중·종료 캠페인 모두).
 
-        범위 안에 완료된 배치가 하나라도 있는 캠페인을 골라 그 캠페인의 완료 배치를 전부 준다.
+        범위 안에 완료된 배치가 하나라도 있는 캠페인을 골라 그 캠페인의 완료 배치를 전부 주고,
+        그 캠페인에서 아직 시작하지 않은 배치를 `예정`으로 뒤에 붙인다. 진행 중인 배치는 뺀다.
         `date_from`·`date_to` 중 하나라도 있으면 `period` 대신 그 범위를 쓴다.
 
         기간은 오늘이 아니라 이 제품의 가장 최근 타정 완료일에서 거슬러 올라간다
@@ -93,7 +94,8 @@ class CampaignService:
         product, rows = await self._product_batches(
             product_code, (CAMPAIGN_ACTIVE, CAMPAIGN_CLOSED)
         )
-        rows = [r for r in rows if r["work_end"] is not None]
+        planned = [r for r in rows if batch_state(r) == "예정"]
+        rows = [r for r in rows if _finished(r)]
         if date_from is None and date_to is None and period != "all" and rows:
             date_to = max(r["work_end"] for r in rows).date()
             date_from = date_to - timedelta(days=PERIOD_DAYS[period])
@@ -101,8 +103,9 @@ class CampaignService:
         lo, hi = date_from or date.min, date_to or date.max
         hit = {r["campaign_id"] for r in rows if lo <= r["work_end"].date() <= hi}
         rows = [r for r in rows if r["campaign_id"] in hit]
-        groups = _by_campaign(rows)
-        groups.sort(key=lambda g: max(r["work_end"] for r in g), reverse=True)
+        later = [r for r in planned if r["campaign_id"] in hit]
+        groups = _by_campaign(sorted([*rows, *later], key=_history_order))
+        groups.sort(key=lambda g: max(r["work_end"] or datetime.min for r in g), reverse=True)
         return CampaignHistoryResponse(
             product_code=product.product_code,
             product_name=product.product_name,
@@ -118,15 +121,28 @@ def _by_campaign(rows: Sequence[Mapping[str, Any]]) -> list[list[Mapping[str, An
     return [list(g) for _, g in groupby(rows, lambda r: r["campaign_id"])]
 
 
+def _finished(row: Mapping[str, Any]) -> bool:
+    """과거 이력의 완료 배치: 타정이 끝났고 수율이 기록됐다."""
+    return row["work_end"] is not None and row["yield_pct"] is not None
+
+
+def _history_order(row: Mapping[str, Any]) -> tuple:
+    """캠페인 → 완료 배치(작업 시작순) → 예정 배치(제조 ID순)."""
+    start = row["work_start"]
+    return (row["campaign_id"], start is None, start or datetime.min, row["order_id"])
+
+
 def _history_campaign(rows: Sequence[Mapping[str, Any]]) -> HistoryCampaign:
-    """과거 이력 카드 하나. `rows`는 작업 시작순이고 비어 있지 않다."""
-    limits = [r["yield_lower_limit"] for r in rows if r["yield_lower_limit"] is not None]
+    """과거 이력 카드 하나. `rows`는 완료 배치(작업 시작순) 뒤에 예정 배치이고 완료 배치가 있다."""
+    finished = [r for r in rows if _finished(r)]
+    limits = [r["yield_lower_limit"] for r in finished if r["yield_lower_limit"] is not None]
     return HistoryCampaign(
         campaign_id=rows[0]["campaign_id"],
         campaign_no=rows[0]["campaign_no"],
         status=rows[0]["campaign_status"],
         yield_lower_limit=limits[-1] if limits else None,
-        batch_count=len(rows),
+        batch_count=len(finished),
+        planned_count=len(rows) - len(finished),
         batches=[HistoryBatch(**r, state=batch_state(r)) for r in rows],
     )
 
