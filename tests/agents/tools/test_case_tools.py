@@ -148,7 +148,9 @@ def test_unapproved_case_is_returned_as_draft() -> None:
     assert result["base_case"]["root_causes"][0]["category_6m"] == "방법"
 
 
-@pytest.mark.parametrize("name", [MOISTURE, "용기 투입 시 수분", "분말 수분", "투입 시 분말 수분"])
+@pytest.mark.parametrize(
+    "name", [MOISTURE, "용기 투입 시 수분", "분말 수분", "투입 시 분말 수분 상승"]
+)
 def test_similar_case_by_variable_without_base_batch(name: str) -> None:
     """배치를 말하지 않아도 지목한 원인으로 찾는다. 이름·화면 이름·별칭 모두 된다."""
     result = similar_cases(SIMILAR, variables=[name])
@@ -195,3 +197,11 @@ def test_no_similar_case_says_why() -> None:
     assert reason(CASES, "851") == "no_base_cause"  # RCA 전
     assert reason(SIMILAR, "999") == "no_base_case"
     assert reason(SIMILAR, None) == "no_base_case"
+
+
+def test_unknown_variable_without_base_lists_names_to_retry() -> None:
+    result = similar_cases(SIMILAR, variables=["분말 상태"])
+
+    assert (result["status"], result["reason"]) == ("no_results", "unknown_variable")
+    assert result["unknown_variables"] == ["분말 상태"]
+    assert result["cause_variables"] == ["용기 개방 시간", "용기 투입 시 수분", "최대 배출력"]

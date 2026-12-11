@@ -12,6 +12,8 @@
 - 화면·대화에서 다르게 부르는 이름은 `VARIABLE_ALIASES`에 둔다 (`variable_of_alias`).
 """
 
+import re
+
 from app.schemas.investigation import VariableInfo
 
 OUTCOME = "yield_pct"
@@ -138,15 +140,20 @@ VARIABLE_ALIASES: dict[str, tuple[str, ...]] = {
 원료 시험의 '주성분 수분'(`api_*`)은 다른 측정이므로 넣지 않는다."""
 
 
-def _alias_key(name: str) -> str:
-    return "".join(name.split())
+_CHANGE_WORDS = re.compile(r"(?:이|가|의)?(?:상승|증가|하락|감소|저하|변화)$")
+
+
+def variable_key(name: str) -> str:
+    """부르는 말을 견주는 열쇠. 공백과 끝의 변화 표현을 뺀다 ('투입 시 분말 수분 상승' →
+    '투입시분말수분'). 원인은 '수분 상승'처럼 말하지만 지표 이름은 '수분'이다."""
+    return _CHANGE_WORDS.sub("", "".join(name.split()))
 
 
 _VARIABLE_BY_ALIAS: dict[str, str] = {
-    _alias_key(alias): variable for variable, names in VARIABLE_ALIASES.items() for alias in names
+    variable_key(alias): variable for variable, names in VARIABLE_ALIASES.items() for alias in names
 }
 
 
 def variable_of_alias(name: str) -> str | None:
-    """부르는 말 → 변수 이름. 공백만 무시하고 정확히 같을 때만 (비슷한 이름을 짐작하지 않는다)."""
-    return _VARIABLE_BY_ALIAS.get(_alias_key(name))
+    """부르는 말 → 변수 이름. `variable_key`가 같을 때만 (비슷한 이름을 짐작하지 않는다)."""
+    return _VARIABLE_BY_ALIAS.get(variable_key(name))

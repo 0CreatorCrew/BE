@@ -177,6 +177,7 @@ def _missing_issue(tool: str, entries: list[dict[str, Any]]) -> list[ChatIssue]:
 SIMILAR_REASONS: dict[str, str] = {
     "no_base_case": "{batch} 사건 기록이 없어 원인이 비슷한 사건을 찾을 수 없습니다.",
     "no_base_cause": "{batch} 사건의 원인이 아직 나오지 않아 비슷한 사건을 찾을 수 없습니다.",
+    "unknown_variable": "질문의 원인 지표를 찾지 못해 비슷한 사건을 찾을 수 없습니다.",
     "no_match": "원인이 비슷한 사건 기록이 없습니다.",
 }
 """`find_similar_cases`의 `reason` → 결과 없음(`no_cases`) 문구."""

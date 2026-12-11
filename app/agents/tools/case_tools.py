@@ -25,7 +25,7 @@ from pydantic import Field
 
 from app.agents.tools._tooling import _json_default
 from app.agents.tools.lookup import normalize_batch_no
-from app.core.batch_variables import variable_of_alias
+from app.core.batch_variables import variable_key, variable_of_alias
 
 MAX_CASES = 5
 MAX_SIMILAR_CASES = 3
@@ -39,6 +39,7 @@ SIMILAR_FIELDS = (
     "yield_pct",
     "yield_lower_limit",
     "display_status",
+    "next_role",
     "rca_result",
     "root_causes",
 )
@@ -113,13 +114,12 @@ def _resolve_factors(
     cases: list[dict[str, Any]], names: list[str] | None
 ) -> tuple[list[str], list[str]]:
     """(변수 이름, 알 수 없는 표현). 배치 데이터가 없어도 되도록 사건의 원인 변수만으로 해석한다."""
-    labels = {
-        f["label"]: variable for c in cases for variable, f in _factors(c).items() if f["label"]
-    }
+    labels = {variable_key(f["label"]): v for c in cases for v, f in _factors(c).items()}
     known = set(labels.values())
     resolved, unknown = [], []
     for name in dict.fromkeys(n.strip() for n in names or [] if n.strip()):
-        variable = name if name in known else labels.get(name) or variable_of_alias(name)
+        variable = name if name in known else labels.get(variable_key(name))
+        variable = variable or variable_of_alias(name)
         if variable is None:
             unknown.append(name)
         else:
@@ -165,7 +165,9 @@ def similar_cases(
     - `variables`를 주면 그 변수가 원인이었던 사건, 아니면(해석하지 못해도) 기준 사건의 원인 변수.
     - RCA가 승인된 사건은 `cases`, 승인 전이라 원인이 초안인 사건은 `draft_cases`.
     - 못 찾으면 `no_results` + `reason`: `no_base_case`(기준 배치의 사건 없음),
-      `no_base_cause`(기준 사건의 원인이 아직 없음), `no_match`(겹치는 사건 없음).
+      `no_base_cause`(기준 사건의 원인이 아직 없음), `unknown_variable`(기준 배치 없이 지목한
+      지표를 해석하지 못함), `no_match`(겹치는 사건 없음).
+    - 해석하지 못한 지표가 있으면 `cause_variables`(사건의 원인이었던 지표 이름)를 함께 준다.
     """
     batch = normalize_batch_no(base_batch_no) if base_batch_no else None
     base = next((c for c in cases if c["batch_no"] == batch), None)
@@ -181,8 +183,10 @@ def similar_cases(
     if not matched:
         if wanted:
             reason = "no_match"
+        elif base is not None:
+            reason = "no_base_cause"
         else:
-            reason = "no_base_case" if base is None else "no_base_cause"
+            reason = "unknown_variable" if unknown and batch is None else "no_base_case"
     return {
         "status": "ok" if matched else "no_results",
         "reason": reason,
@@ -192,6 +196,9 @@ def similar_cases(
         "draft_cases": [view for approved, view in views if not approved][:MAX_SIMILAR_CASES],
         "n_searched": len(others),
         "unknown_variables": unknown,
+        "cause_variables": sorted({f["label"] for c in cases for f in _factors(c).values()})
+        if unknown
+        else [],
     }
 
 
@@ -288,7 +295,8 @@ def build_case_tools(cases_key: str, exclude_key: str) -> list[BaseTool]:
         cases는 RCA가 승인돼 원인이 확정된 사건, draft_cases는 승인 전이라 원인이 초안인 사건이다.
         사건마다 수율·하한, 근본원인, 겹친 측정값(matched_variables: 그 사건의 이번 값·평소 값,
         기준 배치의 값은 base_로 시작), 실제 조치와 결과, 같은 제품인지(same_product)가 있다.
-        base_case는 기준 배치의 사건과 그 원인이다 (rca_result로 초안인지 확정인지 구별)."""
+        base_case는 기준 배치의 사건과 그 원인이다 (rca_result로 초안인지 확정인지 구별).
+        unknown_variables가 있으면 cause_variables에서 같은 뜻의 이름을 골라 다시 부른다."""
         result = similar_cases(
             cases or [],
             base_batch_no=base_batch_no or next(iter(exclude or ()), None),
