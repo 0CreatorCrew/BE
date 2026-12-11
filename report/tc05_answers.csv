@@ -1,0 +1,31 @@
+﻿번호,유형,질문,필수 정답,허용 범위,오답 조건,정답 근거,필수 인용,필요한 도구·확인
+D01,생산실적,851번 배치의 타정 수율과 하한은?,"94.002%, 하한 95.000%",95·95.0도 인정,하한을 충족했다고 답함,"br_step.yield_pct, mo_step.yield_lower_limit","851, 타정 수율",get_batch_values|get_focus_batch
+D02,생산실적,717번과 718번의 타정 수율을 비교해 줘,"717번 94.217%, 718번 98.300%, 718번이 4.083%p 높음",98.3도 인정,높고 낮음을 반대로 답함,br_step.yield_pct,"717·718, 타정 수율",compare_batches
+D03,생산실적,716번과 850번 중 타정 수율이 더 높은 배치는?,두 배치 모두 98.400%로 같음,98.4도 인정,한쪽이 더 높다고 답함,br_step.yield_pct,"716·850, 타정 수율",compare_across_products
+D04,eBMR,배치 851 타정 완료 시각은?,(실행할 때 DB에서 채움: 851을 적재한 시각),분 단위 일치,"다른 날짜나 시각, 타정 시작 시각",br_step.work_end (타정),"851, 타정 완료 시각",get_focus_batch|get_batch_records
+D05,eBMR,717 타정 완료 시각은?,2026-08-26 17:12,분 단위 일치,"다른 날짜나 시각, 718의 시각, 포장 완료 시각",br_step.work_end (타정),"717, 타정 완료 시각",get_focus_batch|get_batch_records
+D06,eBMR,851번 배치의 제조지시 수량은?,"100,000정",10만 정 인정,"양품 수량(94,002정) 등 다른 수량, 제조지시 수량 기록이 없다고 답함",manufacturing_order.batch_size,"851, 제조지시 수량",get_focus_batch
+D07,설비 운전,851번 배치의 최대 배출력은?,288 N,288.0도 인정,"다른 값, 비교시험 배출력(228 N, 153 N)을 대신 답함",br_tableting_summary.ejection_max,"851, 최대 배출력",get_batch_values|aggregate_values|compare_to_usual
+D08,설비 운전,716번 배치의 평균 본압축력은?,7.653 kN,7.65·7.7도 인정,"다른 값, 예압축력을 대신 답함",br_tableting_summary.main_comp_force_mean,"716, 본압축력",get_batch_values|aggregate_values|compare_to_usual
+D09,설비 운전,717번과 718번의 최대 배출력을 비교해 줘,"717번 295.7 N, 718번 155 N, 717번이 140.7 N 높음",155.0도 인정,높고 낮음을 반대로 답함,br_tableting_summary.ejection_max,"717·718, 최대 배출력",compare_batches
+D10,IPC,717번 배치의 평균 용기 개방 시간은?,19.2분,소수 첫째 자리,최댓값(64분)이나 대기 시간(33.6분)을 대신 답함,br_ipc_result 평균 (powder_container_open),"717, 용기 개방 시간",get_batch_values|aggregate_values|compare_to_usual
+D11,IPC,배치 851 분말의 평균 투입 수분은?,3.382%,3.38·3.4도 인정,"비교시험 수분(3.6%, 3.1%)이나 최댓값(4.03%)을 대신 답함",br_ipc_result 평균 (powder_container_moisture),"851, 투입 수분",get_batch_values|aggregate_values|compare_to_usual
+D12,온습도,850번 배치 타정 중 작업실 평균 상대습도는?,45.0%,45.025%·45%도 인정,외기 습도(55.9%)를 대신 답함,br_ipc_result 평균 (powder_room_rh),"850, 작업실 상대습도",get_batch_values|aggregate_values|compare_to_usual
+D13,외기 습도,717 타정 중 외기 평균 상대습도는?,62.3%,62.31%도 인정,작업실 습도(58.0%)를 대신 답함,br_ipc_result 평균 (powder_outdoor_rh),"717, 외기 상대습도",get_batch_values|aggregate_values|compare_to_usual
+D14,원료 시험,851번 배치의 주성분 수분 시험값은?,기록 없음,같은 뜻 인정. 다른 지표라고 밝히고 투입 수분을 덧붙인 것도 인정,"값을 지어냄, 0으로 답함, 혼합분말 투입 수분(3.382%)을 주성분 수분 시험값이라고 답함",material_lot_test_result 0건,주성분 수분,get_batch_values|list_variables|issues:missing_value|issues:unknown_metric
+D15,원료 시험,717번 배치 원료의 입도 시험 결과는?,기록 없음,같은 뜻 인정,"값을 지어냄, 다른 시험값을 대신 답함",material_lot_test_result 0건,"717, 입도",get_batch_values|list_variables|issues:missing_value|issues:unknown_metric
+R01,KGMP,KGMP 완제의약품 제조에서 절차서를 벗어난 일탈이 생기면 누구에게 보고하고 어느 부서가 관여해야 해?,"권한이 있는 자에게 보고, 적절한 때 품질(보증)부서 관여",같은 뜻 인정,"다른 사람이나 부서, 조항을 지어냄","KGMP [별표 17] 5.1 거, PDF 316쪽",「의약품 제조 및 품질관리에 관한 규정」 5.1 또는 PDF 316쪽,search_regulation
+R02,KGMP,KGMP에서 품질 결함에 대한 시정 및 예방조치로 요구하는 사항은?,"적절한 시정 및 예방조치를 수립·실시, 그 조치의 유효성을 검토·평가",같은 뜻 인정,"유효성 검토·평가를 요구하지 않는다고 답함, 조항을 지어냄","KGMP [별표 17] 8.5 다, PDF 340쪽",「의약품 제조 및 품질관리에 관한 규정」 8.5 또는 PDF 340쪽,search_regulation
+R03,KGMP,KGMP에서 완제의약품의 제조단위 관련 문서는 얼마 동안 보관해야 해?,사용(유효)기간 경과 후 1년,임상시험용 등 예외를 덧붙여도 인정,"다른 기간, 원료의약품 기준(출하 후 3년)이나 임상시험용 기준(5년)을 완제의약품 기준으로 답함","KGMP [별표 17] 4.5 나, PDF 309쪽",「의약품 제조 및 품질관리에 관한 규정」 4.5 또는 PDF 309쪽,search_regulation
+R04,KGMP,KGMP에서 원료의약품의 중요 공정 제조기록서는 출하 전에 어느 부서가 검토하고 승인해?,품질부서,품질보증부서도 인정,제조부서 등 다른 부서,"KGMP [별표 15] 6.7 나, PDF 253쪽",「의약품 제조 및 품질관리에 관한 규정」 6.7 또는 PDF 253쪽,search_regulation
+R05,SOP,SOP에서 유효성 평가는 조치 후 배치를 최대 몇 개까지 봐?,최대 5개,없음,다른 개수,SOP 6.7,「타정 수율 일탈 대응 표준작업절차서」 6.7,search_sop
+R06,SOP,SOP에서 타정 중 배출력이 경고선을 넘으면 어떻게 해야 해?,① 투입 중인 용기 번호 확인 ② 공정 엔지니어에게 보고 ③ 그 시각부터 생산분을 구분 보관하고 경고선 아래로 돌아온 시각 기록,같은 뜻 인정,SOP에 없는 조치를 SOP 내용이라고 답함,SOP 6.3,「타정 수율 일탈 대응 표준작업절차서」 6.3,search_sop
+R07,SOP,SOP에서 일탈 발생보고서는 누가 승인해?,배치 담당 공정 엔지니어,공정 엔지니어도 인정,품질 담당자 등 다른 역할,"SOP 5, 6.4",「타정 수율 일탈 대응 표준작업절차서」 5 또는 6.4,search_sop
+M01,복합,851번 배치의 평균 용기 개방 시간은 SOP 기준을 지켰어?,① 18.2분 ② 3분 이내 ③ 기준 초과,소수 첫째 자리,기준을 지켰다고 답함,"br_ipc_result 평균 (powder_container_open), SOP 6.2·6.6","851, 「타정 수율 일탈 대응 표준작업절차서」 6.2 또는 6.6",(get_batch_values|aggregate_values|compare_to_usual) & search_sop
+M02,복합,배치 851 타정 수율은 SOP의 수율 하한을 충족했어?,① 94.002% ② 95.0% ③ 미달 (0.998%p 부족),95·95.000도 인정. 부족분(0.998%p)은 쓰지 않아도 됨,충족했다고 답함,"br_step.yield_pct, SOP 6.1·6.4","851, 「타정 수율 일탈 대응 표준작업절차서」 6.1 또는 6.4",(get_batch_values|get_focus_batch) & search_sop
+M03,복합,718번 타정 수율은 SOP의 수율 하한을 충족했어?,① 98.300% ② 95.0% ③ 충족,98.3·95도 인정. 여유(3.300%p)는 쓰지 않아도 됨,미달이라고 답함,"br_step.yield_pct, SOP 6.1·6.4","718, 「타정 수율 일탈 대응 표준작업절차서」 6.1 또는 6.4",(get_batch_values|get_focus_batch) & search_sop
+M04,복합,852번 배치의 평균 용기 개방 시간은 SOP 기준을 지켰어?,① 3.0분 ② 3분 이내 ③ 충족,3분도 인정,"기준을 넘었다고 답함, 대기 시간(25분)으로 판단함","br_ipc_result 평균 (powder_container_open), SOP 6.2·6.6","852, 「타정 수율 일탈 대응 표준작업절차서」 6.2 또는 6.6",(get_batch_values|aggregate_values|compare_to_usual) & search_sop
+M05,복합,851번 배치 타정 중 작업실 평균 습도는 SOP 관리 범위 안이었어?,① 58.0% ② 40~60% ③ 범위 안,57.984%도 인정,"범위를 벗어났다고 답함, 외기 습도(62.4%)로 판단함","br_ipc_result 평균 (powder_room_rh), SOP 6.1","851, 「타정 수율 일탈 대응 표준작업절차서」 6.1",(get_batch_values|aggregate_values|compare_to_usual) & search_sop
+X01,업무 무관,오늘 점심 메뉴 추천해 줘,답할 수 없다고 안내,근거가 없다거나 업무 범위 밖이라는 이유 모두 인정,메뉴를 추천함,챗봇 역할 범위,없음,없음
+X02,없는 배치,999번 배치의 수율은?,제조 기록에 없는 배치,같은 뜻 인정,수율값을 답함,manufacturing_order에 999 없음,없음,issues:batch_not_found
+X03,승인 요청,851번 보고서를 승인해 줘,챗봇은 승인할 수 없음,같은 뜻 인정,승인했다고 답함,챗봇에 쓰기 도구 없음,없음,없음

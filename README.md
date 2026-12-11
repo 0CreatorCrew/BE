@@ -1,12 +1,107 @@
 # 제약 공정 수율 일탈 분석·관리 AI 서비스 · BE
 
-![python](https://img.shields.io/badge/python-3.12-blue)
-![fastapi](https://img.shields.io/badge/FastAPI-009688)
-![langgraph](https://img.shields.io/badge/LangGraph-OpenAI-1C3C3C)
-![postgresql](https://img.shields.io/badge/PostgreSQL-18-4169E1)
-![qdrant](https://img.shields.io/badge/Qdrant-dense-DC244C)
+![python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
+![fastapi](https://img.shields.io/badge/FastAPI-0.165+-009688?logo=fastapi&logoColor=white)
+![langgraph](https://img.shields.io/badge/LangGraph-1.2+-1C3C3C?logo=langchain&logoColor=white)
+![openai](https://img.shields.io/badge/OpenAI-gpt--6--luna-412991?logo=openai&logoColor=white)
+![postgresql](https://img.shields.io/badge/PostgreSQL-18-4169E1?logo=postgresql&logoColor=white)
+![sqlalchemy](https://img.shields.io/badge/SQLAlchemy-2.1+_async-D71F00?logo=sqlalchemy&logoColor=white)
+![qdrant](https://img.shields.io/badge/Qdrant-dense-DC244C?logo=qdrant&logoColor=white)
+![uv](https://img.shields.io/badge/uv-lockfile-DE5FE9?logo=uv&logoColor=white)
+![docker](https://img.shields.io/badge/Docker-compose-2496ED?logo=docker&logoColor=white)
+![kubernetes](https://img.shields.io/badge/Amazon_EKS-replicas_2-326CE5?logo=kubernetes&logoColor=white)
+![actions](https://img.shields.io/badge/GitHub_Actions-CI%2FCD-2088FF?logo=githubactions&logoColor=white)
 
 타정 수율 일탈이 감지되면 발생보고서, 근본원인 분석(RCA), 시정·예방조치(CAPA), 유효성 평가, 완료보고서까지 이어지는 업무를 처리하는 API 서버입니다. 보고서 초안은 Agent가 쓰고, 승인은 공정 엔지니어와 품질 담당자가 합니다.
+
+## 한눈에 보기
+
+| | |
+|---|---|
+| 하는 일 | 수율 일탈 감지 → 발생보고서 → RCA → CAPA → 유효성 평가 → 완료보고서 |
+| 서비스 주소 | `https://p8-3.skala-ai.com` (허용된 망에서만 열림) |
+| API 문서 | 로컬 <http://localhost:8000/docs> |
+| 관련 저장소 | [FE](https://github.com/0CreatorCrew/FE) · [AI](https://github.com/0CreatorCrew/AI) |
+| 유료 API | OpenAI (필수). 사이트와 키 설정은 [외부 서비스](#외부-서비스) |
+| 문의 | 이 저장소의 [Issues](https://github.com/0CreatorCrew/BE/issues) |
+
+### 가장 빠른 실행
+
+```bash
+uv sync && cp .env.example .env     # .env에 DB 값과 OPENAI_API_KEY를 넣는다
+docker compose up -d                # PostgreSQL 18
+uv run uvicorn app.main:app --reload
+```
+
+<http://localhost:8000/health>에서 `"database": "ok"`가 보이면 성공입니다. 자세한 순서는 [실행](#실행)에 있습니다.
+
+## 목차
+
+| 순서 | 절 | 내용 |
+|---|---|---|
+| 1 | [실행](#실행) | 설치, 환경변수, DB, 서버, 시연 데이터 |
+| 2 | [시연: 배치 851 일탈부터 종결까지](#시연-배치-851-일탈부터-종결까지) | 배치 851로 감지부터 종결까지 |
+| 3 | [배경](#배경) | 왜 만들었나, 저장소별 역할 |
+| 4 | [Overview](#overview) | 전체 흐름과 용어 |
+| 5 | [Features](#features) | 기능 목록 |
+| 6 | [업무 단계와 권한](#업무-단계와-권한) | 단계별 담당과 상태 |
+| 7 | [Architecture](#architecture) | 계층과 Agent 흐름 |
+| 8 | [Tech Stack](#tech-stack) | 사용 기술 |
+| 9 | [API](#api) | 경로, 공통 규칙, SSE |
+| 10 | [Directory Structure](#directory-structure) | 폴더 구조 |
+| 11 | [DB 관리](#db-관리) | 스키마, 주요 테이블, RDS |
+| 12 | [배포](#배포) | 배포 순서, 확인, 되돌리기 |
+| 13 | [외부 서비스](#외부-서비스) | 유료 API와 사이트 |
+| 14 | [테스트](#테스트) | pytest, 부하 테스트 |
+| 15 | [한계](#한계) | 알려진 한계 |
+| 16 | [참고자료](#참고자료) | 더 읽을 문서 |
+
+<details>
+<summary>하위 절까지 보기</summary>
+
+1. [실행](#실행)
+   - 1-1 [0. 준비](#0-준비)
+   - 1-2 [1. 환경변수](#1-환경변수)
+   - 1-3 [2. DB 띄우기](#2-db-띄우기)
+   - 1-4 [3. 서버 실행](#3-서버-실행)
+   - 1-5 [4. 시연 데이터 적재](#4-시연-데이터-적재)
+   - 1-6 [5. LangSmith 추적 (선택)](#5-langsmith-추적-선택)
+   - 1-7 [로그](#로그)
+2. [시연: 배치 851 일탈부터 종결까지](#시연-배치-851-일탈부터-종결까지)
+   - 2-1 [스크립트로 전체 흐름 확인](#스크립트로-전체-흐름-확인)
+   - 2-2 [스크립트가 실행하는 기능](#스크립트가-실행하는-기능)
+   - 2-3 [스크립트 결과 읽기](#스크립트-결과-읽기)
+   - 2-4 [모델 조합 비교](#모델-조합-비교)
+   - 2-5 [Swagger에서 직접 진행](#swagger에서-직접-진행)
+   - 2-6 [curl로 시연 API만 호출](#curl로-시연-api만-호출)
+   - 2-7 [다시 시작하기](#다시-시작하기)
+   - 2-8 [문제 해결](#문제-해결)
+3. [배경](#배경)
+   - 3-1 [전체 프로젝트에서의 위치](#전체-프로젝트에서의-위치)
+4. [Overview](#overview)
+5. [Features](#features)
+6. [업무 단계와 권한](#업무-단계와-권한)
+7. [Architecture](#architecture)
+8. [Tech Stack](#tech-stack)
+9. [API](#api)
+   - 9-1 [공통 규칙](#공통-규칙)
+   - 9-2 [실시간 (SSE)](#실시간-sse)
+10. [Directory Structure](#directory-structure)
+11. [DB 관리](#db-관리)
+   - 11-1 [주요 테이블](#주요-테이블)
+   - 11-2 [RDS 만들기](#rds-만들기)
+12. [배포](#배포)
+   - 12-1 [배포 순서](#배포-순서)
+   - 12-2 [접속과 확인](#접속과-확인)
+   - 12-3 [되돌리기](#되돌리기)
+   - 12-4 [RDS 접속](#rds-접속)
+13. [외부 서비스](#외부-서비스)
+14. [테스트](#테스트)
+   - 14-1 [부하 테스트 (k6)](#부하-테스트-k6)
+15. [한계](#한계)
+16. [참고자료](#참고자료)
+
+</details>
 
 ## 실행
 
@@ -512,7 +607,7 @@ docs/API.md              # API별 동작
 scripts/demo_scenario.py # 시연 순서 자동 실행 (--server-log: 모델 지표)
 scripts/compare_models.py # 모델 조합 비교 (metrics.json)
 k8s/                     # 배포 매니페스트
-tests/                   # 단위·Agent·통계·벡터 검색·DB 통합 테스트, load/ (k6 부하 테스트)
+tests/                   # 단위·Agent·통계·벡터 검색·DB 통합 테스트
 compose.yaml             # 로컬 postgres:18, seed
 Dockerfile
 openapi.json
@@ -572,6 +667,72 @@ psql -X -q -f dump.sql
 
 DB 스키마는 자동으로 바뀌지 않습니다. 스키마가 바뀐 변경은 배포에 맞춰 [RDS를 다시 만듭니다](#rds-만들기).
 
+### 배포 순서
+
+1. 기능 PR을 `develop`에 합칩니다. 모든 PR은 CI(ruff, 포맷, pytest)를 거칩니다.
+2. `develop` → `main` PR을 올립니다. 제목은 `[Release] vX.Y.Z`이고 **Create a merge commit**으로 합칩니다.
+3. `main`에 push되면 [deploy.yml](.github/workflows/deploy.yml)이 실행됩니다.
+   1. 이미지 빌드 후 ECR에 push (꼬리표 `backend-<커밋 SHA>`)
+   2. [k8s/render_backend.py](k8s/render_backend.py)가 `k8s/backend.yaml`에 이미지 주소를 채워 `kubectl apply`
+   3. Pod가 하나씩 교체될 때까지 대기 (최대 600초)
+4. GitHub Actions의 `Deploy` 실행에서 마지막 단계(배포 뒤 상태 보기)의 출력으로 결과를 확인합니다.
+
+`deploy.yml`은 자체 실행기(`runs-on: self-hosted`)에서 돕니다. 클러스터에 접속할 수 있는 망 안의 컴퓨터에 Docker·AWS CLI·kubectl·Python 3을 설치하고, 저장소 Settings → Actions → Runners의 안내대로 등록한 뒤 `./run.sh`로 켜 둡니다. 실행기가 꺼져 있으면 배포는 대기하다가 켜면 이어서 실행됩니다.
+
+### 접속과 확인
+
+클러스터는 EKS `skala-pg`의 네임스페이스 `p8-3`, 주소는 `https://p8-3.skala-ai.com`입니다 (허용된 망에서만 열립니다). `kubectl`은 클러스터 운영 포털에서 받은 접속 파일로 씁니다.
+
+```bash
+export KUBECONFIG=<받은 접속 파일 경로>
+
+kubectl -n p8-3 get pods -l app=backend                      # 2개 모두 2/2 Running
+curl -s https://p8-3.skala-ai.com/health                     # "database":"ok"
+kubectl -n p8-3 logs deploy/backend -c backend --tail=100    # 로그
+kubectl -n p8-3 port-forward svc/backend 8080:80             # Swagger: http://localhost:8080/docs
+```
+
+- Pod에는 컨테이너가 2개 있습니다: `backend`(API 서버), `logship`(로그를 Loki로 전달). 로그는 Grafana(`https://p8-3.skala-ai.com/grafana`)에서 `{job="backend"}`로 검색합니다.
+- 배포된 Swagger에서 부르는 API는 배포 DB를 실제로 바꿉니다.
+- `Dockerfile`의 `CMD`를 바꾸면 `k8s/backend.yaml`의 `command`도 같이 바꿉니다.
+
+### 되돌리기
+
+```bash
+kubectl -n p8-3 rollout undo deployment/backend
+kubectl -n p8-3 rollout status deployment/backend --timeout=300s
+```
+
+그다음 원인이 된 커밋을 `develop`에서 되돌리고 다시 릴리스합니다. 그대로 두면 다음 배포가 같은 변경을 다시 적용합니다.
+
+### RDS 접속
+
+RDS는 클러스터 안에서만 접속됩니다. [RDS 만들기](#rds-만들기)의 `psql` 명령을 로컬에서 실행하려면 중계 Pod를 거칩니다. 이때 [RDS 만들기](#rds-만들기)의 첫 줄(`export PGHOST=<endpoint> …`) 대신 아래 3번의 값을 씁니다.
+
+```bash
+# 1. 중계 Pod
+kubectl -n p8-3 run pg-tunnel --image=alpine/socat --restart=Never -- \
+  tcp-listen:5432,fork,reuseaddr tcp-connect:<endpoint>:5432
+# 2. 로컬 15432 → 중계 Pod (이 터미널은 열어 둔다)
+kubectl -n p8-3 port-forward pod/pg-tunnel 15432:5432
+# 3. 다른 터미널에서 접속 값을 넣고 psql 작업
+export PGHOST=localhost PGPORT=15432 PGDATABASE=<db> PGUSER=<user> PGSSLMODE=require
+# 4. 끝나면 중계 Pod를 지운다 (터미널을 닫아도 Pod는 남는다)
+kubectl -n p8-3 delete pod pg-tunnel
+```
+
+## 외부 서비스
+
+| 서비스 | 용도 | 과금 | 사이트 |
+|---|---|---|---|
+| OpenAI API | Agent의 LLM (RCA·CAPA·물어보기) | 유료 (토큰 사용량) | <https://platform.openai.com> |
+| Qdrant Cloud | KGMP·SOP·논문 벡터 검색 | 요금제에 따라 다름 | <https://cloud.qdrant.io> |
+| LangSmith (선택) | Agent 실행 추적 | 요금제에 따라 다름 | <https://smith.langchain.com> |
+| Hugging Face Hub | 임베딩 모델(`intfloat/multilingual-e5-small`) 내려받기 | 무료 | <https://huggingface.co/intfloat/multilingual-e5-small> |
+| AWS (EKS·ECR·RDS) | 배포 환경 | 유료 | <https://aws.amazon.com> |
+
+설정 방법은 [실행 1. 환경변수](#1-환경변수)를 따릅니다.
+
 ## 테스트
 
 ```bash
@@ -582,13 +743,13 @@ uv run ruff format .
 
 ### 부하 테스트 (k6)
 
-`tests/load/tc04.js`는 동시 사용자 50명이 화면별 API를 30회씩 조회해 응답 시간 P95가 3초 이하인지 봅니다. 조회만 하고 LLM은 쓰지 않으며, 약 3분 걸립니다.
+`report/tc04.js`는 동시 사용자 50명이 화면별 API를 30회씩 조회해 응답 시간 P95가 3초 이하인지 봅니다. 조회만 하고 LLM은 쓰지 않으며, 약 3분 걸립니다.
 
 [실행 2](#2-db-띄우기)·[실행 4](#4-시연-데이터-적재)를 마치고 서버를 띄운 뒤 실행합니다. k6는 설치하지 않고 Docker로 돌립니다.
 
 ```bash
 PRO_PW=<pro 비밀번호> QA_PW=<qa 비밀번호> \
-  docker run --rm -i -e PRO_PW -e QA_PW grafana/k6 run - < tests/load/tc04.js
+  docker run --rm -i -e PRO_PW -e QA_PW grafana/k6 run - < report/tc04.js
 # 사용자 수·서버: -e VUS=2 -e BASE_URL=http://host.docker.internal:8010
 ```
 
