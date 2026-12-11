@@ -47,7 +47,7 @@ uv add <pkg> / uv add --dev <pkg>        # 의존성 추가
 | ruff              | 0.17 (dev)         | black/isort/flake8 대체                                     |
 | langgraph         | 1.2                | 에이전트 그래프. checkpointer/store로 대화 메모리             |
 | langchain-core    | 1.8                | 메시지 타입(`HumanMessage`, `AIMessage` …), `RunnableConfig` |
-| langchain-openai  | 1.8                | `ChatOpenAI` — 직접 생성 금지, `get_model()` 사용             |
+| langchain-openai  | 1.8                | `ChatOpenAI` — 직접 생성 금지, `get_model(ModelSpec)` 사용 (`reasoning_effort`·`max_retries`) |
 | PostgreSQL        | 18 (로컬 Docker) / RDS | 스키마 정본 `data/schema.sql`                               |
 | SQLAlchemy        | 2.1 (`[asyncio]`)  | async API(`AsyncSession`, `async_sessionmaker`), 2.0 스타일 `select()` |
 | psycopg           | 3.3 (`[binary]`)   | 유일한 PostgreSQL 드라이버 (`postgresql+psycopg`). `asyncpg` 금지 |
@@ -77,8 +77,8 @@ app/
 │   ├── timezone.py      # KST, to_kst()·to_naive_kst()
 │   ├── logging_config.py # 로깅 설정, log context(bind_log_context), text/json 포맷터
 │   ├── tracing.py       # LangSmith Client 홀더(tracing) — 실행마다 LangChainTracer 생성
-│   ├── llm_models.py    # LLM 모델 이름 enum (OpenAIModelName)
-│   ├── llm.py           # get_model() — LangChain chat model 팩토리
+│   ├── llm_models.py    # LLM 모델 이름 enum, 작업 ModelTask·등급 ModelTier·TASK_TIERS, ModelSpec, ModelPrice
+│   ├── llm.py           # get_model(ModelSpec | 모델 이름) — LangChain chat model 팩토리 (프로필별 캐시)
 │   ├── embeddings.py    # get_embedder() — 쿼리 임베딩 (onnxruntime CPU, e5 접두사)
 │   ├── batch_variables.py # 배치 비교 변수 카탈로그 (열 이름 → 화면 이름·단위·6M·출처)
 │   └── stats/           # 공용 통계 분석 (순수 계산, I/O 없음) — 아래 "Statistics" 참고
@@ -131,7 +131,8 @@ app/
 │   └── {domain}_service.py
 ├── agents/              # [Agent] LangGraph 그래프와 실행 인프라
 │   ├── registry.py      # AgentRegistry + agent_registry (에이전트 등록 위치)
-│   ├── callbacks.py     # AgentRunLogger — 실행 1건의 LLM 호출·토큰·툴 호출 집계 (내용 X)
+│   ├── callbacks.py     # AgentRunLogger — 실행 1건의 LLM 호출·토큰·툴 호출 집계 (내용 X), 모델별 토큰·추정 비용·작업별 지표
+│   ├── model_routing.py # task_model()·task_config() — 작업별 모델 선택 + `task:` tag (LLM을 부르는 노드 공용)
 │   ├── lazy.py          # LazyLoadingAgent (async 초기화가 필요한 에이전트용)
 │   ├── memory.py        # checkpointer / store 생성 (memory | postgres — 풀 1개, `agent_memory` 스키마)
 │   ├── messages.py      # LangChain 메시지 ↔ ChatMessage 변환, 툴 루프 정리(answered_messages·tool_call_log)
@@ -221,6 +222,7 @@ tests/
 ├── test_incident_draft.py # 발생보고서 초안 문장 (DB 불필요)
 ├── test_demo_source.py  # 시연 trace 일시 이동 — 타정 종료 = 적재 시각, 간격·값·IPC 상세, 비교시험 (DB 불필요)
 ├── test_errors.py       # 오류 응답 본문 (DB 불필요)
+├── test_model_metrics.py # 모델 조합 비교 지표 — 서버 JSON 로그 → metrics.json → 조합 판정 (DB 불필요)
 ├── test_response_time.py # 응답 시각 +09:00, CustomModel 누락 검사 (DB 불필요)
 ├── test_notification_text.py # 알림 제목·요약·부족분(%p), SSE id 줄 (DB 불필요)
 ├── test_report_workflow.py # 보고서 상태 전이·권한·문서 상태 문구 (DB 불필요)
@@ -306,8 +308,10 @@ POST /api/v1/agents/{agent_id}/invoke | /stream
   → agents/registry.py          (agent_id → 컴파일된 그래프)
   → graph.ainvoke / astream(stream_mode=["updates", "messages", "custom"])
 ```
-- `RunnableConfig.configurable`에 `thread_id`, `user_id`, `model`이 들어간다 (`agent_config`에서 이 키는 예약어 → 422).
-- 그래프 안에서 모델은 `get_model(config["configurable"]["model"])`로 얻는다.
+- `RunnableConfig.configurable`에 `thread_id`, `user_id`, `model`(기본 모델), `models`(작업 → 모델 프로필 표)가 들어간다
+  (`agent_config`에서 이 키는 예약어 → 422).
+- 그래프 안에서 모델은 `task_model(factory, config, ModelTask.X)`로 얻고 `ainvoke(..., task_config(config, ModelTask.X))`로
+  부른다 (`app/agents/model_routing.py`, 아래 "LLM"). 작업이 없는 간단한 그래프는 `get_model(config["configurable"]["model"])`.
 - SSE: `data: {"type": "message"|"token"|"error", "content": ...}` 줄들, 마지막은 `data: [DONE]`.
 - 에이전트/agent_config 검증은 스트림 시작 **전에** 끝나므로 404/422는 일반 JSON 에러로 응답된다.
 
@@ -341,9 +345,37 @@ chatbot = builder.compile()
 - `get_model(model_name)`만 사용한다 (`@cache`로 모델 인스턴스 재사용). `ChatOpenAI(...)`를 직접 만들지 않는다.
 - API 키는 `Settings`에서 명시적으로 넘긴다. pydantic-settings는 `.env`를 `os.environ`에 넣지 않으므로
   LangChain의 환경변수 자동 탐색에 기대지 않는다.
-- **모델은 서버가 정한다.** 모든 실행이 `settings.DEFAULT_MODEL`을 쓴다. 요청 본문에 `model` 칸을 만들지 않고(보내면 무시),
-  `agent_config`의 `model`은 예약어라 422다. `tests/test_agents.py::test_no_request_body_accepts_model`이 검사한다.
+- **모델은 서버가 정한다.** 요청 본문에 `model` 칸을 만들지 않고(보내면 무시), `agent_config`의 `model`·`models`는
+  예약어라 422다. `tests/test_agents.py::test_no_request_body_accepts_model`이 검사한다.
 - 허용 모델은 `settings.available_models` (키가 설정된 프로바이더만). 아니면 `get_model()`이 `ModelNotAvailableError`.
+
+#### 작업별 모델 (이슈 #71) — `app/core/llm_models.py`, `app/agents/model_routing.py`
+LLM을 부르는 곳마다 작업(`ModelTask`)이 있고, 작업은 등급(`ModelTier`, `TASK_TIERS`)에 묶인다. 등급별 모델은 설정이 정한다.
+업무 난이도·응답 속도·도구 호출 정확도·비용 중 무엇을 우선하는지가 등급이다.
+
+| 등급 | 작업 (`ModelTask` 값) | 우선 |
+|---|---|---|
+| `light` | `chat.understand`, `chat.compact` | 속도·비용 (TTFT 앞 분류, `done` 뒤 요약) |
+| `standard` | `chat.respond`, `rca.consolidate` | 균형 |
+| `tool` | `chat.agent`, `rca.five_why.investigate`, `rca.five_why.conclude`, `capa.write.research`, `capa.write.draft` | 도구 호출 정확도 (`verify_chain`·`chunk_id` 인용 검증) |
+| `heavy` | `rca.hypothesize`, `rca.prioritize`, `rca.draft` | 품질 (가설·판정·보고서 서술) |
+
+- 설정: `MODEL_{LIGHT,STANDARD,TOOL,HEAVY}`(비우면 `DEFAULT_MODEL`), `MODEL_*_REASONING_EFFORT`,
+  `MODEL_TASK_OVERRIDES`(JSON, 작업 하나만 다른 모델 — effort는 그 등급 값), `LLM_MAX_RETRIES`.
+  모두 비우면 모든 작업이 `DEFAULT_MODEL` (기존 동작). `Settings.model_routes`가 작업 → `ModelSpec`(모델 + effort) 표다.
+- 잘못된 설정(없는 모델·작업 이름·effort, 키가 없는 모델로 라우팅)은 `Settings` 검증에서 **기동 실패**한다.
+  실행 중에 조용히 `DEFAULT_MODEL`로 바꾸지 않는다.
+- `AgentService._build_run`이 표를 `configurable["models"]`(JSON 값 — checkpoint 메타데이터에 안전)에 넣고,
+  LangSmith metadata에 `models`(등급 → `모델/effort`)·`model_overrides`를 남긴다.
+- 노드 규칙: `task_model(factory, config, ModelTask.X)` + `ainvoke(..., task_config(config, ModelTask.X[, SKIP_STREAM_TAG]))`.
+  `task_config`가 붙인 `task:<작업>` tag로 LangSmith에서 작업별로 거르고, `AgentRunLogger`가 작업별로 집계한다.
+  노드 안에 `task`라는 다른 지역 변수(프롬프트 등)가 흔하므로 작업 변수는 `model_task`로 쓴다.
+- `get_model(spec)`은 `(모델, effort)` 단위로 캐시한다. 그래프 factory 타입은 `ModelFactory = Callable[[ModelSpec], BaseChatModel]`
+  (테스트 대본 모델은 `lambda _spec: model`).
+- 새 LLM 호출을 추가하면 `ModelTask`에 값을 넣고 `TASK_TIERS`에 등급을 정한다 (`tests/test_llm.py::test_every_task_has_a_tier`).
+  노드가 자기 작업의 모델을 요청하는지는 `tests/agents/routing.RoutingProbe`로 검사한다 (작업마다 다른 프로필 12개).
+- 기본 배정은 측정으로 정한다: `scripts/demo_scenario.py --server-log … --label …` → `metrics.json` →
+  `scripts/compare_models.py` (README "모델 조합 비교"). 지표 계산은 `scripts/model_metrics.py`(`tests/test_model_metrics.py`).
 - 프로바이더 추가: `llm_models.py`에 enum 추가 → `AllModelEnum`에 union → `config.py`에 키·`available_models` 분기 →
   `llm.py`에 생성 분기 → `.env.example`.
 
@@ -1049,7 +1081,14 @@ SSE는 HTTP 표현 형식이라 **api 레이어에서만** 만든다. 레이어�
 ### 에이전트 실행 로그
 - 실행 1건당 `agent run finished` 1줄 (`app.services.agent_service`):
   `mode`(invoke/stream), `status`(ok/interrupted/error/cancelled), `model`, `duration_ms`,
-  `llm_calls`, `input_tokens`, `output_tokens`, `tool_calls`, `tool_errors`, `error_type` + context(`request_id`, `agent_id`, `thread_id`, `run_id`).
+  `llm_calls`, `input_tokens`, `output_tokens`, `cached_input_tokens`, `tool_calls`, `tool_errors`, `error_type`
+  + context(`request_id`, `agent_id`, `thread_id`, `run_id`).
+- 모델 선택 지표 (이슈 #71): `models`(응답의 모델 이름), `tokens_by_model`(모델 → input·output·cached),
+  `cost_usd`(단가 `MODEL_PRICING` × 토큰, 반올림 없음 — 단가 없는 모델이 섞이면 null),
+  `tasks`(`task:` tag → calls·duration_ms·토큰, tag 없는 호출은 `-`), `structured_errors`(작업 → 구조화 출력 파싱 실패 수).
+- `tool_errors`는 예외로 끝난 툴과 `handle_tool_error=True`로 처리된 `ToolException`(결과 `status="error"`)을 모두 센다.
+- RCA 5 Why는 가설마다 `five why verified`(INFO) 1줄 — `cited`·`accepted`·`downgraded`(근거 인정률), `confirmed_whys`,
+  `verdict`, `category_6m`. CAPA는 기존 `capa draft rejected`. 개수만 남기고 내용은 남기지 않는다.
 - 집계는 `AgentRunLogger` 콜백이 한다. 툴은 `tool finished`(DEBUG) / `tool failed`(WARNING)로 **이름과 소요 시간만**.
 - **메시지 내용(사용자 입력, LLM 응답, 툴 인자/결과)은 절대 로그에 남기지 않는다.** `tests/test_agent_logging.py`가 검사한다.
 - LLM 트레이싱은 아래 "Tracing — LangSmith" 참고. 로그의 `run_id`가 LangSmith 루트 run id와 같다.
@@ -1541,6 +1580,7 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | `pip install`, `requirements.txt` 생성 | uv 환경과 어긋남, lock 불일치 | `uv add` + `uv.lock` 커밋 |
 | `.env` 커밋, `.env.example` 미동기화 | 비밀값 유출 / 다른 개발자 실행 실패 | `.env`는 gitignore, 키 추가 시 `.env.example` 갱신 |
 | `ChatOpenAI(...)` 등 chat model을 에이전트/서비스에서 직접 생성 | 키 주입·허용 모델 검증·캐시 우회 | `app.core.llm.get_model()` |
+| 노드에서 `config["configurable"]["model"]`로 모델을 얻거나 `task:` tag 없이 LLM 호출 | 작업별 모델 설정이 무시되고 작업별 지표에서 빠짐 | `task_model()` + `task_config()` (`app/agents/model_routing.py`) |
 | api 레이어에서 `app.agents` import, 그래프 직접 호출 | 레이어 건너뛰기 | `AgentServiceDep`로 services를 통해 호출 |
 | 에이전트 그래프를 `compile(checkpointer=...)`로 개별 메모리와 묶기 | lifespan의 공용 checkpointer/store(Postgres)와 분리됨 | `compile()`만 하고 메모리는 lifespan 주입에 맡김 (테스트 제외) |
 | ORM `Base.metadata.create_all()`로 테이블 생성 | `data/schema.sql`(정본)과 어긋남, 코멘트에만 있던 제약 누락 | `schema.sql` 적용 (compose / `psql -f`) |
@@ -1643,7 +1683,9 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | 보고서 상태 전이 규칙                        | `report_workflow.EDIT_STEPS` / `APPROVE_STEPS` |
 | 스트리밍 라우트의 DB 세션                   | `FunctionDbSessionDep` (`scope="function"`) |
 | 새 에이전트 추가                        | `app/agents/{name}.py` → `agent_registry.register(...)` |
-| 에이전트에서 LLM 사용                   | `get_model(config["configurable"]["model"])`        |
+| 에이전트에서 LLM 사용                   | `task_model(factory, config, ModelTask.X)` + `task_config(config, ModelTask.X)` (작업 없는 그래프는 `get_model(config["configurable"]["model"])`) |
+| 작업별 모델 바꾸기                       | `.env`의 `MODEL_{LIGHT,STANDARD,TOOL,HEAVY}`(+`_REASONING_EFFORT`)·`MODEL_TASK_OVERRIDES` |
+| 모델 조합 비교                          | `demo_scenario.py --server-log … --label …` → `compare_models.py` |
 | 에이전트 대화 메모리                     | lifespan이 주입하는 checkpointer/store (`AGENT_MEMORY_BACKEND`: memory / postgres), 읽기는 `AgentService.get_state` |
 | HTTP 테스트 클라이언트                  | `httpx.AsyncClient` + `ASGITransport` + `@pytest.mark.anyio` |
 | 테스트에서 의존성 교체                  | `app.dependency_overrides[dep] = fake`              |
