@@ -572,6 +572,178 @@ psql -X -q -f dump.sql
 
 DB 스키마는 자동으로 바뀌지 않습니다. 스키마가 바뀐 변경은 배포에 맞춰 [RDS를 다시 만듭니다](#rds-만들기).
 
+### 배포 환경
+
+| 항목 | 내용 |
+|---|---|
+| 클러스터 | EKS `skala-pg` (ap-northeast-2), 네임스페이스 `p8-3` |
+| 주소 | `https://p8-3.skala-ai.com`. 허용된 망에서만 열립니다. `/api`·`/health`는 백엔드로, 나머지는 프런트엔드로 갑니다 (Ingress는 FE 저장소의 `k8s/ingress.yaml`) |
+| 이미지 | ECR `teams/p8-3/app`, 꼬리표 `backend-<커밋 SHA>` |
+| AWS 인증 | GitHub OIDC로 IAM 역할을 빌립니다. 저장소에 AWS 키를 두지 않습니다 |
+| DB | RDS(PostgreSQL). 클러스터 안에서만 접속됩니다 ([RDS 접속](#rds-접속)) |
+| Pod 구성 | 컨테이너 2개: `backend`(API 서버), `logship`(로그 전달) |
+
+### 워크플로
+
+| 파일 | 실행 시점 | 하는 일 |
+|---|---|---|
+| [ci.yml](.github/workflows/ci.yml) | 모든 PR, `develop`·`release`·`main` push | ruff, 포맷 검사, pytest |
+| [release-source-check.yml](.github/workflows/release-source-check.yml) | `release`·`main`으로 가는 PR | `develop`에서 올린 PR만 통과 |
+| [secret-scan.yml](.github/workflows/secret-scan.yml) | 모든 push, PR | 소스와 Git 이력에 비밀값이 있는지 검사 |
+| [deploy.yml](.github/workflows/deploy.yml) | `main` push | 이미지 빌드 → ECR → EKS 적용 |
+| `create-jira-issue.yml`·`sync-jira-issue.yml`·`link-pr-issue.yml` | 이슈를 열거나 고치거나 닫을 때, PR을 열 때 | 이슈를 Jira에 등록하고 PR과 연결. Jira를 부르는 두 워크플로는 저장소 Secret `JIRA_USER_EMAIL`·`JIRA_API_TOKEN`을 씁니다 |
+
+`deploy.yml`은 아래 순서로 실행됩니다.
+
+1. [k8s/render_backend.py](k8s/render_backend.py)로 `k8s/backend.yaml`에 빠진 값이 없는지 확인
+2. AWS 역할을 빌려 ECR에 로그인
+3. 이미지 빌드 후 push (같은 커밋의 이미지가 이미 있으면 그대로 사용)
+4. `render_backend.py`가 `backend.yaml`에 이미지 주소를 채우고 `kubectl apply`
+5. `kubectl rollout status`로 교체가 끝날 때까지 대기 (최대 600초)
+6. 성공·실패와 관계없이 Pod 상태와 최근 사건 출력
+
+`k8s/backend.yaml`은 이미지 자리가 비어 있어 그대로 `kubectl apply` 하지 않습니다.
+
+### 배포 순서
+
+1. 기능 PR을 `develop`에 합칩니다.
+2. `develop` → `main` PR을 올립니다. 제목은 `[Release] vX.Y.Z`입니다.
+3. **Create a merge commit**으로 합칩니다. Squash로 합치면 `main`과 `develop`의 이력이 갈라져 다음 릴리스 PR에서 충돌이 납니다.
+4. `main`에 push되면 `deploy.yml`이 실행됩니다.
+
+릴리스 PR에서 충돌이 나면 `main`을 `develop`에 병합하는 PR을 먼저 합친 뒤 릴리스 PR을 다시 올립니다.
+
+### 자체 실행기
+
+`deploy.yml`은 GitHub이 제공하는 실행기가 아니라 자체 실행기(`runs-on: self-hosted`)에서 돕니다. 클러스터에 접속할 수 있는 망 안의 컴퓨터여야 합니다.
+
+| 항목 | 내용 |
+|---|---|
+| 필요한 도구 | Docker(`linux/amd64` 빌드), AWS CLI, kubectl, Python 3 |
+| 등록 | 저장소 Settings → Actions → Runners → New self-hosted runner의 안내를 따릅니다 |
+| 실행 | 실행기 폴더에서 `./run.sh`. 컴퓨터를 다시 켜면 직접 다시 실행합니다 |
+| 꺼져 있을 때 | 배포 작업이 대기(Queued) 상태로 남고, 실행기를 켜면 이어서 실행됩니다. 24시간 넘게 대기하면 GitHub이 실패로 처리하므로 그때는 다시 실행(Re-run)합니다 |
+| 주의 | 등록 토큰과 실행기 폴더의 `.credentials`·`.runner` 파일은 공유하지 않습니다. 공개 저장소이므로 외부 기여자 PR의 워크플로 실행 승인(Approve and run)은 내용을 확인한 뒤에만 누릅니다 |
+
+### kubectl 접속
+
+아래 절의 `kubectl` 명령은 팀 네임스페이스 계정으로 실행합니다. 배포 워크플로가 쓰는 IAM 역할과는 다른 계정입니다.
+
+- 접속 파일(kubeconfig)은 클러스터 운영 포털에서 받습니다. 안에 든 Token은 주기적으로 바뀌므로 `Unauthorized`가 나오면 다시 받습니다.
+- 이 계정은 `p8-3` 네임스페이스 안에서만 동작합니다.
+- 접속 파일과 Token은 저장소·메신저에 올리지 않습니다.
+
+```bash
+export KUBECONFIG=<받은 접속 파일 경로>
+kubectl -n p8-3 get pods
+```
+
+### 배포 확인
+
+GitHub Actions의 `Deploy` 실행에서 마지막 단계(배포 뒤 상태 보기)의 출력을 봅니다. 직접 확인할 때는 다음과 같습니다.
+
+```bash
+kubectl -n p8-3 rollout status deployment/backend
+kubectl -n p8-3 get pods -l app=backend       # 2개 모두 2/2 Running
+curl -s https://p8-3.skala-ai.com/health      # "database":"ok"
+```
+
+배포된 서버의 Swagger는 Ingress에 연결되어 있지 않아 port-forward로 엽니다. `APP_ENV`가 `prod`이면 `/docs`가 꺼집니다. 여기서 부르는 API는 배포 DB를 실제로 바꿉니다.
+
+```bash
+kubectl -n p8-3 port-forward svc/backend 8080:80    # http://localhost:8080/docs
+```
+
+### 되돌리기
+
+```bash
+kubectl -n p8-3 rollout undo deployment/backend
+kubectl -n p8-3 rollout status deployment/backend --timeout=300s
+```
+
+- 직전 Pod 정의(이미지·실행 명령)로 돌아갑니다. ConfigMap과 DB 스키마는 되돌아가지 않습니다.
+- 그다음 원인이 된 커밋을 `develop`에서 되돌리고 다시 릴리스합니다. 그대로 두면 다음 배포가 같은 변경을 다시 적용합니다.
+
+### 로그와 모니터링
+
+```bash
+kubectl -n p8-3 logs deploy/backend -c backend --tail=100
+```
+
+- `backend` 컨테이너는 로그를 화면(`kubectl logs`)과 `/logs/app.log` 양쪽에 씁니다. `logship`(fluent-bit)이 그 파일을 읽어 같은 네임스페이스의 Loki(`loki:3100`)로 보냅니다. 설정은 `k8s/backend.yaml`의 ConfigMap `logship-config`입니다.
+- Loki·Prometheus·Grafana는 같은 네임스페이스에 따로 올려 두었고, 그 매니페스트는 이 저장소에 없습니다. Grafana는 별도 Ingress `grafana`가 여는 `https://p8-3.skala-ai.com/grafana`에서 봅니다.
+- Grafana에서 `{job="backend"}`로 로그를 검색합니다. 5xx 응답이나 ERROR 로그가 생기면 Slack으로 알림이 갑니다.
+- `Dockerfile`의 `CMD`를 바꾸면 `k8s/backend.yaml`의 `command`도 같이 바꿉니다. 배포 환경은 `command`가 `CMD`를 대신합니다.
+
+### RDS 접속
+
+RDS는 클러스터 안에서만 접속됩니다. [RDS 만들기](#rds-만들기)의 `psql` 명령을 로컬에서 실행하려면 클러스터 안에 중계 Pod를 띄우고 port-forward로 연결합니다.
+
+```bash
+# 1. 중계 Pod
+kubectl -n p8-3 run pg-tunnel --image=alpine/socat --restart=Never -- \
+  tcp-listen:5432,fork,reuseaddr tcp-connect:<endpoint>:5432
+# 2. 로컬 15432 → 중계 Pod (이 터미널은 열어 둔다)
+kubectl -n p8-3 port-forward pod/pg-tunnel 15432:5432
+```
+
+다른 터미널에서 접속 값을 넣고 작업합니다. [RDS 만들기](#rds-만들기)의 첫 줄(`export PGHOST=<endpoint> …`)은 건너뛰고 아래 줄을 대신 씁니다. 비밀번호는 `psql`이 물을 때 입력합니다.
+
+```bash
+# 3. 접속 값 (중계 Pod를 거치므로 호스트는 localhost)
+export PGHOST=localhost PGPORT=15432 PGDATABASE=<db> PGUSER=<user> PGSSLMODE=require
+# 4. 여기서 psql 작업을 한다
+psql -X -c 'select 1'
+# 5. 끝나면 중계 Pod를 지운다 (터미널을 닫아도 Pod는 남는다)
+kubectl -n p8-3 delete pod pg-tunnel
+```
+
+### 비밀값
+
+비밀값은 저장소·이미지·ConfigMap에 넣지 않고 K8s Secret에만 둡니다.
+
+| Secret | 키 | 만드는 곳 |
+|---|---|---|
+| `rds-credentials` | `PGPASSWORD` | 클러스터 운영 측에서 제공 |
+| `app-secrets` | `OPENAI_API_KEY`, `QDRANT_URL`, `QDRANT_API_KEY`, `LANGSMITH_API_KEY`, `SESSION_SECRET` | 팀이 한 번 만듭니다 |
+
+```bash
+# 위 키 5개를 KEY=값 형식으로 적은 파일에서 만든다. 파일은 만든 뒤 지우고, 저장소에 올리지 않는다.
+kubectl -n p8-3 create secret generic app-secrets --from-env-file=<파일>
+```
+
+- 배포 환경은 `app-secrets`에 키 5개가 모두 있어야 Pod가 뜹니다 (LangSmith 키 포함).
+- 파일에는 값을 따옴표 없이 적습니다. `--from-env-file`은 따옴표를 값의 일부로 읽습니다.
+- 이미 있는 Secret을 바꿀 때는 아래처럼 덮어쓰고, Pod를 다시 띄워야 새 값을 읽습니다.
+
+```bash
+kubectl -n p8-3 create secret generic app-secrets --from-env-file=<파일> --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n p8-3 rollout restart deployment/backend
+```
+
+### 다른 환경으로 옮길 때 바꿀 곳
+
+| 파일 | 바꿀 값 |
+|---|---|
+| `.github/workflows/deploy.yml` | IAM 역할(`role-to-assume`), 리전, 클러스터 이름, ECR 경로, 네임스페이스, 노드 CPU 종류(`PLATFORM`) |
+| `k8s/backend.yaml` | 네임스페이스, ConfigMap의 `POSTGRES_*`·`APP_ENV`·`LANGSMITH_PROJECT`, `logship-config`의 Loki 주소, 자원 요청·상한 |
+| FE 저장소 `k8s/ingress.yaml` | 도메인, 접속을 허용할 IP 대역, `ingressClassName`, TLS Secret 이름 |
+
+## 외부 서비스
+
+서버가 쓰는 외부 서비스입니다. 키는 로컬에서는 `.env`, 배포 환경에서는 Secret `app-secrets`에 넣습니다. 저장소에는 키가 없습니다.
+
+| 서비스 | 용도 | 과금 | 사이트 | 설정 키 |
+|---|---|---|---|---|
+| OpenAI API | Agent의 LLM (RCA·CAPA·물어보기) | 유료 (토큰 사용량) | <https://platform.openai.com> | `OPENAI_API_KEY` |
+| Qdrant Cloud | KGMP·SOP·논문 벡터 검색 (읽기 전용 키) | 요금제에 따라 다름 | <https://cloud.qdrant.io> | `QDRANT_URL`, `QDRANT_API_KEY` |
+| LangSmith (선택) | Agent 실행 추적 | 요금제에 따라 다름 | <https://smith.langchain.com> | `LANGSMITH_API_KEY` |
+| Hugging Face Hub | 임베딩 모델(`intfloat/multilingual-e5-small`)을 이미지 빌드 때 내려받음 | 무료, 키 없음 | <https://huggingface.co/intfloat/multilingual-e5-small> | 없음 |
+| AWS (EKS·ECR·RDS) | 배포 환경 | 유료 | <https://aws.amazon.com> | 없음 (OIDC) |
+| Jira | 이슈 연동 (개발 절차용, 서버 동작과 무관) | 요금제에 따라 다름 | <https://www.atlassian.com/software/jira> | 저장소 Secret `JIRA_USER_EMAIL`, `JIRA_API_TOKEN` |
+
+모델별 추정 단가는 `.env.example`의 `MODEL_PRICING`에 있습니다.
+
 ## 테스트
 
 ```bash
