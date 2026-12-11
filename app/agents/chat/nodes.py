@@ -81,6 +81,7 @@ BATCHLESS_TOOLS = {
     "search_sop",
     "get_past_cases",
     "get_incident_status",
+    "find_similar_cases",
     "get_my_tasks",
 }
 """배치 데이터 없이 쓸 수 있는 툴."""
@@ -108,6 +109,7 @@ TOOL_STATUS: dict[str, str] = {
     "search_regulation": "규정 문서를 찾고 있어요",
     "search_sop": "SOP를 찾고 있어요",
     "get_past_cases": "지난 사건의 원인과 CAPA를 찾고 있어요",
+    "find_similar_cases": "원인이 비슷한 사건을 찾고 있어요",
     "get_incident_status": "사건 진행 상황을 확인하고 있어요",
     "get_my_tasks": "처리할 보고서를 확인하고 있어요",
 }
@@ -167,7 +169,26 @@ def _missing_issue(tool: str, entries: list[dict[str, Any]]) -> list[ChatIssue]:
     ]
 
 
-def _no_cases_issue(body: dict[str, Any]) -> ChatIssue:
+SIMILAR_REASONS: dict[str, str] = {
+    "no_base_case": "{batch} 사건 기록이 없어 원인이 비슷한 사건을 찾을 수 없습니다.",
+    "no_base_cause": "{batch} 사건의 원인이 아직 나오지 않아 비슷한 사건을 찾을 수 없습니다.",
+    "no_match": "원인이 비슷한 사건 기록이 없습니다.",
+}
+"""`find_similar_cases`의 `reason` → 결과 없음(`no_cases`) 문구."""
+
+
+def _no_similar_issue(body: dict[str, Any]) -> ChatIssue:
+    batch = body.get("base_batch_no")
+    message = SIMILAR_REASONS[body["reason"]].format(batch=f"{batch}번 배치의" if batch else "기준")
+    return ChatIssue(
+        kind="no_cases",
+        message=message,
+        batches=[batch] if batch else [],
+        tool="find_similar_cases",
+    )
+
+
+def _no_cases_issue(tool: str, body: dict[str, Any]) -> ChatIssue:
     missing = [str(b) for b in body.get("not_found") or []]
     if missing:
         message = f"{', '.join(missing)}번 배치의 사건 기록이 없습니다."
@@ -175,7 +196,7 @@ def _no_cases_issue(body: dict[str, Any]) -> ChatIssue:
         message = "그 배치의 사건 기록이 없습니다."
     else:
         message = "원인이 확정된 지난 사건 기록이 없습니다."
-    return ChatIssue(kind="no_cases", message=message, batches=missing, tool="get_past_cases")
+    return ChatIssue(kind="no_cases", message=message, batches=missing, tool=tool)
 
 
 def collect_tool_outcomes(
@@ -217,7 +238,10 @@ def collect_tool_outcomes(
             issues.extend(_missing_issue(name, body.get("missing", [])))
         elif name in ("get_past_cases", "get_incident_status"):
             if body.get("status") == "no_results":
-                issues.append(_no_cases_issue(body))
+                issues.append(_no_cases_issue(name, body))
+        elif name == "find_similar_cases":
+            if body.get("status") == "no_results":
+                issues.append(_no_similar_issue(body))
         elif name == "get_batch_values":
             issues.extend(_missing_issue(name, body.get("missing", [])))
         elif name == "aggregate_values":

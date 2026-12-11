@@ -9,13 +9,22 @@ from typing import Any
 import pytest
 from httpx import AsyncClient
 
-from app.agents.tools.case_tools import find_cases, incident_status
+from app.agents.tools.case_tools import find_cases, incident_status, similar_cases
 from app.db import Database
 from app.repositories.incident_repository import IncidentRepository
 from app.schemas.auth import UserProfile
 from app.services import chat_service
 from app.services import report_workflow as wf
-from tests.db.test_seed import SeedDb, _load_demo, _login, seed_database, seed_db  # noqa: F401
+from app.services.rca_service import rca_runs
+from tests.db.test_rca import rca_registry  # noqa: F401 (fixture)
+from tests.db.test_seed import (  # noqa: F401
+    SeedDb,
+    _load_demo,
+    _login,
+    _ok,
+    seed_database,
+    seed_db,
+)
 
 pytestmark = pytest.mark.anyio
 
@@ -81,6 +90,41 @@ async def test_case_factors_are_measurements_of_adopted_causes(
         },
     ]
     assert by_batch["851"]["factors"] == []  # RCA 전
+
+
+@pytest.mark.usefixtures("rca_registry")
+async def test_similar_case_of_851_is_717(
+    client: AsyncClient,
+    seed_db: SeedDb,  # noqa: F811 (fixture)
+    seed_database: Database,  # noqa: F811 (fixture)
+) -> None:
+    """'비슷한 배치가 이전에 있었나?' — 851의 RCA 초안과 원인 변수(투입 수분)가 겹치는 717.
+    제품(13 ↔ 17)과 6M(자재 ↔ 방법)이 달라도 찾고, 851은 승인 전임을 함께 넘긴다."""
+    seed_db.load()
+    await _login(client, "pro")
+    incident_id = (await _load_demo(client, "851"))["incident_id"]
+    await _ok(client, "POST", f"/incidents/{incident_id}/approve")
+    await rca_runs.wait(incident_id)
+    # 대본 RCA의 원인은 셋업 장기화다. 실제 851 RCA처럼 투입 수분을 R1의 근거로 더한다.
+    seed_db.rows(
+        "INSERT INTO rca_data_source (rca_id, source_system, data_item, category_6m,"
+        " current_value, usual_value, related_causes, variable_name)"
+        " SELECT rca_id, 'LIMS', '용기 투입 시 수분', '자재', '3.382%', '3.068%', 'R1',"
+        f" 'ipc_powder_container_moisture' FROM rca_report WHERE incident_id = {incident_id}"
+    )
+
+    result = similar_cases(await _cases(seed_database), base_batch_no="851")
+
+    [case] = result["cases"]
+    assert (case["batch_no"], case["product_code"], case["same_product"]) == ("717", "17", False)
+    assert case["rca_result"] == "확정"
+    assert [(v["base_current_value"], v["current_value"]) for v in case["matched_variables"]] == [
+        ("3.382%", "3.39%")
+    ]
+    assert [a["action_id"] for a in case["capa_actions"]] == ["CA-R1-01", "PA-R1-01"]
+    assert [b["batch_no"] for b in case["eval_batches"]] == ["718"]
+    assert result["base_case"]["rca_result"] == "초안(승인 전)"
+    assert result["draft_cases"] == []
 
 
 async def test_incident_status_of_closed_717_and_new_851(

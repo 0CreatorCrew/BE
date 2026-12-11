@@ -1,6 +1,8 @@
 """지난 사건 툴 거르기 — DB·LLM 없음."""
 
-from app.agents.tools.case_tools import find_cases, incident_status
+import pytest
+
+from app.agents.tools.case_tools import find_cases, incident_status, similar_cases
 
 
 def _case(batch: str, product: str, *, occurred: str, closed: bool, approved: bool) -> dict:
@@ -74,3 +76,122 @@ def test_incident_status_of_a_batch_or_open_cases() -> None:
     # 배치를 말하지 않으면 종결되지 않은 사건 전부
     assert [c["batch_no"] for c in incident_status(CASES)["cases"]] == ["851", "760"]
     assert incident_status(CASES[2:])["status"] == "no_results"
+
+
+# ── 원인이 비슷한 사건 (이슈 #75) ───────────────────────────────────────────────
+
+MOISTURE, EJECTION, OPEN = (
+    "ipc_powder_container_moisture",
+    "ejection_max",
+    "ipc_powder_container_open",
+)
+LABELS = {MOISTURE: "용기 투입 시 수분", EJECTION: "최대 배출력", OPEN: "용기 개방 시간"}
+
+
+def _with_cause(case: dict, category_6m: str, **values: tuple[str, str]) -> dict:
+    """근본원인 R1과 그 원인의 측정값(변수 → 이번 값·평소 값)을 더한 사건."""
+    return {
+        **case,
+        "rca_result": "확정" if case["rca_approved"] else "초안(승인 전)",
+        "root_causes": [{"cause": "R1", "category_6m": category_6m, "cause_desc": "흡습"}],
+        "factors": [
+            {
+                "causes": ["R1"],
+                "variable": name,
+                "label": LABELS[name],
+                "current_value": current,
+                "usual_value": usual,
+            }
+            for name, (current, usual) in values.items()
+        ],
+    }
+
+
+# 실제 데이터와 같은 모양: 851(자재)과 717(방법)은 6M도 제품도 다르고 투입 수분만 겹친다.
+SIMILAR = [
+    _with_cause(CASES[0], "자재", **{MOISTURE: ("3.382%", "3.068%"), OPEN: ("18.2분", "3분")}),
+    {**CASES[1], "factors": []},
+    _with_cause(CASES[2], "방법", **{EJECTION: ("295.7N", "155N"), MOISTURE: ("3.39%", "3.1%")}),
+]
+
+
+def test_similar_case_is_found_across_6m_and_product() -> None:
+    result = similar_cases(SIMILAR, base_batch_no="851번")
+
+    assert result["status"] == "ok"
+    [case] = result["cases"]
+    assert case["batch_no"] == "717"
+    assert case["same_product"] is False
+    assert case["matched_variables"] == [
+        {
+            "label": "용기 투입 시 수분",
+            "current_value": "3.39%",
+            "usual_value": "3.1%",
+            "base_current_value": "3.382%",
+            "base_usual_value": "3.068%",
+        }
+    ]
+    assert result["draft_cases"] == []
+    assert (result["base_case"]["batch_no"], result["base_case"]["rca_result"]) == (
+        "851",
+        "초안(승인 전)",
+    )
+
+
+def test_unapproved_case_is_returned_as_draft() -> None:
+    """717을 기준으로 물으면 RCA 승인 전인 851은 확정 사건과 나눠 준다."""
+    result = similar_cases(SIMILAR, base_batch_no="717")
+
+    assert result["cases"] == []
+    [draft] = result["draft_cases"]
+    assert (draft["batch_no"], draft["rca_result"]) == ("851", "초안(승인 전)")
+    assert result["base_case"]["root_causes"][0]["category_6m"] == "방법"
+
+
+@pytest.mark.parametrize("name", [MOISTURE, "용기 투입 시 수분", "분말 수분", "투입 시 분말 수분"])
+def test_similar_case_by_variable_without_base_batch(name: str) -> None:
+    """배치를 말하지 않아도 지목한 원인으로 찾는다. 이름·화면 이름·별칭 모두 된다."""
+    result = similar_cases(SIMILAR, variables=[name])
+
+    assert [c["batch_no"] for c in result["cases"]] == ["717"]
+    assert [c["batch_no"] for c in result["draft_cases"]] == ["851"]
+    assert (result["base_case"], result["cases"][0]["same_product"]) == (None, None)
+
+
+def test_variables_narrow_the_search() -> None:
+    result = similar_cases(SIMILAR, base_batch_no="851", variables=[OPEN])
+    assert (result["status"], result["reason"], result["cases"]) == ("no_results", "no_match", [])
+
+
+def test_unknown_variable_falls_back_to_base_causes() -> None:
+    """LLM이 원인이 아닌 지표(수율)를 넘겨도 기준 사건의 원인으로 찾는다."""
+    result = similar_cases(SIMILAR, base_batch_no="851", variables=["yield_pct"])
+
+    assert [c["batch_no"] for c in result["cases"]] == ["717"]
+    assert result["unknown_variables"] == ["yield_pct"]
+
+
+def test_more_overlap_comes_first_then_latest() -> None:
+    both = {MOISTURE: ("3.4%", "3.1%"), OPEN: ("20분", "3분")}
+    cases = [
+        SIMILAR[0],
+        _with_cause(CASES[1], "자재", **{MOISTURE: ("3.3%", "3.1%")}),
+        SIMILAR[2],
+        _with_cause({**CASES[2], "batch_no": "700"}, "방법", **both),
+    ]
+
+    result = similar_cases(cases, base_batch_no="851")
+
+    assert [c["batch_no"] for c in result["cases"]] == ["700", "760", "717"]
+
+
+def test_no_similar_case_says_why() -> None:
+    def reason(cases: list[dict], batch: str | None) -> str:
+        result = similar_cases(cases, base_batch_no=batch)
+        assert (result["status"], result["cases"]) == ("no_results", [])
+        return result["reason"]
+
+    assert reason(SIMILAR[:2], "851") == "no_match"
+    assert reason(CASES, "851") == "no_base_cause"  # RCA 전
+    assert reason(SIMILAR, "999") == "no_base_case"
+    assert reason(SIMILAR, None) == "no_base_case"

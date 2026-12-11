@@ -7,6 +7,9 @@
   `state[exclude_key]`(지금 대화에서 보던 배치)의 사건은 뺀다 — "지금 851을 보다가 '저번에는?'"이
   851 자신을 가리키지 않게. 결정적 규칙이라 LLM이 고르지 않는다.
 - 어느 쪽이든 종결되지 않은 사건은 `in_progress`로 따로 알린다.
+- 원인이 비슷한 사건(`find_similar_cases`)은 채택 원인과 연결된 측정값(사건의 `factors`)이 기준
+  사건과 겹치는지로 찾는다. 같은 현상도 RCA마다 6M이 다르게 붙고(자재 ↔ 방법) 제품이 다를 수
+  있어서 6M·제품으로는 거르지 않는다 (이슈 #75).
 
 ```python
 tools = build_case_tools("past_cases", "case_exclude")
@@ -22,9 +25,31 @@ from pydantic import Field
 
 from app.agents.tools._tooling import _json_default
 from app.agents.tools.lookup import normalize_batch_no
+from app.core.batch_variables import variable_of_alias
 
 MAX_CASES = 5
+MAX_SIMILAR_CASES = 3
 IN_PROGRESS_FIELDS = ("incident_no", "batch_no", "occurred_at", "display_status")
+SIMILAR_FIELDS = (
+    "incident_no",
+    "batch_no",
+    "product_code",
+    "process_name",
+    "occurred_at",
+    "yield_pct",
+    "yield_lower_limit",
+    "display_status",
+    "rca_result",
+    "root_causes",
+)
+SIMILAR_ACTION_FIELDS = (
+    "action_id",
+    "action_desc",
+    "status",
+    "actual_done_date",
+    "effectiveness",
+)
+"""비슷한 사건 결과에 넣는 칸. 담당자·기한 같은 진행 값은 `get_incident_status`로 본다."""
 
 
 def find_cases(
@@ -76,6 +101,100 @@ def incident_status(
     }
 
 
+def _factors(case: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """채택 원인과 연결된 변수 → 측정값 (같은 변수가 여러 번이면 먼저 나온 것)."""
+    found: dict[str, dict[str, Any]] = {}
+    for factor in case.get("factors") or []:
+        found.setdefault(factor["variable"], factor)
+    return found
+
+
+def _resolve_factors(
+    cases: list[dict[str, Any]], names: list[str] | None
+) -> tuple[list[str], list[str]]:
+    """(변수 이름, 알 수 없는 표현). 배치 데이터가 없어도 되도록 사건의 원인 변수만으로 해석한다."""
+    labels = {
+        f["label"]: variable for c in cases for variable, f in _factors(c).items() if f["label"]
+    }
+    known = set(labels.values())
+    resolved, unknown = [], []
+    for name in dict.fromkeys(n.strip() for n in names or [] if n.strip()):
+        variable = name if name in known else labels.get(name) or variable_of_alias(name)
+        if variable is None:
+            unknown.append(name)
+        else:
+            resolved.append(variable)
+    return list(dict.fromkeys(resolved)), unknown
+
+
+def _similar_view(
+    case: dict[str, Any], base: dict[str, Any] | None, variables: list[str]
+) -> dict[str, Any]:
+    """사건 하나 + 기준 사건과 겹친 측정값 (RCA 화면의 표시값 그대로)."""
+    own, others = _factors(case), _factors(base or {})
+    return {
+        **{k: case.get(k) for k in SIMILAR_FIELDS},
+        "same_product": None if base is None else case["product_code"] == base["product_code"],
+        "matched_variables": [
+            {
+                "label": own[v]["label"],
+                "current_value": own[v]["current_value"],
+                "usual_value": own[v]["usual_value"],
+                "base_current_value": others.get(v, {}).get("current_value"),
+                "base_usual_value": others.get(v, {}).get("usual_value"),
+            }
+            for v in variables
+            if v in own
+        ],
+        "capa_actions": [
+            {k: a.get(k) for k in SIMILAR_ACTION_FIELDS} for a in case["capa_actions"]
+        ],
+        "effectiveness_review": case.get("effectiveness_review"),
+        "eval_batches": case.get("eval_batches") or [],
+    }
+
+
+def similar_cases(
+    cases: list[dict[str, Any]],
+    *,
+    base_batch_no: str | None = None,
+    variables: list[str] | None = None,
+) -> dict[str, Any]:
+    """기준 배치의 사건과 원인 변수가 겹치는 다른 배치의 사건. 겹친 수 → 최신 순.
+
+    - `variables`를 주면 그 변수가 원인이었던 사건, 아니면(해석하지 못해도) 기준 사건의 원인 변수.
+    - RCA가 승인된 사건은 `cases`, 승인 전이라 원인이 초안인 사건은 `draft_cases`.
+    - 못 찾으면 `no_results` + `reason`: `no_base_case`(기준 배치의 사건 없음),
+      `no_base_cause`(기준 사건의 원인이 아직 없음), `no_match`(겹치는 사건 없음).
+    """
+    batch = normalize_batch_no(base_batch_no) if base_batch_no else None
+    base = next((c for c in cases if c["batch_no"] == batch), None)
+    wanted, unknown = _resolve_factors(cases, variables)
+    wanted = wanted or list(_factors(base or {}))
+    others = [c for c in cases if c["batch_no"] != batch]
+    matched = sorted(
+        (c for c in others if any(v in _factors(c) for v in wanted)),
+        key=lambda c: -sum(v in _factors(c) for v in wanted),
+    )
+    views = [(c["rca_approved"], _similar_view(c, base, wanted)) for c in matched]
+    reason = None
+    if not matched:
+        if wanted:
+            reason = "no_match"
+        else:
+            reason = "no_base_case" if base is None else "no_base_cause"
+    return {
+        "status": "ok" if matched else "no_results",
+        "reason": reason,
+        "base_batch_no": batch,
+        "base_case": base and _similar_view(base, None, wanted),
+        "cases": [view for approved, view in views if approved][:MAX_SIMILAR_CASES],
+        "draft_cases": [view for approved, view in views if not approved][:MAX_SIMILAR_CASES],
+        "n_searched": len(others),
+        "unknown_variables": unknown,
+    }
+
+
 def build_my_tasks_tool(tasks_key: str) -> BaseTool:
     """`state[tasks_key]` = 서비스가 만든 질문자의 처리 대기 (`role`, `tasks`)."""
     Tasks = Annotated[Any, InjectedState(tasks_key)]  # noqa: N806 — 타입 별칭
@@ -100,7 +219,8 @@ def build_my_tasks_tool(tasks_key: str) -> BaseTool:
 
 
 def build_case_tools(cases_key: str, exclude_key: str) -> list[BaseTool]:
-    """`exclude_key`: "저번" 사건에서 뺄 배치 목록이 든 state 키."""
+    """`exclude_key`: "저번" 사건에서 뺄 배치 목록이 든 state 키. 비슷한 사건을 찾을 때는 그 첫
+    배치가 기준이다 (LLM이 기준 배치를 생략했을 때)."""
     Cases = Annotated[Any, InjectedState(cases_key)]  # noqa: N806 — 타입 별칭
     Exclude = Annotated[Any, InjectedState(exclude_key)]  # noqa: N806
 
@@ -145,4 +265,35 @@ def build_case_tools(cases_key: str, exclude_key: str) -> list[BaseTool]:
         result = incident_status(cases or [], batch_nos=batch_nos)
         return json.dumps(result, ensure_ascii=False, default=_json_default)
 
-    return [get_past_cases, get_incident_status]
+    @tool
+    async def find_similar_cases(
+        cases: Cases,
+        exclude: Exclude,
+        base_batch_no: Annotated[
+            str | None,
+            Field(description="기준 배치 번호 (예: '851'). 생략: 지금 보는 배치"),
+        ] = None,
+        variables: Annotated[
+            list[str] | None,
+            Field(
+                max_length=10,
+                description="질문이 지목한 원인 지표 (예: ['분말 수분']). "
+                "생략: 기준 배치 사건의 근본원인과 연결된 지표",
+            ),
+        ] = None,
+    ) -> str:
+        """근본원인이 비슷한 다른 배치의 사건을 찾는다. '비슷한 배치가 이전에 있었나?',
+        '유사 사례 있어?', '이 원인으로 떨어진 적 있어?', '717도 분말 수분이 높았어?'에 쓴다.
+        기록된 사건 전체를 제품과 관계없이 본다 (배치 값 툴은 같은 제품 배치만 본다).
+        cases는 RCA가 승인돼 원인이 확정된 사건, draft_cases는 승인 전이라 원인이 초안인 사건이다.
+        사건마다 수율·하한, 근본원인, 겹친 측정값(matched_variables: 그 사건의 이번 값·평소 값,
+        기준 배치의 값은 base_로 시작), 실제 조치와 결과, 같은 제품인지(same_product)가 있다.
+        base_case는 기준 배치의 사건과 그 원인이다 (rca_result로 초안인지 확정인지 구별)."""
+        result = similar_cases(
+            cases or [],
+            base_batch_no=base_batch_no or next(iter(exclude or ()), None),
+            variables=variables,
+        )
+        return json.dumps(result, ensure_ascii=False, default=_json_default)
+
+    return [get_past_cases, get_incident_status, find_similar_cases]
