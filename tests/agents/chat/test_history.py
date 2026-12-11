@@ -2,6 +2,7 @@
 이번 사건의 진행(report, 'RCA 결과는?').
 
 - 배치 없이 사건 툴로 답하고, 되묻지 않는다.
+- '저번'은 종결된 사건만. 진행 중인 사건(851)은 RCA가 승인됐어도 답에 쓰지 않는다.
 - 보던 배치(focus)의 사건은 '저번'에서 빠지고, 세션의 focus·관심 배치는 그대로다.
 - understand가 cause로 읽어도 '저번에·지난번' 표현이면 history로 바로잡는다.
 """
@@ -60,6 +61,16 @@ def test_history_needs_no_batch_and_excludes_focus() -> None:
     assert not resolution.needs_clarification
     assert resolution.active is None  # 배치 툴 없이 사건 툴로
     assert resolution.case_exclude == ["851"]
+    assert resolution.past_only is True
+
+
+def test_history_never_asks_back() -> None:
+    """'저번에…'는 종결된 최근 사건이라 LLM이 되물으려 해도 그대로 답한다."""
+    plan = ChatPlan(intent="history", clarification="어느 배치를 말씀하시나요?")
+
+    resolution = resolve_targets(plan, ChatSessionMemory(), as_data(None))
+
+    assert (resolution.route, resolution.needs_clarification) == ("agent", False)
 
 
 def test_named_past_batch_is_not_excluded() -> None:
@@ -69,6 +80,7 @@ def test_named_past_batch_is_not_excluded() -> None:
 
     assert resolution.targets.batch_nos == ["717"]
     assert resolution.case_exclude == []
+    assert resolution.past_only is False
     assert resolution.issues == []  # 717은 분석 데이터에 없어도 '없는 배치'가 아니다
 
 
@@ -90,6 +102,32 @@ def test_cause_about_a_batch_stays_cause() -> None:
     assert apply_history_hint(ChatPlan(intent="cause"), "왜 수율이 낮아?").intent == "cause"
 
 
+def test_batch_not_in_question_is_dropped() -> None:
+    """LLM이 대화에서 옮겨 온 851은 버리고, 질문에 쓴 배치는 남긴다."""
+    plan = ChatPlan(intent="history", batch_nos=["851"])
+    assert apply_history_hint(plan, "저번에 수율이 떨어졌을 때 원인이 뭐였어?").batch_nos == []
+    assert apply_history_hint(plan, "851 저번 일탈 원인은?").batch_nos == ["851"]
+
+
+@pytest.mark.parametrize(
+    ("question", "factors", "intent"),
+    [
+        ("전에도 수율 떨어진 적 있어? 그때 원인은?", ["yield_pct"], "history"),
+        ("전에도 수율 떨어진 적 있어? 그때 원인은?", [], "history"),
+        ("이 원인으로 전에도 떨어진 적 있어?", [], "similar"),
+        ("전에도 분말 수분 때문에 떨어진 적 있어?", ["분말 수분"], "similar"),
+        ("이전에 비슷한 배치가 있었나?", [], "similar"),
+        ("851 같은 일이 이전에 있었나?", [], "similar"),
+    ],
+)
+def test_past_yield_drop_is_history_not_similar(
+    question: str, factors: list[str], intent: str
+) -> None:
+    batches = ["851"] if "851" in question else []
+    plan = ChatPlan(intent="similar", factors=factors, batch_nos=batches)
+    assert apply_history_hint(plan, question).intent == intent
+
+
 # ── 그래프 ─────────────────────────────────────────────────────────────────────
 
 
@@ -97,15 +135,23 @@ def _past_cases_call(_t: dict) -> object:
     return call("get_past_cases", {})
 
 
-async def test_last_deviation_question_answers_with_past_case() -> None:
-    """'저번에…'를 cause로 읽어도 되묻지 않고, 보던 851을 뺀 717을 받는다. focus는 851 그대로."""
+OPEN_851 = _case("851", occurred="2026-12-10", closed=False, approved=True)  # CAPA 진행 중
+
+
+@pytest.mark.parametrize("session", [ON_851, None])
+@pytest.mark.parametrize("args", [{}, {"batch_nos": ["851"]}, {"product_code": "13"}])
+async def test_last_deviation_question_answers_with_past_case(
+    session: ChatSessionMemory | None, args: dict
+) -> None:
+    """'저번에…'를 cause로 읽어도 되묻지 않고 종결된 717만 받는다. 851은 RCA가 승인됐고 LLM이
+    그 배치·제품을 넘겨도 나오지 않는다. focus는 그대로."""
     seen: list[dict] = []
 
     def turn(messages):
         if results := tool_results(messages):
             seen.append(json.loads(results[0].content))
             return one_call(_past_cases_call)(messages)
-        return _past_cases_call({})
+        return call("get_past_cases", args)
 
     model = ScriptedChatModel(ChatPlan(intent="cause"), turn)
 
@@ -113,20 +159,22 @@ async def test_last_deviation_question_answers_with_past_case() -> None:
         model,
         make_chat_context(("851",)),
         "저번에 수율이 떨어졌을 때 원인이 뭐였어?",
-        session=ON_851,
-        past_cases=CASES,
+        session=session,
+        past_cases=[OPEN_851, {**CASES[1], "product_code": "17"}],
     )
 
     assert run.result.intent == "history"
     assert run.result.needs_clarification is False
-    assert "get_past_cases" in model.bound_tools
-    assert "get_batch_values" not in model.bound_tools
+    # 진행 중인 사건을 돌려주는 툴은 주지 않는다
+    assert set(model.bound_tools) == {"get_past_cases", "search_regulation", "search_sop"}
     [body] = seen
     assert [c["batch_no"] for c in body["cases"]] == ["717"]
-    assert body["excluded_batches"] == ["851"]
-    assert [c["batch_no"] for c in body["in_progress"]] == ["851"]
+    assert body["in_progress"] == []
     assert run.result.tools_used == ["get_past_cases"]
-    assert run.result.session.focus.batch_nos == ["851"]  # 지난 사건 질문은 대상을 바꾸지 않는다
+    # 지난 사건 질문은 대상을 바꾸지 않는다
+    assert (run.result.session.focus and run.result.session.focus.batch_nos) == (
+        ["851"] if session else None
+    )
 
 
 async def test_named_past_case_keeps_focus_for_follow_up() -> None:

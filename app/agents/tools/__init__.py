@@ -5,8 +5,8 @@
   계산은 `lookup` 모듈.
 - 둘 다: `build_investigation_tools(context_key)`.
 - 여러 제품·공정: `build_cross_scope_tools(contexts_key)` — 컨텍스트 목록에서 기록값 비교.
-- 사건: `build_case_tools(cases_key, exclude_key)` — 지난 사건의 근본원인과 실제 수행한 CAPA
-  (`get_past_cases`, 배치가 없으면 원인이 확정된 가장 최근 사건)·진행 상황
+- 사건: `build_case_tools(cases_key, exclude_key, past_only_key)` — 지난 사건의 근본원인과
+  실제 수행한 CAPA (`get_past_cases`, 배치가 없으면 종결된 가장 최근 사건)·진행 상황
   (`get_incident_status`)·원인이 비슷한 다른 배치의 사건(`find_similar_cases`),
   `build_my_tasks_tool(tasks_key)` — 질문자의 처리 대기.
 - 문서 툴: `search_regulation` — KGMP 고시 검색, `search_literature` — 수율 일탈 원인 논문 검색,

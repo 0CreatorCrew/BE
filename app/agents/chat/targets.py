@@ -16,8 +16,9 @@
   (기준 배치 → 대상이 많은 쪽).
   대상이 둘 이상의 그룹에 걸치면 `cross_scope`.
 - 지난 사건 질문(intent history: '저번에 수율이 떨어졌을 때 원인')은 배치 데이터 없이 사건 툴로
-  답한다. 질문에 쓴 배치가 있으면 그 배치의 사건, 없으면 원인이 확정된 가장 최근 사건이고
-  지금 보던 배치(focus)의 사건은 뺀다(`case_exclude`). 세션의 focus·관심 배치는 바꾸지 않는다.
+  답한다. 질문에 쓴 배치가 있으면 그 배치의 사건, 없으면 **종결된** 가장 최근 사건이고
+  (`past_only`) 지금 보던 배치(focus)의 사건은 뺀다(`case_exclude`). 되묻지 않는다.
+  세션의 focus·관심 배치는 바꾸지 않는다.
 - 비슷한 사건 질문(intent similar: '851과 비슷한 배치가 이전에 있었나?')의 배치는 찾을 사건이
   아니라 **기준 배치**다. 질문의 배치 → 없으면 보던 배치 (`case_exclude` = 기준 배치, 사건 툴이
   이 배치를 기준으로 찾는다). 보던 배치는 견줄 대상으로 함께 넘긴다. 기준이 없어도 지목한
@@ -69,6 +70,9 @@ _PAST_WORDS = re.compile(
     r"저번|지난\s*번|지난\s*사건|지난\s*일탈|예전|전에도|이전에|과거\s*(?:사건|일탈|사례)"
 )
 """지난 사건을 가리키는 표현. understand가 cause로 읽어도 지난 사건 질문으로 바로잡는다."""
+_SAME_CAUSE_WORDS = re.compile(r"(?:이|그|같은|동일한?)\s*(?:원인|이유|현상|문제)")
+"""지금 보는 원인을 기준으로 묻는 표현 ('이 원인으로 전에도 떨어진 적 있어?' → 비슷한 사건)."""
+_YIELD_NAMES = frozenset({"yield_pct", "수율", "공정 수율", "타정 수율"})
 _SIMILAR_WORDS = re.compile(r"비슷|유사")
 _CASE_WORDS = re.compile(r"배치|사례|사건|일탈|(?:적|일)이?\s*있")
 SIMILAR_HINT_INTENTS: frozenset[ChatIntent] = frozenset(
@@ -93,6 +97,7 @@ class Resolution(BaseModel):
     needs_clarification: bool = False
     direct_answer: str | None = None
     case_exclude: list[str] = []
+    past_only: bool = False
 
 
 FOCUS_FIELDS: frozenset[str] = frozenset(
@@ -226,12 +231,25 @@ def _undetermined_answer(batches: list[str], factors: list[str]) -> str:
 def apply_history_hint(plan: ChatPlan, question: str) -> ChatPlan:
     """배치를 쓰지 않은 원인 질문인데 '저번에·지난번' 같은 말이 있으면 지난 사건 질문이다.
 
-    '저번에 수율이 떨어졌을 때 원인이 뭐였어?'를 cause로 읽으면 '어느 배치를 볼까요?'로
-    되묻게 되므로(지금 볼 배치가 없을 때) 결정적으로 바로잡는다.
+    - cause로 읽으면 '어느 배치를 볼까요?'로 되묻게 되므로(지금 볼 배치가 없을 때) 바로잡는다.
+    - similar로 읽으면 보던 배치가 기준이 되어 답에 나온다. 질문에 '비슷한'이나 견줄 원인이 없고
+      수율만 물었으면('전에도 수율 떨어진 적 있어? 그때 원인은?') 지난 사건 질문이다.
+    - 질문에 없는 배치 번호(LLM이 대화에서 옮겨 온 보던 배치)는 버린다.
     """
-    if plan.intent == "cause" and not plan.batch_nos and _PAST_WORDS.search(question):
-        return plan.model_copy(update={"intent": "history", "factors": []})
-    return plan
+    if plan.intent not in ("cause", "similar", "history") or not _PAST_WORDS.search(question):
+        return plan
+    batches = [b for b in plan.batch_nos if normalize_batch_no(b) in question]
+    if plan.intent == "history":
+        return plan.model_copy(update={"batch_nos": batches})
+    if batches:
+        return plan
+    if plan.intent == "similar" and (
+        _SIMILAR_WORDS.search(question)
+        or _SAME_CAUSE_WORDS.search(question)
+        or {*plan.metrics, *plan.factors} - _YIELD_NAMES
+    ):
+        return plan
+    return plan.model_copy(update={"intent": "history", "batch_nos": [], "factors": []})
 
 
 def apply_similar_hint(plan: ChatPlan, question: str) -> ChatPlan:
@@ -258,7 +276,7 @@ def _resolve_similar(
     base = next(iter([*explicit, *seen]), None)
     names = [*plan.metrics, *plan.factors]
     if base is None and not names:
-        return _resolve_history(plan, session, explicit)
+        return _resolve_history(session, explicit)
     batches = list(dict.fromkeys([*explicit, *seen]))[:MAX_CONTEXT_BATCHES]
     valid, issues = _classify_batches(data, batches)
     active = _pick_active(data, valid, base) if valid else None
@@ -281,19 +299,13 @@ def _resolve_similar(
     )
 
 
-def _resolve_history(plan: ChatPlan, session: ChatSessionMemory, explicit: list[str]) -> Resolution:
-    """지난 사건 질문: 배치 데이터 없이 사건 툴. 배치를 쓰지 않았으면 보던 배치의 사건을 뺀다."""
+def _resolve_history(session: ChatSessionMemory, explicit: list[str]) -> Resolution:
+    """지난 사건 질문: 배치 데이터 없이 사건 툴. 배치를 쓰지 않았으면 종결된 최근 사건이라 되묻지
+    않고(LLM의 clarification 무시), 보던 배치의 사건은 뺀다."""
     targets = ChatTargets(intent="history", batch_nos=explicit[:MAX_CONTEXT_BATCHES])
-    if plan.clarification:
-        return Resolution(
-            targets=targets,
-            route="direct",
-            needs_clarification=True,
-            direct_answer=plan.clarification,
-        )
     focus = session.focus
     exclude = [] if explicit or focus is None else list(focus.batch_nos)
-    return Resolution(targets=targets, case_exclude=exclude)
+    return Resolution(targets=targets, case_exclude=exclude, past_only=not explicit)
 
 
 def _resolve_report(
@@ -331,7 +343,7 @@ def resolve_targets(
     intent = plan.intent
     explicit = list(dict.fromkeys(normalize_batch_no(b) for b in plan.batch_nos if b.strip()))
     if intent == "history":
-        return _resolve_history(plan, session, explicit)
+        return _resolve_history(session, explicit)
     if intent == "similar":
         return _resolve_similar(plan, session, data, explicit)
     if intent == "report":

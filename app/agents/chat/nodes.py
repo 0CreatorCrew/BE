@@ -38,6 +38,7 @@ from app.agents.chat.state import (
     CONTEXTS_KEY,
     MY_TASKS_KEY,
     PAST_CASES_KEY,
+    PAST_ONLY_KEY,
     ChatState,
     session_of,
 )
@@ -90,6 +91,8 @@ BATCHLESS_TOOLS = {
     "get_my_tasks",
 }
 """배치 데이터 없이 쓸 수 있는 툴."""
+PAST_ONLY_TOOLS = {"get_past_cases", "search_regulation", "search_sop"}
+"""배치를 쓰지 않은 지난 사건 질문('저번에…')의 툴. 진행 중인 사건을 돌려주는 사건 툴은 뺀다."""
 
 NO_DOCUMENT_MESSAGES: dict[str, str] = {
     "search_regulation": "검색어와 맞는 규정 조항을 찾지 못했습니다.",
@@ -201,7 +204,7 @@ def _no_cases_issue(tool: str, body: dict[str, Any]) -> ChatIssue:
     elif body.get("selection") == "batches":
         message = "그 배치의 사건 기록이 없습니다."
     else:
-        message = "원인이 확정된 지난 사건 기록이 없습니다."
+        message = "종결된 지난 사건 기록이 없습니다."
     return ChatIssue(kind="no_cases", message=message, batches=missing, tool=tool)
 
 
@@ -300,6 +303,7 @@ TURN_RESET: dict[str, Any] = {
     "excluded_batches": {},
     PAST_CASES_KEY: [],
     CASE_EXCLUDE_KEY: [],
+    PAST_ONLY_KEY: False,
     MY_TASKS_KEY: {},
     "plan": None,
     "targets": None,
@@ -376,6 +380,7 @@ class ChatNodes:
             "targets": resolution.targets,
             "issues": resolution.issues,
             CASE_EXCLUDE_KEY: resolution.case_exclude,
+            PAST_ONLY_KEY: resolution.past_only,
             "route": resolution.route,
             "needs_clarification": resolution.needs_clarification,
             "direct_answer": resolution.direct_answer or "",
@@ -392,8 +397,10 @@ class ChatNodes:
         return {"answer": answer}
 
     def _tools_for(self, state: ChatState) -> list[BaseTool]:
-        """배치 데이터가 없으면 문서 검색(규정·SOP)·사건 툴만, 한 제품이면 다른 제품 비교 툴은
-        뺀다."""
+        """지난 사건 질문이면 지난 사건·문서 검색만, 배치 데이터가 없으면 문서 검색(규정·SOP)·
+        사건 툴만, 한 제품이면 다른 제품 비교 툴은 뺀다."""
+        if state.get(PAST_ONLY_KEY):
+            return [t for t in self._tools if t.name in PAST_ONLY_TOOLS]
         if state.get(CONTEXT_KEY) is None:
             return [t for t in self._tools if t.name in BATCHLESS_TOOLS]
         if len(state.get(CONTEXTS_KEY) or []) < 2:

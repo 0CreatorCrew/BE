@@ -40,14 +40,13 @@ async def test_last_deviation_is_717_while_851_is_open(
     seed_db: SeedDb,  # noqa: F811 (fixture)
     seed_database: Database,  # noqa: F811 (fixture)
 ) -> None:
-    """'저번에 수율이 떨어졌을 때 원인이 뭐였어?' — 851을 보던 중이어도 종결된 717을 고르고,
-    851이 진행 중임을 함께 넘긴다."""
+    """'저번에 수율이 떨어졌을 때 원인이 뭐였어?' — 더 최근인 851이 아니라 종결된 717."""
     seed_db.load()
     await _login(client, "pro")
     await _load_demo(client, "851")
 
     cases = await _cases(seed_database)
-    result = find_cases(cases, exclude_batches=["851"])
+    result = find_cases(cases, past_only=True)
 
     [case] = result["cases"]
     assert (case["incident_no"], case["batch_no"]) == ("INC-SIM-17-717", "717")
@@ -56,9 +55,34 @@ async def test_last_deviation_is_717_while_851_is_open(
     assert case["closed"] and case["rca_approved"]
     assert [(c["cause"], c["category_6m"]) for c in case["root_causes"]] == [("R1", "방법")]
     assert [a["action_id"] for a in case["capa_actions"]] == ["CA-R1-01", "PA-R1-01"]
-    [open_case] = result["in_progress"]
+    assert result["in_progress"] == []
+    [open_case] = [c for c in cases if not c["closed"]]
     assert open_case["batch_no"] == "851"
-    assert open_case["occurred_at"] > case["occurred_at"]  # 851이 더 최근이지만 원인 확정 전
+    assert open_case["occurred_at"] > case["occurred_at"]
+
+
+async def test_last_deviation_is_717_until_851_is_closed(
+    client: AsyncClient,
+    seed_db: SeedDb,  # noqa: F811 (fixture)
+    seed_database: Database,  # noqa: F811 (fixture)
+) -> None:
+    """851의 RCA가 승인돼도(CAPA·완료보고서 단계) 종결 전에는 717, 종결되면 851."""
+    seed_db.load()
+    await _login(client, "pro")
+    incident_id = (await _load_demo(client, "851"))["incident_id"]
+
+    latest = {}
+    for status in (wf.CAPA_WRITING, wf.CAPA_RUNNING, wf.COMPLETION_WRITING, wf.CLOSED):
+        seed_db.rows(
+            f"UPDATE incident_report SET status = '{status}'"
+            f" WHERE incident_id = {incident_id} RETURNING incident_id"
+        )
+        cases = await _cases(seed_database)
+        [case_851] = [c for c in cases if c["batch_no"] == "851"]
+        assert case_851["rca_approved"]
+        latest[status] = find_cases(cases, past_only=True)["cases"][0]["batch_no"]
+
+    assert list(latest.values()) == ["717", "717", "717", "851"]
 
 
 async def test_case_factors_are_measurements_of_adopted_causes(

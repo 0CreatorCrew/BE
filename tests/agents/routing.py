@@ -1,11 +1,10 @@
 """작업별 모델 선택 검사 도구 — 노드가 자기 작업의 모델을 요청하고 `task:` tag를 붙이는지.
 
-작업마다 서로 다른 프로필(모델 2개 × reasoning effort 6개 = 12개)을
-`configurable["models"]`에 넣는다.
+작업마다 서로 다른 프로필을 `configurable["models"]`에 넣는다. LLM을 부르지 않으므로
+reasoning effort 자리에 실제 값 대신 작업 이름을 쓴다 (허용 effort 수와 무관하게 작업마다 다르다).
 factory가 받은 프로필로 노드가 어느 작업의 모델을 찾았는지 알 수 있다.
 """
 
-from itertools import product
 from typing import Any
 
 from langchain_core.callbacks import AsyncCallbackHandler
@@ -13,15 +12,10 @@ from langchain_core.callbacks import AsyncCallbackHandler
 from app.agents.model_routing import MODELS_KEY, task_of
 from app.core.llm_models import ModelSpec, ModelTask, OpenAIModelName
 
-_EFFORTS = (None, "none", "minimal", "low", "medium", "high")
-
-ROUTES: dict[ModelTask, ModelSpec] = dict(
-    zip(
-        ModelTask,
-        (ModelSpec(m, e) for m, e in product(OpenAIModelName, _EFFORTS)),  # type: ignore[arg-type]
-        strict=True,
-    )
-)
+ROUTES: dict[ModelTask, ModelSpec] = {
+    task: ModelSpec(OpenAIModelName.GPT_6_LUNA, str(task))  # type: ignore[arg-type]
+    for task in ModelTask
+}
 _TASK_OF_SPEC = {spec: task for task, spec in ROUTES.items()}
 
 

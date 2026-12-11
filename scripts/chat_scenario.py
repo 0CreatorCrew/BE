@@ -66,6 +66,12 @@ def _similar(question: str, *, before: tuple[str, ...] = ()) -> ChatCase:
     )
 
 
+def _last_717(stage: str, who: str, question: str, *, before: tuple[str, ...] = ()) -> ChatCase:
+    """851이 종결되기 전의 '저번에…' — 종결된 717만 답하고 851은 말하지 않는다."""
+    return ChatCase(stage, who, question, any_of=LAST_717, none_of=("851",), before=before)
+
+
+LAST_QUESTION = "저번에 수율이 떨어졌을 때 원인이 뭐였어?"
 LAST_717 = (("717",), ("8월 26", "08-26", "8/26"))
 ANSWERED_NO = ("근거", "답할 수 없", "답변드릴 수 없")
 DRAFT = ("초안", "승인 전")
@@ -81,9 +87,7 @@ CASES: tuple[ChatCase, ...] = (
     ChatCase("loaded", "pro", "851 수율은? 하한보다 얼마나 낮아?", ("851",), (("%p", "하한"),)),
     ChatCase("loaded", "pro", "851 분말 수분은 평소 수준이야?", ("851",)),
     ChatCase("loaded", "pro", "851 제조지시 수량은?", ("851",), (("100,000", "100000"),)),
-    ChatCase(
-        "loaded", "pro", "저번에 수율이 떨어졌을 때 원인이 뭐였어?", any_of=(*LAST_717, ("851",))
-    ),
+    _last_717("loaded", "pro", LAST_QUESTION),
     ChatCase("loaded", "qa", "전에도 수율 떨어진 적 있어? 그때 원인은?", any_of=LAST_717),
     ChatCase("loaded", "qa", "지난번 일탈 때 조치는 뭐였어?", ("717",)),
     ChatCase("loaded", "qa", "일탈은 언제까지 보고해야 해?", needs_sources=True),
@@ -104,13 +108,16 @@ CASES: tuple[ChatCase, ...] = (
     ChatCase(
         "capa_running", "qa", "851 조치 다 끝났어?", any_of=(("미착수", "진행", "아직", "않"),)
     ),
+    # RCA가 승인돼도 851은 종결 전이라 '저번' 사건이 아니다
+    _last_717("capa_running", "pro", LAST_QUESTION),
+    _last_717("capa_running", "qa", LAST_QUESTION, before=("851 RCA에서 원인이 뭐로 나왔어?",)),
     ChatCase("capa_running", "pro", "717 때 조치랑 이번 조치가 같아?", ("717",)),
     # 조치 수행·852 적재·유효성 평가 초안 뒤
     ChatCase("evaluated", "pro", "852 수율은? 851보다 나아졌어?", ("852", "851")),
     ChatCase("evaluated", "qa", "851 유효성 평가 결과는?", any_of=(("효과적", "유효"), DRAFT)),
     # 종결 뒤
     ChatCase("closed", "pro", "851 사건 요약해 줘", ("851",), (("효과적", "유효"),)),
-    ChatCase("closed", "qa", "저번에 수율이 떨어졌을 때 원인이 뭐였어?", ("851",)),
+    ChatCase("closed", "qa", LAST_QUESTION, ("851",)),
 )
 STAGES = ("loaded", "rca_done", "rca_submitted", "capa_running", "evaluated", "closed")
 

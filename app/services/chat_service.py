@@ -230,8 +230,9 @@ def case_view(row: dict[str, Any]) -> dict[str, Any]:
     """`IncidentRepository.list_cases` 한 행 → 사건 툴이 읽는 값.
 
     - `rca_approved`: RCA 보고서가 승인돼(CAPA 보고서 작성 중 이후) 근본원인이 확정된 사건.
-      "저번" 사건은 이것만 고른다. 승인 전 근본원인은 `rca_result: "초안(승인 전)"`으로 넘긴다
+      승인 전 근본원인은 `rca_result: "초안(승인 전)"`으로 넘긴다
       — 답이 확정된 결과처럼 말하지 않게.
+    - `closed`: 종결된 사건. "저번" 사건은 이것만 고른다 (RCA만 승인된 진행 중 사건은 아니다).
     - `next_role`: 지금 단계를 처리할 역할, `display_status`: 보고서 관리 화면의 상태.
     - 유효성 평가(`effectiveness_review`)도 품질 담당자 승인 전이면 초안이다.
     - `factors`: 채택 원인(R*)과 연결된 측정값. 보류·기각 가설의 값은 뺀다. 원인이 비슷한

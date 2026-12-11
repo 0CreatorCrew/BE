@@ -22,6 +22,7 @@ from app.agents.chat.state import (
     CONTEXTS_KEY,
     MY_TASKS_KEY,
     PAST_CASES_KEY,
+    PAST_ONLY_KEY,
     ChatState,
 )
 from app.agents.model_routing import ModelFactory
@@ -43,7 +44,7 @@ def build_chat_tools():
     return [
         *build_investigation_tools(CONTEXT_KEY),
         *build_cross_scope_tools(CONTEXTS_KEY),
-        *build_case_tools(PAST_CASES_KEY, CASE_EXCLUDE_KEY),
+        *build_case_tools(PAST_CASES_KEY, CASE_EXCLUDE_KEY, PAST_ONLY_KEY),
         build_my_tasks_tool(MY_TASKS_KEY),
         search_regulation,
         search_sop,

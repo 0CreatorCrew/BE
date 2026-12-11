@@ -39,14 +39,52 @@ def test_named_batch_returns_its_case_even_in_progress() -> None:
     assert [c["batch_no"] for c in result["cases"]] == ["851"]
 
 
-def test_latest_skips_unconfirmed_and_excluded_cases() -> None:
-    """'저번에 수율이 떨어졌을 때' = 지금 보는 배치를 뺀, 원인이 확정된 가장 최근 사건."""
-    result = find_cases(CASES, exclude_batches=["760"])
+@pytest.mark.parametrize("past_only", [False, True])
+def test_latest_is_most_recent_closed_case(past_only: bool) -> None:
+    """'저번에 수율이 떨어졌을 때' = 종결된 가장 최근 사건. RCA가 승인된 760도 종결 전이라 뺀다."""
+    result = find_cases(CASES, past_only=past_only)
 
     assert result["selection"] == "latest"
-    assert [c["batch_no"] for c in result["cases"]] == ["717"]  # 851은 RCA 승인 전
-    assert result["excluded_batches"] == ["760"]
-    # 진행 중인 사건은 따로 알린다 (지금 일탈이 진행 중임을 덧붙이도록)
+    assert [c["batch_no"] for c in result["cases"]] == ["717"]
+    assert result["in_progress"] == []  # 진행 중인 사건은 '저번' 답에 섞이지 않는다
+
+
+def test_latest_skips_batch_in_view() -> None:
+    closed = [{**CASES[0], "closed": True, "rca_approved": True}, *CASES[1:]]
+
+    assert [c["batch_no"] for c in find_cases(closed)["cases"]] == ["851", "717"]
+    assert [c["batch_no"] for c in find_cases(closed, exclude_batches=["851"])["cases"]] == ["717"]
+
+
+@pytest.mark.parametrize("batch_nos", [["851"], ["760"], ["851", "760"], ["999"]])
+def test_past_only_ignores_open_batches(batch_nos: list[str]) -> None:
+    """배치를 쓰지 않은 질문에 LLM이 보던 배치를 넘겨도 종결된 사건만 준다."""
+    result = find_cases(CASES, batch_nos=batch_nos, past_only=True)
+
+    assert result["selection"] == "latest"
+    assert [c["batch_no"] for c in result["cases"]] == ["717"]
+
+
+def test_past_only_keeps_closed_batch() -> None:
+    """'그때 조치는?' — 앞에서 답한 717을 LLM이 넘기면 그 사건."""
+    result = find_cases(CASES, batch_nos=["717"], past_only=True)
+    assert (result["selection"], result["cases"][0]["batch_no"]) == ("batches", "717")
+    assert result["in_progress"] == []
+
+
+def test_product_without_closed_case_falls_back_to_other_product() -> None:
+    """보던 851의 제품으로 좁혀도 '지난 사건이 없다'가 아니라 다른 제품의 717."""
+    result = find_cases(CASES, product_code="13", past_only=True)
+
+    assert (result["status"], result["other_product"]) == ("ok", True)
+    assert [c["batch_no"] for c in result["cases"]] == ["717"]
+    assert find_cases(CASES, product_code="17")["other_product"] is False
+
+
+def test_no_closed_case_tells_open_ones() -> None:
+    result = find_cases(CASES[:2])
+
+    assert (result["status"], result["cases"]) == ("no_results", [])
     assert [c["batch_no"] for c in result["in_progress"]] == ["851", "760"]
     assert result["in_progress"][0] == {
         "incident_no": "INC-851",
@@ -54,10 +92,6 @@ def test_latest_skips_unconfirmed_and_excluded_cases() -> None:
         "occurred_at": "2026-12-10",
         "display_status": "RCA 보고서 검토 중",
     }
-
-
-def test_latest_is_most_recent_confirmed_case() -> None:
-    assert find_cases(CASES)["cases"][0]["batch_no"] == "760"
 
 
 def test_no_past_case_is_reported_not_invented() -> None:

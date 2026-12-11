@@ -72,7 +72,7 @@ def test_empty_tier_settings_route_every_task_to_default_model() -> None:
 def test_tier_settings_route_tasks_of_that_tier() -> None:
     settings = _settings(
         MODEL_LIGHT="gpt-6-luna",
-        MODEL_LIGHT_REASONING_EFFORT="minimal",
+        MODEL_LIGHT_REASONING_EFFORT="low",
         MODEL_HEAVY="gpt-6.1-terra",
         MODEL_HEAVY_REASONING_EFFORT="high",
     )
@@ -80,7 +80,7 @@ def test_tier_settings_route_tasks_of_that_tier() -> None:
 
     for task, tier in TASK_TIERS.items():
         expected = {
-            ModelTier.LIGHT: ModelSpec(LUNA, "minimal"),
+            ModelTier.LIGHT: ModelSpec(LUNA, "low"),
             ModelTier.HEAVY: ModelSpec(TERRA, "high"),
         }.get(tier, ModelSpec(LUNA))
         assert routes[task] == expected, task
@@ -103,6 +103,8 @@ def test_task_override_changes_model_and_keeps_tier_effort(
         {"MODEL_TASK_OVERRIDES": '{"rca.unknown": "gpt-6-luna"}'},
         {"MODEL_TASK_OVERRIDES": '{"chat.respond": "gpt-unknown"}'},
         {"MODEL_HEAVY_REASONING_EFFORT": "extreme"},
+        # 모델이 받지 않는 값 (OpenAI 400). 실행 중이 아니라 기동할 때 걸러야 한다.
+        {"MODEL_LIGHT_REASONING_EFFORT": "minimal"},
         {"MODEL_PRICING": '{"gpt-6-luna": {"input": -1, "output": 0.5}}'},
     ],
 )
