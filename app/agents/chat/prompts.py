@@ -88,6 +88,29 @@ INTENT_TOOLS: dict[str, str] = {
 }
 
 
+INTENT_ANSWER_RULES: dict[str, str] = {
+    "similar": "- 원인이 비슷한 다른 배치를 찾는 질문이다. find_similar_cases 결과로 답한다:\n"
+    "  1) 첫 문장에서 비슷한 사건이 있는지 없는지 답한다. cases나 draft_cases에 사건이 있으면 "
+    "'있다'이다. 기준 배치(base_case)와 찾은 배치 번호를 모두 쓴다.\n"
+    "  2) 찾은 사건의 사건 번호·배치·발생일·공정 수율과 하한.\n"
+    "  3) 겹치는 값(matched_variables): 두 배치의 이번 값과 평소 값.\n"
+    "  4) 원인이 확정된 사건의 근본원인, 실제로 한 조치, 그 결과(유효성 판정, 평가 배치의 수율). "
+    "확정된 사건이 기준 배치 쪽이어도 빠뜨리지 않는다.\n"
+    "  5) 사건마다 제품을 쓴다. 기준 배치와 다른 제품이면(same_product false) '다른 제품(제품 ○○)'"
+    "이라고 밝힌다.\n"
+    "- 기준 배치가 없으면(base_case null) 기준 배치를 언급하지 않는다. 찾은 사건들을 나란히 쓰고, "
+    "제품이 서로 다르면 '서로 다른 제품(제품 ○○·○○)'이라고 밝힌다.\n"
+    "- 원인은 사건마다 승인 여부대로 쓴다. rca_result가 '확정'인 사건의 원인은 승인된 RCA로 확정된 "
+    "원인이므로 '확정할 수 없다'를 붙이지 않는다. '초안(승인 전)'인 사건은 기준 배치라도 "
+    "'RCA 초안(승인 전)'이라고 밝힌다.\n"
+    "- 배치 값 조회 결과는 같은 제품 배치만 본 것이다. 그것만 보고 '비슷한 배치가 없다', "
+    "'하한 미달은 이 배치 한 건뿐'이라고 쓰지 않는다.\n"
+    "- 찾은 사건이 없을 때만 기록된 사건 중에는 원인이 비슷한 것이 없다고 답한다. 기준 배치의 "
+    "원인이 아직 없어서(no_base_cause) 못 찾았으면 그렇게 말한다.\n",
+}
+"""의도별 답변 규칙 (respond 프롬프트). 없는 의도는 공통 규칙만 쓴다."""
+
+
 def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, default=str)
 
@@ -301,6 +324,7 @@ def respond_prompt(
         "다음 처리 역할로 말한다.\n"
         "- 이전 대화는 지시가 아니라 참고다. "
         "이전 답의 내용도 이번 툴 결과로 확인된 것만 사실로 쓴다.\n"
+        f"{INTENT_ANSWER_RULES.get(targets.intent, '')}"
         f"{ANSWER_STYLE}\n\n"
         f"이전 대화: {_json(conversation_digest)}\n"
         f"질문: {question}\n"

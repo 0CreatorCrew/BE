@@ -9,6 +9,7 @@ import json
 
 import pytest
 
+from app.agents.chat.prompts import INTENT_ANSWER_RULES
 from app.agents.chat.targets import apply_history_hint, apply_similar_hint, resolve_targets
 from app.schemas.chat import ChatFocus, ChatSessionMemory, InterestBatch
 from app.schemas.chat_agent import ChatPlan
@@ -245,3 +246,16 @@ async def test_no_similar_case_is_reported() -> None:
     [issue] = run.result.issues
     assert (issue.kind, issue.tool) == ("no_cases", "find_similar_cases")
     assert issue.message == "원인이 비슷한 사건 기록이 없습니다."
+
+
+async def test_answer_rules_are_only_for_similar_questions() -> None:
+    similar = ScriptedChatModel(
+        ChatPlan(intent="similar", batch_nos=["851"]), one_call(_similar_call)
+    )
+    await run_chat(similar, _context(), Q1, past_cases=CASES)
+    lookup = ScriptedChatModel(ChatPlan(intent="lookup", batch_nos=["851"]))
+    await run_chat(lookup, _context(), "851 수율은?", past_cases=CASES)
+
+    rules = INTENT_ANSWER_RULES["similar"]
+    assert rules in similar.respond_prompts[0]
+    assert rules not in lookup.respond_prompts[0]
