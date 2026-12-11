@@ -512,7 +512,7 @@ docs/API.md              # API별 동작
 scripts/demo_scenario.py # 시연 순서 자동 실행 (--server-log: 모델 지표)
 scripts/compare_models.py # 모델 조합 비교 (metrics.json)
 k8s/                     # 배포 매니페스트
-tests/                   # 단위·Agent·통계·벡터 검색·DB 통합 테스트, load/ (k6 부하 테스트)
+tests/                   # 단위·Agent·통계·벡터 검색·DB 통합 테스트
 compose.yaml             # 로컬 postgres:18, seed
 Dockerfile
 openapi.json
@@ -582,13 +582,13 @@ uv run ruff format .
 
 ### 부하 테스트 (k6)
 
-`tests/load/tc04.js`는 동시 사용자 50명이 화면별 API를 30회씩 조회해 응답 시간 P95가 3초 이하인지 봅니다. 조회만 하고 LLM은 쓰지 않으며, 약 3분 걸립니다.
+`report/tc04.js`는 동시 사용자 50명이 화면별 API를 30회씩 조회해 응답 시간 P95가 3초 이하인지 봅니다. 조회만 하고 LLM은 쓰지 않으며, 약 3분 걸립니다.
 
 [실행 2](#2-db-띄우기)·[실행 4](#4-시연-데이터-적재)를 마치고 서버를 띄운 뒤 실행합니다. k6는 설치하지 않고 Docker로 돌립니다.
 
 ```bash
 PRO_PW=<pro 비밀번호> QA_PW=<qa 비밀번호> \
-  docker run --rm -i -e PRO_PW -e QA_PW grafana/k6 run - < tests/load/tc04.js
+  docker run --rm -i -e PRO_PW -e QA_PW grafana/k6 run - < report/tc04.js
 # 사용자 수·서버: -e VUS=2 -e BASE_URL=http://host.docker.internal:8010
 ```
 
