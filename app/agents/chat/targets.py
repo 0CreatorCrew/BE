@@ -18,6 +18,10 @@
 - 지난 사건 질문(intent history: '저번에 수율이 떨어졌을 때 원인')은 배치 데이터 없이 사건 툴로
   답한다. 질문에 쓴 배치가 있으면 그 배치의 사건, 없으면 원인이 확정된 가장 최근 사건이고
   지금 보던 배치(focus)의 사건은 뺀다(`case_exclude`). 세션의 focus·관심 배치는 바꾸지 않는다.
+- 비슷한 사건 질문(intent similar: '851과 비슷한 배치가 이전에 있었나?')의 배치는 찾을 사건이
+  아니라 **기준 배치**다. 질문의 배치 → 없으면 보던 배치 (`case_exclude` = 기준 배치, 사건 툴이
+  이 배치를 기준으로 찾는다). 보던 배치는 견줄 대상으로 함께 넘긴다. 기준이 없어도 지목한
+  원인 지표가 있으면 그것으로 찾고, 둘 다 없으면 지난 사건 질문(history)으로 답한다.
 - 사건 진행 질문(intent report: 'RCA 결과는?', '조치 다 끝났어?')은 배치 데이터가 없어도
   사건 툴로 답한다. 배치는 질문의 것 → 없으면 보던 배치. 배치 상태 issue를 만들지 않는다
   (사건 툴이 사건 유무를 알려 준다).
@@ -28,7 +32,8 @@
 세션 규칙 (`update_session`)
 - 이번에 다룬 배치는 관심 배치에 추가·갱신 (최대 `MAX_INTEREST_BATCHES`, 오래 안 본 것부터 뺀다).
 - focus는 배치를 다룬 턴에만 바뀐다. 지식 질문·지난 사건 질문·확인 질문 턴은 이전 focus를
-  유지한다.
+  유지한다. 비슷한 사건 질문은 보던 배치가 있으면 유지하고, 없으면 기준 배치를 보던 배치로 둔다
+  (다음 질문 '717도 분말 수분이 높았어?'가 이어지게).
 """
 
 import re
@@ -64,6 +69,12 @@ _PAST_WORDS = re.compile(
     r"저번|지난\s*번|지난\s*사건|지난\s*일탈|예전|전에도|이전에|과거\s*(?:사건|일탈|사례)"
 )
 """지난 사건을 가리키는 표현. understand가 cause로 읽어도 지난 사건 질문으로 바로잡는다."""
+_SIMILAR_WORDS = re.compile(r"비슷|유사")
+_CASE_WORDS = re.compile(r"배치|사례|사건|일탈|(?:적|일)이?\s*있")
+SIMILAR_HINT_INTENTS: frozenset[ChatIntent] = frozenset(
+    {"lookup", "compare", "analysis", "cause", "history"}
+)
+"""'비슷한 배치·사건' 표현이 있으면 similar로 바로잡는 의도. 규정·진행·그 밖의 질문은 그대로."""
 DATA_INTENTS: frozenset[ChatIntent] = frozenset({"lookup", "compare", "analysis", "cause"})
 
 NEEDS_BATCH_PROMPT = "어느 배치를 볼까요? 배치 번호를 알려 주세요. (예: 851번)"
@@ -223,6 +234,53 @@ def apply_history_hint(plan: ChatPlan, question: str) -> ChatPlan:
     return plan
 
 
+def apply_similar_hint(plan: ChatPlan, question: str) -> ChatPlan:
+    """'비슷한·유사한'과 '배치·사례·사건'이 함께 있으면 원인이 비슷한 사건을 묻는 질문이다.
+
+    analysis·cause로 읽으면 같은 제품 배치의 값만 보고 '비슷한 배치가 없다'고 답하고, history로
+    읽으면 기준 배치(851) 자신의 사건을 돌려준다 (이슈 #75). 어순은 묻지 않는다
+    ('717 배치 유사한 분말 수분 상승 보였었나?'). 두 배치를 직접 견주는 compare는 그대로 둔다.
+    """
+    if plan.intent not in SIMILAR_HINT_INTENTS:
+        return plan
+    if plan.intent == "compare" and len(plan.batch_nos) > 1:
+        return plan
+    if _SIMILAR_WORDS.search(question) and _CASE_WORDS.search(question):
+        return plan.model_copy(update={"intent": "similar"})
+    return plan
+
+
+def _resolve_similar(
+    plan: ChatPlan, session: ChatSessionMemory, data: BatchContextSet, explicit: list[str]
+) -> Resolution:
+    """비슷한 사건 질문: 기준 배치(`case_exclude`) + 지목한 원인 지표. 배치 툴도 함께 쓴다."""
+    seen = list(session.focus.batch_nos) if session.focus and plan.batch_ref != "none" else []
+    base = next(iter([*explicit, *seen]), None)
+    names = [*plan.metrics, *plan.factors]
+    if base is None and not names:
+        return _resolve_history(plan, session, explicit)
+    batches = list(dict.fromkeys([*explicit, *seen]))[:MAX_CONTEXT_BATCHES]
+    valid, issues = _classify_batches(data, batches)
+    active = _pick_active(data, valid, base) if valid else None
+    # 배치 데이터가 없거나 표에 없는 지표도 사건 툴이 해석하도록 질문의 표현 그대로 넘긴다
+    resolved, unresolved = _resolve_variables(active, names)
+    scopes = {b: scope_label(c) for b in valid if (c := data.context_of(b)) is not None}
+    return Resolution(
+        targets=ChatTargets(
+            intent="similar",
+            batch_nos=batches,
+            process_name=active.scope.process_name if active is not None else None,
+            factors=[*resolved, *unresolved],
+            carried_over=not explicit and bool(seen),
+            batch_scopes=scopes,
+            cross_scope=len(set(scopes.values())) > 1,
+        ),
+        active=active,
+        issues=[i for i in issues if i.kind == "batch_not_found"],
+        case_exclude=[base] if base else [],
+    )
+
+
 def _resolve_history(plan: ChatPlan, session: ChatSessionMemory, explicit: list[str]) -> Resolution:
     """지난 사건 질문: 배치 데이터 없이 사건 툴. 배치를 쓰지 않았으면 보던 배치의 사건을 뺀다."""
     targets = ChatTargets(intent="history", batch_nos=explicit[:MAX_CONTEXT_BATCHES])
@@ -274,6 +332,8 @@ def resolve_targets(
     explicit = list(dict.fromkeys(normalize_batch_no(b) for b in plan.batch_nos if b.strip()))
     if intent == "history":
         return _resolve_history(plan, session, explicit)
+    if intent == "similar":
+        return _resolve_similar(plan, session, data, explicit)
     if intent == "report":
         return _resolve_report(plan, session, data, explicit)
     carried = False
@@ -387,7 +447,9 @@ def update_session(
 ) -> ChatSessionMemory:
     turn = session.turn + 1
     interest = {b.batch_no: b for b in session.interest}
-    keep_targets = targets.intent in SESSION_KEEPING_INTENTS
+    keep_targets = targets.intent in SESSION_KEEPING_INTENTS or (
+        targets.intent == "similar" and session.focus is not None
+    )
     for batch in [] if keep_targets else targets.batch_nos:
         ctx = data.context_of(batch)
         previous = interest.get(batch)

@@ -41,7 +41,12 @@ from app.agents.chat.state import (
     ChatState,
     session_of,
 )
-from app.agents.chat.targets import apply_history_hint, resolve_targets, update_session
+from app.agents.chat.targets import (
+    apply_history_hint,
+    apply_similar_hint,
+    resolve_targets,
+    update_session,
+)
 from app.agents.messages import answered_messages, tool_call_log
 from app.agents.model_routing import ModelFactory, task_config, task_model
 from app.agents.progress import SKIP_STREAM_TAG, emit_answer, emit_step
@@ -359,7 +364,8 @@ class ChatNodes:
             ],
             task_config(config, model_task, SKIP_STREAM_TAG),
         )
-        return {"plan": apply_history_hint(plan, state["question"])}
+        question = state["question"]
+        return {"plan": apply_history_hint(apply_similar_hint(plan, question), question)}
 
     @staticmethod
     def resolve(state: ChatState) -> dict:
@@ -385,7 +391,7 @@ class ChatNodes:
         return {"answer": answer}
 
     def _tools_for(self, state: ChatState) -> list[BaseTool]:
-        """배치 데이터가 없으면 문서 검색(규정·SOP)·지난 사건만, 한 제품이면 다른 제품 비교 툴은
+        """배치 데이터가 없으면 문서 검색(규정·SOP)·사건 툴만, 한 제품이면 다른 제품 비교 툴은
         뺀다."""
         if state.get(CONTEXT_KEY) is None:
             return [t for t in self._tools if t.name in BATCHLESS_TOOLS]

@@ -62,7 +62,7 @@ class ChatState(TypedDict, total=False):
     needs_clarification: bool
     direct_answer: str  # route=direct일 때의 결정적 답
     issues: list[ChatIssue]  # resolve만 쓴다
-    case_exclude: list[str]  # '저번' 사건에서 뺄 배치 (지금 보던 배치, resolve가 쓴다)
+    case_exclude: list[str]  # '저번' 사건에서 뺄 배치 / 비슷한 사건의 기준 배치 (resolve가 쓴다)
     work: Annotated[list[AnyMessage], add_messages]  # 툴 루프 (대화 messages와 분리)
     answer: str
     # 출력

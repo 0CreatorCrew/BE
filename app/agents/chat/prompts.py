@@ -74,6 +74,11 @@ INTENT_TOOLS: dict[str, str] = {
     "history": "get_past_cases로 지난 사건을 본다. 질문에 배치를 썼으면 batch_nos로, 아니면 "
     "인자 없이 불러 원인이 확정된 가장 최근 사건을 받는다(지금 보던 배치는 서버가 뺀다). "
     "결과에 없는 사건은 지어내지 않는다. 조치 근거 절차가 필요하면 search_sop을 더 부른다.",
+    "similar": "먼저 find_similar_cases로 원인이 비슷한 사건을 찾는다. 기준 배치는 서버가 넣으므로 "
+    "base_batch_no는 생략한다. 확정된 대상의 factors가 있으면 variables로 그대로 넘기고, 없으면 "
+    "생략한다. reason이 no_match면 variables 없이 한 번 더 부른다(기준 배치의 원인 전체로 찾는다). "
+    "배치 값 툴은 같은 제품 배치만 보므로 측정값을 더 확인할 때만 쓰고, 그 결과로 비슷한 배치가 "
+    "있다·없다를 정하지 않는다.",
     "report": "get_incident_status(batch_nos=[대상 배치])로 사건 진행 상황(화면 상태, RCA 결과, "
     "CAPA 조치·담당자·기한, 유효성 평가, 평가 배치, 완료보고서)을 본다. 대상 배치가 없으면 인자 "
     "없이 불러 진행 중인 사건을 본다. 지난 사건과 비교하면 get_past_cases도 부른다. 평가 배치의 "
@@ -179,6 +184,10 @@ def understand_prompt(
         "- '저번에 수율이 떨어졌을 때 원인이 뭐였어?', '지난번 일탈 때 조치는?', '전에도 이런 적 "
         "있어?', '717 때 원인은?'처럼 지난 사건의 원인·조치를 물으면 intent=history. "
         "지난 사건 배치를 썼을 때만 batch_nos에 넣는다.\n"
+        "- '851과 비슷한 배치가 이전에 있었나?', '유사 사례 있어?', '이 원인으로 수율이 떨어진 "
+        "적이 또 있어?', '717도 비슷하게 분말 수분이 높았어?'처럼 원인이 비슷한 다른 배치·사건을 "
+        "물으면 intent=similar. 질문에 쓴 배치는 batch_nos에, 지목한 원인 지표는 factors에 "
+        "넣는다. 배치를 쓰지 않았어도 되묻지 않는다(clarification은 null).\n"
         "- 'RCA에서 원인이 뭐로 나왔어?', 'R1 근거는?', 'CA-R1-01 담당자·기한은?', '조치 다 "
         "끝났어?', '유효성 평가 결과는?', '이번 사건 요약해 줘', '지금 어느 단계야?'처럼 이번 "
         "사건(보고서)의 진행·결과를 물으면 intent=report. '내가 처리할 보고서 있어?', "
@@ -204,6 +213,7 @@ def agent_system(max_tool_calls: int, role: str | None = None) -> str:
         "같은 배치로 다시 부르지 않는다.\n"
         "- 변수 이름이 틀렸다는 오류면 list_variables로 확인하고 고쳐서 다시 부른다.\n"
         "- 과거 사례·지난 사건의 근본원인이나 실제로 수행한 CAPA를 물으면 get_past_cases를 쓴다. "
+        "원인이 비슷한 다른 배치가 있었는지 물으면 find_similar_cases를 쓴다. "
         "결과에 없는 사건·조치는 지어내지 않는다.\n"
         "- search_regulation·search_sop의 query는 질문의 핵심 표현을 짧게 쓴다 "
         "(예: '일탈 보고 기한', '타정 수율 하한 기준'). 짐작한 답·조항 번호·결론을 검색어에 "
@@ -232,7 +242,8 @@ def agent_task(
         f"활성 분석 범위(공용 툴이 읽는 표): {_json(scope_digest(active))}\n"
         if active is not None
         else "배치 데이터 없음 — 규정 검색(search_regulation), SOP 검색(search_sop)과 "
-        "지난 사건(get_past_cases)만 쓸 수 있다.\n"
+        "사건 툴(get_past_cases, find_similar_cases, get_incident_status, get_my_tasks)만 "
+        "쓸 수 있다.\n"
     )
     other = [scope_digest(c) for c in data.contexts if c is not active]
     return (
