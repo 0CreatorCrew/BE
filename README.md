@@ -572,6 +572,72 @@ psql -X -q -f dump.sql
 
 DB 스키마는 자동으로 바뀌지 않습니다. 스키마가 바뀐 변경은 배포에 맞춰 [RDS를 다시 만듭니다](#rds-만들기).
 
+### 배포 순서
+
+1. 기능 PR을 `develop`에 합칩니다. 모든 PR은 CI(ruff, 포맷, pytest)를 거칩니다.
+2. `develop` → `main` PR을 올립니다. 제목은 `[Release] vX.Y.Z`이고 **Create a merge commit**으로 합칩니다.
+3. `main`에 push되면 [deploy.yml](.github/workflows/deploy.yml)이 실행됩니다.
+   1. 이미지 빌드 후 ECR에 push (꼬리표 `backend-<커밋 SHA>`)
+   2. [k8s/render_backend.py](k8s/render_backend.py)가 `k8s/backend.yaml`에 이미지 주소를 채워 `kubectl apply`
+   3. Pod가 하나씩 교체될 때까지 대기 (최대 600초)
+4. GitHub Actions의 `Deploy` 실행에서 마지막 단계(배포 뒤 상태 보기)의 출력으로 결과를 확인합니다.
+
+`deploy.yml`은 자체 실행기(`runs-on: self-hosted`)에서 돕니다. 클러스터에 접속할 수 있는 망 안의 컴퓨터에 Docker·AWS CLI·kubectl·Python 3을 설치하고, 저장소 Settings → Actions → Runners의 안내대로 등록한 뒤 `./run.sh`로 켜 둡니다. 실행기가 꺼져 있으면 배포는 대기하다가 켜면 이어서 실행됩니다.
+
+### 접속과 확인
+
+클러스터는 EKS `skala-pg`의 네임스페이스 `p8-3`, 주소는 `https://p8-3.skala-ai.com`입니다 (허용된 망에서만 열립니다). `kubectl`은 클러스터 운영 포털에서 받은 접속 파일로 씁니다.
+
+```bash
+export KUBECONFIG=<받은 접속 파일 경로>
+
+kubectl -n p8-3 get pods -l app=backend                      # 2개 모두 2/2 Running
+curl -s https://p8-3.skala-ai.com/health                     # "database":"ok"
+kubectl -n p8-3 logs deploy/backend -c backend --tail=100    # 로그
+kubectl -n p8-3 port-forward svc/backend 8080:80             # Swagger: http://localhost:8080/docs
+```
+
+- Pod에는 컨테이너가 2개 있습니다: `backend`(API 서버), `logship`(로그를 Loki로 전달). 로그는 Grafana(`https://p8-3.skala-ai.com/grafana`)에서 `{job="backend"}`로 검색합니다.
+- 배포된 Swagger에서 부르는 API는 배포 DB를 실제로 바꿉니다.
+- `Dockerfile`의 `CMD`를 바꾸면 `k8s/backend.yaml`의 `command`도 같이 바꿉니다.
+
+### 되돌리기
+
+```bash
+kubectl -n p8-3 rollout undo deployment/backend
+kubectl -n p8-3 rollout status deployment/backend --timeout=300s
+```
+
+그다음 원인이 된 커밋을 `develop`에서 되돌리고 다시 릴리스합니다. 그대로 두면 다음 배포가 같은 변경을 다시 적용합니다.
+
+### RDS 접속
+
+RDS는 클러스터 안에서만 접속됩니다. [RDS 만들기](#rds-만들기)의 `psql` 명령을 로컬에서 실행하려면 중계 Pod를 거칩니다. 이때 [RDS 만들기](#rds-만들기)의 첫 줄(`export PGHOST=<endpoint> …`) 대신 아래 3번의 값을 씁니다.
+
+```bash
+# 1. 중계 Pod
+kubectl -n p8-3 run pg-tunnel --image=alpine/socat --restart=Never -- \
+  tcp-listen:5432,fork,reuseaddr tcp-connect:<endpoint>:5432
+# 2. 로컬 15432 → 중계 Pod (이 터미널은 열어 둔다)
+kubectl -n p8-3 port-forward pod/pg-tunnel 15432:5432
+# 3. 다른 터미널에서 접속 값을 넣고 psql 작업
+export PGHOST=localhost PGPORT=15432 PGDATABASE=<db> PGUSER=<user> PGSSLMODE=require
+# 4. 끝나면 중계 Pod를 지운다 (터미널을 닫아도 Pod는 남는다)
+kubectl -n p8-3 delete pod pg-tunnel
+```
+
+## 외부 서비스
+
+| 서비스 | 용도 | 과금 | 사이트 |
+|---|---|---|---|
+| OpenAI API | Agent의 LLM (RCA·CAPA·물어보기) | 유료 (토큰 사용량) | <https://platform.openai.com> |
+| Qdrant Cloud | KGMP·SOP·논문 벡터 검색 | 요금제에 따라 다름 | <https://cloud.qdrant.io> |
+| LangSmith (선택) | Agent 실행 추적 | 요금제에 따라 다름 | <https://smith.langchain.com> |
+| Hugging Face Hub | 임베딩 모델(`intfloat/multilingual-e5-small`) 내려받기 | 무료 | <https://huggingface.co/intfloat/multilingual-e5-small> |
+| AWS (EKS·ECR·RDS) | 배포 환경 | 유료 | <https://aws.amazon.com> |
+
+설정 방법은 [실행 1. 환경변수](#1-환경변수)를 따릅니다.
+
 ## 테스트
 
 ```bash
