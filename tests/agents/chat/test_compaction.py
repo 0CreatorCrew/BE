@@ -6,13 +6,19 @@
 - 턴 출력(result)은 세션에 남지 않는다.
 """
 
+from uuid import uuid4
+
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
+from langgraph.checkpoint.memory import InMemorySaver
 
-from app.agents.chat.nodes import messages_to_fold
+from app.agents.chat.graph import build_chat_graph
+from app.agents.chat.nodes import messages_to_fold, turn_input
+from app.core.llm_models import ModelTask
 from app.schemas.chat_agent import ChatPlan
-from tests.agents.chat.conftest import ChatConversation, make_chat_context
+from tests.agents.chat.conftest import ChatConversation, as_data, make_chat_context
 from tests.agents.chat.fake_model import ScriptedChatModel, call, one_call
+from tests.agents.routing import RoutingProbe
 
 pytestmark = pytest.mark.anyio
 
@@ -118,3 +124,25 @@ async def test_summary_failure_keeps_answer_and_conversation() -> None:
     await chat.ask(retry, "그럼 평균 타정 압력은 다시?", ctx)
     assert len(retry.summary_prompts) == 1
     assert len((await chat.state())["messages"]) == 2
+
+
+async def test_each_llm_call_uses_its_task_model() -> None:
+    """understand·agent·respond·compact가 자기 작업의 모델을 요청하고 `task:` tag를 붙인다."""
+    ctx = make_chat_context()
+    probe = RoutingProbe(_compare_model())
+    graph = build_chat_graph(probe.factory)
+    graph.checkpointer = InMemorySaver()
+    config = probe.config(thread_id=str(uuid4()), **SMALL_MEMORY)
+
+    await graph.ainvoke(turn_input("850번과 851번 타정 수율 비교해 줘", as_data(ctx)), config)
+    probe.model = _follow_model(summary=lambda _p: "요약")
+    await graph.ainvoke(turn_input("그럼 평균 타정 압력은?", as_data(ctx)), config)
+
+    expected = {
+        ModelTask.CHAT_UNDERSTAND,
+        ModelTask.CHAT_AGENT,
+        ModelTask.CHAT_RESPOND,
+        ModelTask.CHAT_COMPACT,
+    }
+    assert probe.requested == expected
+    assert probe.tagged == {str(t) for t in expected}

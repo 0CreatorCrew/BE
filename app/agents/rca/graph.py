@@ -10,8 +10,9 @@ checkpointer는 붙이지 않는다 (한 번에 끝까지 도는 실행, AGENTS.
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send
 
+from app.agents.model_routing import ModelFactory
 from app.agents.rca import nodes
-from app.agents.rca.five_why import ModelFactory, build_five_why_graph
+from app.agents.rca.five_why import build_five_why_graph
 from app.agents.rca.state import CONTEXT_KEY, RcaState
 from app.core.llm import get_model
 

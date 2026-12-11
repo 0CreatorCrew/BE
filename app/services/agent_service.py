@@ -18,9 +18,11 @@ from app.agents.messages import (
     langchain_to_chat_message,
     remove_tool_calls,
 )
+from app.agents.model_routing import MODELS_KEY
 from app.agents.progress import SKIP_STREAM_TAG
 from app.core.config import Settings
 from app.core.exceptions import ReservedConfigKeyError
+from app.core.llm_models import ModelSpec, ModelTier
 from app.core.logging_config import bind_log_context, get_log_context
 from app.schemas.agent import (
     AgentInfo,
@@ -34,8 +36,15 @@ from app.schemas.agent import (
 
 logger = logging.getLogger(__name__)
 
-RESERVED_CONFIG_KEYS = {"thread_id", "user_id", "model"}
+RESERVED_CONFIG_KEYS = {"thread_id", "user_id", "model", MODELS_KEY}
 ANONYMOUS_USER_ID = "anonymous"
+
+
+def _spec_label(spec: ModelSpec) -> str:
+    """`gpt-6-luna` 또는 `gpt-6-luna/low`."""
+    effort = f"/{spec.reasoning_effort}" if spec.reasoning_effort else ""
+    return f"{spec.model}{effort}"
+
 
 type RunStatus = Literal["ok", "interrupted", "error", "cancelled"]
 type RunMode = Literal["invoke", "stream", "background", "state_stream"]
@@ -449,7 +458,9 @@ class AgentService:
         """RunnableConfig(configurable·LangSmith 메타데이터·콜백) 조립, log context 묶기."""
         run_id = run_id or uuid4()
         thread_id = thread_id or str(uuid4())
-        model = self._settings.DEFAULT_MODEL  # 요청이 고를 수 없다
+        # 요청이 고를 수 없다. 작업별 모델은 설정의 등급이 정한다 (app/agents/model_routing.py).
+        model = self._settings.DEFAULT_MODEL
+        routes = self._settings.model_routes
         # 장기 메모리(store) 네임스페이스. 익명 사용자끼리 메모리가 섞이지 않게 실행마다 분리한다.
         memory_user_id = (
             f"{ANONYMOUS_USER_ID}:{uuid4()}" if end_user.source == "anonymous" else end_user.id
@@ -464,6 +475,7 @@ class AgentService:
             "thread_id": thread_id,
             "user_id": memory_user_id,
             "model": model,
+            MODELS_KEY: {str(task): spec.to_config() for task, spec in routes.items()},
         }
         run_logger = AgentRunLogger()
         config = RunnableConfig(
@@ -477,6 +489,14 @@ class AgentService:
                 "user_id": end_user.id,
                 "user_id_source": end_user.source,
                 "model": str(model),
+                # 등급 → 모델 (LangSmith에서 어떤 조합으로 돈 실행인지 구별)
+                "models": {
+                    str(tier): _spec_label(self._settings.tier_spec(tier)) for tier in ModelTier
+                },
+                "model_overrides": {
+                    str(task): str(name)
+                    for task, name in self._settings.MODEL_TASK_OVERRIDES.items()
+                },
                 "request_id": get_log_context().get("request_id"),
             },
             configurable=configurable,

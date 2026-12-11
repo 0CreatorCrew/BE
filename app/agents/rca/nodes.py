@@ -22,11 +22,11 @@ from typing import Any
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 
+from app.agents.model_routing import ModelFactory, task_config, task_model
 from app.agents.progress import emit_step
 from app.agents.rca import progress_text as pt
 from app.agents.rca import prompts, scoring
 from app.agents.rca.five_why import (
-    ModelFactory,
     data_gap_chain,
     failed_chain,
     max_tool_calls,
@@ -41,6 +41,7 @@ from app.agents.rca.state import CONTEXT_KEY, FiveWhyTask, RcaState
 from app.agents.tools import analysis
 from app.agents.tools._tooling import as_context
 from app.core.exceptions import StatsInputError
+from app.core.llm_models import ModelTask
 from app.schemas.investigation import AgentStep, Category6M, InvestigationContext
 from app.schemas.rca import PHASE_LABELS
 from app.schemas.rca_agent import (
@@ -72,10 +73,6 @@ logger = logging.getLogger(__name__)
 MAX_KEY_VARIABLES = 3
 MAX_FACTORS = 6
 NO_DATA_GAP = "분석 데이터 없음"
-
-
-def _model(factory: ModelFactory, config: RunnableConfig):
-    return factory(config["configurable"]["model"])
 
 
 def _ctx(state: dict[str, Any]) -> InvestigationContext:
@@ -236,13 +233,16 @@ def make_hypothesize(factory: ModelFactory):
         ctx = _ctx(state)
         screening = state["screening"]
         _start(2, "hypothesize")
-        structured = _model(factory, config).with_structured_output(HypothesisDraftList)
+        model_task = ModelTask.RCA_HYPOTHESIZE
+        structured = task_model(factory, config, model_task).with_structured_output(
+            HypothesisDraftList
+        )
         drafts = await structured.ainvoke(
             [
                 SystemMessage(prompts.SYSTEM_BASE),
                 HumanMessage(prompts.hypothesize_prompt(ctx, screening)),
             ],
-            config,
+            task_config(config, model_task),
         )
         hypotheses = normalize_hypotheses(drafts.hypotheses, ctx, screening)
         step = _done(
@@ -447,7 +447,10 @@ def make_consolidate(factory: ModelFactory):
         hypotheses = state["hypotheses"]
         chains = _chains(state)
         _start(5, "consolidate")
-        structured = _model(factory, config).with_structured_output(CauseGroupDraftList)
+        model_task = ModelTask.RCA_CONSOLIDATE
+        structured = task_model(factory, config, model_task).with_structured_output(
+            CauseGroupDraftList
+        )
         drafts = await structured.ainvoke(
             [
                 SystemMessage(prompts.SYSTEM_BASE),
@@ -457,7 +460,7 @@ def make_consolidate(factory: ModelFactory):
                     )
                 ),
             ],
-            config,
+            task_config(config, model_task),
         )
         groups = normalize_groups(drafts, hypotheses)
         by_code = {h.code: h for h in hypotheses}
@@ -572,13 +575,16 @@ def make_prioritize(factory: ModelFactory):
                     ),
                 }
             )
-        structured = _model(factory, config).with_structured_output(AssessmentDraftList)
+        model_task = ModelTask.RCA_PRIORITIZE
+        structured = task_model(factory, config, model_task).with_structured_output(
+            AssessmentDraftList
+        )
         drafts = await structured.ainvoke(
             [
                 SystemMessage(prompts.SYSTEM_BASE),
                 HumanMessage(prompts.prioritize_prompt(items, scoring.ADOPT_THRESHOLD)),
             ],
-            config,
+            task_config(config, model_task),
         )
         proposed = {a.hypothesis_code: (a.review_status, a.rationale) for a in drafts.assessments}
         assessments = rank_hypotheses(hypotheses, chains, support, groups, proposed)
@@ -834,10 +840,11 @@ def make_draft(factory: ModelFactory):
             ],
             "groups": [g.model_dump() for g in state["cause_groups"]],
         }
-        structured = _model(factory, config).with_structured_output(ReportDraft)
+        model_task = ModelTask.RCA_DRAFT
+        structured = task_model(factory, config, model_task).with_structured_output(ReportDraft)
         report = await structured.ainvoke(
             [SystemMessage(prompts.SYSTEM_BASE), HumanMessage(prompts.report_prompt(payload))],
-            config,
+            task_config(config, model_task),
         )
         result = assemble_result(
             ctx, screening, hypotheses, chains, state["cause_groups"], assessments, report

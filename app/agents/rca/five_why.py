@@ -14,10 +14,8 @@ START → investigate ⇄ tools → conclude → verify → END
 """
 
 import json
-from collections.abc import Callable
 from typing import Annotated, Any, TypedDict
 
-from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import (
     AIMessage,
     AnyMessage,
@@ -30,10 +28,12 @@ from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode
 
 from app.agents.messages import answered_messages, tool_call_log
+from app.agents.model_routing import ModelFactory, task_config, task_model
 from app.agents.rca import prompts
 from app.agents.rca.state import CONTEXT_KEY
 from app.agents.tools import build_investigation_tools, search_literature, search_regulation
 from app.agents.tools._tooling import as_context
+from app.core.llm_models import ModelTask
 from app.schemas.investigation import EvidenceRef
 from app.schemas.rca_agent import (
     MAX_WHYS,
@@ -45,8 +45,6 @@ from app.schemas.rca_agent import (
     WhyEvidence,
     WhyStep,
 )
-
-type ModelFactory = Callable[[str], BaseChatModel]
 
 DEFAULT_MAX_TOOL_CALLS = 10
 MAX_TOOL_CALLS_KEY = "rca_max_tool_calls"
@@ -204,7 +202,8 @@ def build_five_why_graph(model_factory: ModelFactory):
 
     async def investigate(state: FiveWhyState, config: RunnableConfig) -> dict:
         hypothesis = state["hypothesis"]
-        bound = model_factory(config["configurable"]["model"]).bind_tools(
+        model_task = ModelTask.RCA_FIVE_WHY_INVESTIGATE
+        bound = task_model(model_factory, config, model_task).bind_tools(
             [tools_by_name[n] for n in prompts.playbook_tools(hypothesis.category_6m)]
         )
         messages = state.get("messages") or []
@@ -213,7 +212,7 @@ def build_five_why_graph(model_factory: ModelFactory):
             ctx = as_context(state[CONTEXT_KEY], CONTEXT_KEY)
             new.append(HumanMessage(prompts.five_why_task(ctx, state["screening"], hypothesis)))
         system = SystemMessage(prompts.five_why_system(hypothesis, max_tool_calls(config)))
-        response = await bound.ainvoke([system, *messages, *new], config)
+        response = await bound.ainvoke([system, *messages, *new], task_config(config, model_task))
         return {
             "messages": [*new, response],
             "tool_calls_used": state.get("tool_calls_used", 0) + len(response.tool_calls),
@@ -229,7 +228,8 @@ def build_five_why_graph(model_factory: ModelFactory):
     async def conclude(state: FiveWhyState, config: RunnableConfig) -> dict:
         messages = answered_messages(state["messages"])
         calls = list(tool_call_log(messages).values())
-        structured = model_factory(config["configurable"]["model"]).with_structured_output(
+        model_task = ModelTask.RCA_FIVE_WHY_CONCLUDE
+        structured = task_model(model_factory, config, model_task).with_structured_output(
             FiveWhyDraft
         )
         draft = await structured.ainvoke(
@@ -238,7 +238,7 @@ def build_five_why_graph(model_factory: ModelFactory):
                 *messages,
                 HumanMessage(prompts.five_why_conclude(calls)),
             ],
-            config,
+            task_config(config, model_task),
         )
         return {"draft": draft}
 
