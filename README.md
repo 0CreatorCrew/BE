@@ -1,12 +1,98 @@
 # 제약 공정 수율 일탈 분석·관리 AI 서비스 · BE
 
-![python](https://img.shields.io/badge/python-3.12-blue)
-![fastapi](https://img.shields.io/badge/FastAPI-009688)
-![langgraph](https://img.shields.io/badge/LangGraph-OpenAI-1C3C3C)
-![postgresql](https://img.shields.io/badge/PostgreSQL-18-4169E1)
-![qdrant](https://img.shields.io/badge/Qdrant-dense-DC244C)
+![python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
+![fastapi](https://img.shields.io/badge/FastAPI-0.165+-009688?logo=fastapi&logoColor=white)
+![langgraph](https://img.shields.io/badge/LangGraph-1.2+-1C3C3C?logo=langchain&logoColor=white)
+![openai](https://img.shields.io/badge/OpenAI-gpt--6--luna-412991?logo=openai&logoColor=white)
+![postgresql](https://img.shields.io/badge/PostgreSQL-18-4169E1?logo=postgresql&logoColor=white)
+![sqlalchemy](https://img.shields.io/badge/SQLAlchemy-2.1+_async-D71F00?logo=sqlalchemy&logoColor=white)
+![qdrant](https://img.shields.io/badge/Qdrant-dense-DC244C?logo=qdrant&logoColor=white)
+![uv](https://img.shields.io/badge/uv-lockfile-DE5FE9?logo=uv&logoColor=white)
+![docker](https://img.shields.io/badge/Docker-compose-2496ED?logo=docker&logoColor=white)
+![kubernetes](https://img.shields.io/badge/Amazon_EKS-replicas_2-326CE5?logo=kubernetes&logoColor=white)
+![actions](https://img.shields.io/badge/GitHub_Actions-CI%2FCD-2088FF?logo=githubactions&logoColor=white)
 
 타정 수율 일탈이 감지되면 발생보고서, 근본원인 분석(RCA), 시정·예방조치(CAPA), 유효성 평가, 완료보고서까지 이어지는 업무를 처리하는 API 서버입니다. 보고서 초안은 Agent가 쓰고, 승인은 공정 엔지니어와 품질 담당자가 합니다.
+
+## 한눈에 보기
+
+| | |
+|---|---|
+| 하는 일 | 수율 일탈 감지 → 발생보고서 → RCA → CAPA → 유효성 평가 → 완료보고서 |
+| 서비스 주소 | `https://p8-3.skala-ai.com` (허용된 망에서만 열림) |
+| API 문서 | 로컬 <http://localhost:8000/docs> |
+| 관련 저장소 | [FE](https://github.com/0CreatorCrew/FE) · [AI](https://github.com/0CreatorCrew/AI) |
+| 유료 API | OpenAI (필수). 사이트와 키 설정은 [외부 서비스](#외부-서비스) |
+| 문의 | 이 저장소의 [Issues](https://github.com/0CreatorCrew/BE/issues) |
+
+### 가장 빠른 실행
+
+```bash
+uv sync && cp .env.example .env     # .env에 DB 값과 OPENAI_API_KEY를 넣는다
+docker compose up -d                # PostgreSQL 18
+uv run uvicorn app.main:app --reload
+```
+
+<http://localhost:8000/health>에서 `"database": "ok"`가 보이면 성공입니다. 자세한 순서는 [실행](#실행)에 있습니다.
+
+## 목차
+
+| 처음 온 사람 | 운영하는 사람 | 코드를 고치는 사람 |
+|---|---|---|
+| [실행](#실행) | [배포](#배포) | [Architecture](#architecture) |
+| [시연: 배치 851](#시연-배치-851-일탈부터-종결까지) | [배포 순서](#배포-순서) | [Directory Structure](#directory-structure) |
+| [배경](#배경) | [접속과 확인](#접속과-확인) | [API](#api) |
+| [Overview](#overview) | [되돌리기](#되돌리기) | [DB 관리](#db-관리) |
+| [Features](#features) | [RDS 만들기](#rds-만들기) | [테스트](#테스트) |
+| [업무 단계와 권한](#업무-단계와-권한) | [문제 해결](#문제-해결) | [Tech Stack](#tech-stack) |
+| [한계](#한계) | [외부 서비스](#외부-서비스) | [참고자료](#참고자료) |
+
+<details>
+<summary>전체 목차</summary>
+
+- [실행](#실행)
+  - [0. 준비](#0-준비)
+  - [1. 환경변수](#1-환경변수)
+  - [2. DB 띄우기](#2-db-띄우기)
+  - [3. 서버 실행](#3-서버-실행)
+  - [4. 시연 데이터 적재](#4-시연-데이터-적재)
+  - [5. LangSmith 추적 (선택)](#5-langsmith-추적-선택)
+  - [로그](#로그)
+- [시연: 배치 851 일탈부터 종결까지](#시연-배치-851-일탈부터-종결까지)
+  - [스크립트로 전체 흐름 확인](#스크립트로-전체-흐름-확인)
+  - [스크립트가 실행하는 기능](#스크립트가-실행하는-기능)
+  - [스크립트 결과 읽기](#스크립트-결과-읽기)
+  - [모델 조합 비교](#모델-조합-비교)
+  - [Swagger에서 직접 진행](#swagger에서-직접-진행)
+  - [curl로 시연 API만 호출](#curl로-시연-api만-호출)
+  - [다시 시작하기](#다시-시작하기)
+  - [문제 해결](#문제-해결)
+- [배경](#배경)
+  - [전체 프로젝트에서의 위치](#전체-프로젝트에서의-위치)
+- [Overview](#overview)
+- [Features](#features)
+- [업무 단계와 권한](#업무-단계와-권한)
+- [Architecture](#architecture)
+- [Tech Stack](#tech-stack)
+- [API](#api)
+  - [공통 규칙](#공통-규칙)
+  - [실시간 (SSE)](#실시간-sse)
+- [Directory Structure](#directory-structure)
+- [DB 관리](#db-관리)
+  - [주요 테이블](#주요-테이블)
+  - [RDS 만들기](#rds-만들기)
+- [배포](#배포)
+  - [배포 순서](#배포-순서)
+  - [접속과 확인](#접속과-확인)
+  - [되돌리기](#되돌리기)
+  - [RDS 접속](#rds-접속)
+- [외부 서비스](#외부-서비스)
+- [테스트](#테스트)
+  - [부하 테스트 (k6)](#부하-테스트-k6)
+- [한계](#한계)
+- [참고자료](#참고자료)
+
+</details>
 
 ## 실행
 
