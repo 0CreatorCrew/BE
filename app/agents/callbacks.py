@@ -89,7 +89,7 @@ def estimate_cost(
             + cached * cached_rate
             + tokens["output"] * price.output
         ) / PER_MILLION
-    return round(total, 6)
+    return total  # 반올림하지 않는다 (작은 호출의 비용이 0이 되고 합계가 어긋난다)
 
 
 class AgentRunLogger(AsyncCallbackHandler):
