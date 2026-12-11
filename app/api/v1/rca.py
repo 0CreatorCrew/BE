@@ -67,7 +67,10 @@ async def start_rca(
     summary="RCA 진행 상황 구독 (SSE)",
     description=(
         "DB에 저장된 진행 기록만 보낸다. 연결이 끊겨도 분석은 계속되고, 다시 연결하면 "
-        "그 시점의 실제 진행 상태 스냅샷부터 받는다. 실행 기록이 없으면 404."
+        "그 시점의 실제 진행 상태 스냅샷부터 받는다. 실행 기록이 없으면 404.\n\n"
+        "`stage_label`은 지금 하는 일(가장 최근에 시작한 일의 문구, 5 Why는 끝난 수/전체 수)이고 "
+        "실행이 끝나면 '분석 완료', 실패·취소되면 '분석 중단'이다. "
+        "`steps[].text`는 끝난 일의 문구다."
     ),
     response_class=StreamingResponse,
     responses=_SSE_RESPONSE,

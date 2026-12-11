@@ -47,7 +47,7 @@ uv add <pkg> / uv add --dev <pkg>        # 의존성 추가
 | ruff              | 0.17 (dev)         | black/isort/flake8 대체                                     |
 | langgraph         | 1.2                | 에이전트 그래프. checkpointer/store로 대화 메모리             |
 | langchain-core    | 1.8                | 메시지 타입(`HumanMessage`, `AIMessage` …), `RunnableConfig` |
-| langchain-openai  | 1.8                | `ChatOpenAI` — 직접 생성 금지, `get_model()` 사용             |
+| langchain-openai  | 1.8                | `ChatOpenAI` — 직접 생성 금지, `get_model(ModelSpec)` 사용 (`reasoning_effort`·`max_retries`) |
 | PostgreSQL        | 18 (로컬 Docker) / RDS | 스키마 정본 `data/schema.sql`                               |
 | SQLAlchemy        | 2.1 (`[asyncio]`)  | async API(`AsyncSession`, `async_sessionmaker`), 2.0 스타일 `select()` |
 | psycopg           | 3.3 (`[binary]`)   | 유일한 PostgreSQL 드라이버 (`postgresql+psycopg`). `asyncpg` 금지 |
@@ -77,10 +77,10 @@ app/
 │   ├── timezone.py      # KST, to_kst()·to_naive_kst()
 │   ├── logging_config.py # 로깅 설정, log context(bind_log_context), text/json 포맷터
 │   ├── tracing.py       # LangSmith Client 홀더(tracing) — 실행마다 LangChainTracer 생성
-│   ├── llm_models.py    # LLM 모델 이름 enum (OpenAIModelName)
-│   ├── llm.py           # get_model() — LangChain chat model 팩토리
+│   ├── llm_models.py    # LLM 모델 이름 enum, 작업 ModelTask·등급 ModelTier·TASK_TIERS, ModelSpec, ModelPrice
+│   ├── llm.py           # get_model(ModelSpec | 모델 이름) — LangChain chat model 팩토리 (프로필별 캐시)
 │   ├── embeddings.py    # get_embedder() — 쿼리 임베딩 (onnxruntime CPU, e5 접두사)
-│   ├── batch_variables.py # 배치 비교 변수 카탈로그 (열 이름 → 화면 이름·단위·6M·출처)
+│   ├── batch_variables.py # 배치 비교 변수 카탈로그 (열 이름 → 화면 이름·단위·6M·출처, 다르게 부르는 이름 VARIABLE_ALIASES)
 │   └── stats/           # 공용 통계 분석 (순수 계산, I/O 없음) — 아래 "Statistics" 참고
 │       ├── table.py     # FeatureTable → numpy, 변수 존재 검사
 │       ├── outliers.py  # 변수별 Z-score · IQR
@@ -99,7 +99,7 @@ app/
 │       ├── rca.py       # RCA 시작(202)·진행·결과·근거 자료, RCA 보고서 편집·발송·승인 (/rca/{id}/report)
 │       ├── incidents.py # 보고서 목록·목록 변경 SSE·처리 대기 카드·라이프사이클, 발생보고서 상세·편집·승인(→ RCA 자동 시작)
 │       ├── batches.py   # 수율 대시보드 배치 카드: 공정 진행 상태·수율·양품 수·같은 주성분 로트 평균
-│       ├── campaigns.py # 수율 대시보드 상단 그래프(운영 중인 캠페인), 과거 이력 조회(타정 완료 배치, 3m·6m·1y·all·날짜 범위)
+│       ├── campaigns.py # 수율 대시보드 상단 그래프(운영 중인 캠페인), 과거 이력 조회(타정 완료 배치 + 같은 캠페인의 예정 배치, 3m·6m·1y·all·날짜 범위)
 │       ├── capa.py      # CAPA 보고서 편집·승인, 조치 이행 기록, 유효성 평가 (/capa/{id}…)
 │       ├── completion.py # 완료보고서 편집·작성 완료(사건 종결)
 │       ├── chat.py      # 물어보기 대화 만들기·다시 열기, 질문 POST /chat/threads/{id}/messages (SSE)
@@ -109,7 +109,7 @@ app/
 ├── services/            # [Business] 도메인 로직
 │   ├── agent_service.py # 에이전트 실행(invoke/stream, run_state, prepare_state/stream_state) 오케스트레이션
 │   ├── investigation_context_service.py # 발생보고서·배치 번호 → InvestigationContext (RCA·CAPA·Chat 입력)
-│   ├── chat_service.py  # 물어보기: 대화(소유·제목), 세션 읽기·컨텍스트 적재(prepare) → 턴 태스크(ChatTurnRegistry) → 이벤트 스트림
+│   ├── chat_service.py  # 물어보기: 대화(소유·제목), 세션 읽기·컨텍스트·사건·내 처리 대기 적재(prepare) → 턴 태스크(ChatTurnRegistry) → 이벤트 스트림
 │   ├── rca_service.py   # RCA 백그라운드 실행(rca_runs)·진행 접기·결과 저장/재구성
 │   ├── capa_agent_service.py # CAPA Agent 자동 흐름(capa_runs)·확정(capa_plan)·유효성 평가 초안, 놓친 사건 감시
 │   ├── background.py    # RCA·CAPA 공용: RunManager·실행 기록(steps) 저장·진행 구독
@@ -131,7 +131,8 @@ app/
 │   └── {domain}_service.py
 ├── agents/              # [Agent] LangGraph 그래프와 실행 인프라
 │   ├── registry.py      # AgentRegistry + agent_registry (에이전트 등록 위치)
-│   ├── callbacks.py     # AgentRunLogger — 실행 1건의 LLM 호출·토큰·툴 호출 집계 (내용 X)
+│   ├── callbacks.py     # AgentRunLogger — 실행 1건의 LLM 호출·토큰·툴 호출 집계 (내용 X), 모델별 토큰·추정 비용·작업별 지표
+│   ├── model_routing.py # task_model()·task_config() — 작업별 모델 선택 + `task:` tag (LLM을 부르는 노드 공용)
 │   ├── lazy.py          # LazyLoadingAgent (async 초기화가 필요한 에이전트용)
 │   ├── memory.py        # checkpointer / store 생성 (memory | postgres — 풀 1개, `agent_memory` 스키마)
 │   ├── messages.py      # LangChain 메시지 ↔ ChatMessage 변환, 툴 루프 정리(answered_messages·tool_call_log)
@@ -142,6 +143,7 @@ app/
 │   │   ├── stats_tools.py   # build_stats_tools(context_key) — InjectedState 래퍼 6개
 │   │   ├── lookup.py        # 조회·계산 툴 계산층 (배치 값·기록·같은 로트/설비 배치·배치 비교·집계)
 │   │   ├── context_tools.py # build_context_tools(context_key) — 조회·계산 툴 6개
+│   │   ├── case_tools.py    # 사건 툴 (Chat): get_past_cases — 지난 사건, get_incident_status — 사건 진행, find_similar_cases — 원인이 비슷한 사건, get_my_tasks — 질문자의 처리 대기
 │   │   └── document_tools.py # search_regulation — KGMP 고시 검색, search_literature — 원인 논문 검색 (RCA 5 Why), search_sop — 사내 SOP 검색 (CAPA·Chat)
 │   ├── rca/             # RCA Agent — 아래 "RCA Agent" 참고
 │   ├── capa/            # CAPA Agent — 아래 "CAPA Agent" 참고 (graph·state·nodes·write·verify·evaluation·prompts)
@@ -149,7 +151,8 @@ app/
 │   │   ├── state.py         # RcaState (CONTEXT_KEY="rca_context"), FiveWhyTask
 │   │   ├── nodes.py         # 단계 노드 (gather·hypothesize·five_why·relate·consolidate·prioritize·draft)
 │   │   ├── five_why.py      # 가설 하나의 5 Why 서브그래프 + 근거 검증(verify_chain)
-│   │   ├── screening.py     # 1단계 결정적 분석, 유사 사례, 인자 차트 series
+│   │   ├── screening.py     # 1단계 결정적 분석(평소 값 비교·RF 학습 ModelFit), 유사 사례, 인자 차트 series
+│   │   ├── progress_text.py # 진행 화면 '한 일' 문구 (완료 이벤트, 순수 함수, 70자)
 │   │   ├── scoring.py       # 근거 점수·판정 가드·우선순위 (순수 함수)
 │   │   └── prompts.py       # 프롬프트 + 6M별 툴 playbook
 │   ├── chat/            # Chat Agent (물어보기) — 아래 "Chat Agent" 참고
@@ -213,14 +216,17 @@ tests/
 ├── conftest.py          # anyio_backend, client, fake_registry(echo 에이전트) fixture
 ├── test_{domain}.py     # DB 불필요한 테스트
 ├── test_chat_turns.py  # 물어보기 턴 태스크 — done 뒤 압축·저장, 연결 끊김, 409·대기 (DB 불필요)
+│                       # (chat/test_history.py — 지난 사건·사건 진행, chat/test_similar.py — 원인이 비슷한 사건, chat/test_my_tasks.py — 역할·내 처리 대기)
 ├── test_batch_card.py  # 배치 카드 규칙 — 공정 상태·현재 공정·양품 수·평균 (DB 불필요)
 ├── test_campaign_state.py # 수율 대시보드 배치 상태 규칙 (DB 불필요)
 ├── test_incident_draft.py # 발생보고서 초안 문장 (DB 불필요)
 ├── test_demo_source.py  # 시연 trace 일시 이동 — 타정 종료 = 적재 시각, 간격·값·IPC 상세, 비교시험 (DB 불필요)
 ├── test_errors.py       # 오류 응답 본문 (DB 불필요)
+├── test_model_metrics.py # 모델 조합 비교 지표 — 서버 JSON 로그 → metrics.json → 조합 판정 (DB 불필요)
 ├── test_response_time.py # 응답 시각 +09:00, CustomModel 누락 검사 (DB 불필요)
 ├── test_notification_text.py # 알림 제목·요약·부족분(%p), SSE id 줄 (DB 불필요)
 ├── test_report_workflow.py # 보고서 상태 전이·권한·문서 상태 문구 (DB 불필요)
+├── test_rca_progress.py # RCA 진행 스냅샷 — 지금 하는 일·5 Why 수·6M 칸, 종료 문구, 이전 기록 (DB 불필요)
 ├── test_capa_similar.py / test_capa_document_evidence.py # CAPA 분석 유사 사례 순위·문서 근거 묶기 (DB 불필요)
 ├── stats/               # app/core/stats 단위 테스트 (합성 데이터, 외부 의존 없음)
 ├── agents/              # 공용 툴·progress 테스트 (합성 InvestigationContext, 외부 의존 없음)
@@ -230,16 +236,17 @@ tests/
 ├── vector/              # 실제 Qdrant Cloud + 실제 임베딩 모델 테스트 (QDRANT_* 없으면 skip, 읽기 전용)
 └── db/                  # testcontainers postgres:18 통합 테스트 (Docker 없으면 skip)
     ├── conftest.py      # postgres_url(세션 스코프), database(get_database override + TRUNCATE)
-    ├── test_seed.py     # 시연 데이터(dump.sql) 적재·재실행·오류, 717 종결 보고서, 851 알림 → RCA 승인, 예정 배치 대시보드, 과거 이력 상태, 850~852 카드
+    ├── test_seed.py     # 시연 데이터(dump.sql) 적재·재실행·오류, 717 종결 보고서, 851 알림 → RCA 승인, 예정 배치 대시보드, 과거 이력 상태(예정 853~861 포함), 850~852 카드
     ├── test_demo.py     # 시연 API — dump.sql과 값 대조, CSV 값 보존, 적재 시각(851·852 겹침), 적재·삭제 반복, 조치 수행 → 852 적재 → 평가, 종결까지 전체 시연, 실행 중 RCA 삭제
     ├── test_schema.py   # schema.sql ↔ ORM 일치 검사
     ├── test_rca.py      # RCA API — 대본 RCA 그래프로 시작·진행·저장·다시 분석
     ├── test_capa.py / test_capa_api.py # CAPA Agent — 자동 흐름·확정·유효성 평가·놓친 사건·POST /capa/{id}
     ├── test_agent_memory.py # Postgres checkpointer — 새 풀에서도 이어지는 thread, agent_memory 스키마
     ├── test_batches.py  # 배치 카드 API — 공정 상태·보류·양품 수, 로트 평균 대상·결측, 401·404
-    ├── test_campaigns.py # 운영 중인 캠페인 API — 종료·다른 제품 제외, 배치 전부·순서·상태 / 과거 이력 — 완료 배치만(운영 중·종료), 걸친 캠페인은 전부, 최근 완료일 기준 기간, 날짜 범위, 422
+    ├── test_campaigns.py # 운영 중인 캠페인 API — 종료·다른 제품 제외, 배치 전부·순서·상태 / 과거 이력 — 완료 배치(운영 중·종료) + 같은 캠페인의 예정 배치(진행 중은 제외), 걸친 캠페인은 전부, 최근 완료일 기준 기간, 날짜 범위, 422
     ├── test_notifications.py # 알림 API — 부족분·ID 일치, 이상 추세+일탈 2건·재감지 무시, 읽음 1번, 수신자 분리·재연결
     ├── test_chat.py     # 물어보기 API — 대화 소유·409·제목, SSE 순서·종료, seed 값 비교, 후속 질문, 재시작 뒤 맥락
+    ├── test_chat_seed.py # 물어보기 × dump.sql — '저번에…'가 717(851이 종결될 때까지), 851과 비슷한 사건이 717, 사건 진행 상황, 역할별 처리 대기
     ├── report_seed.py   # 보고서 테스트 공용 시드 (담당 엔지니어·QA, RCA·CAPA·평가 배치)
     ├── test_incident_events.py # 목록 변경 SSE — 상태·생성·삭제·RCA 실패·CAPA 초안, 남의 사건, 재연결
     ├── test_incidents.py / test_incident_report.py / test_rca_report.py # 목록·발생보고서·RCA 보고서
@@ -301,8 +308,10 @@ POST /api/v1/agents/{agent_id}/invoke | /stream
   → agents/registry.py          (agent_id → 컴파일된 그래프)
   → graph.ainvoke / astream(stream_mode=["updates", "messages", "custom"])
 ```
-- `RunnableConfig.configurable`에 `thread_id`, `user_id`, `model`이 들어간다 (`agent_config`에서 이 키는 예약어 → 422).
-- 그래프 안에서 모델은 `get_model(config["configurable"]["model"])`로 얻는다.
+- `RunnableConfig.configurable`에 `thread_id`, `user_id`, `model`(기본 모델), `models`(작업 → 모델 프로필 표)가 들어간다
+  (`agent_config`에서 이 키는 예약어 → 422).
+- 그래프 안에서 모델은 `task_model(factory, config, ModelTask.X)`로 얻고 `ainvoke(..., task_config(config, ModelTask.X))`로
+  부른다 (`app/agents/model_routing.py`, 아래 "LLM"). 작업이 없는 간단한 그래프는 `get_model(config["configurable"]["model"])`.
 - SSE: `data: {"type": "message"|"token"|"error", "content": ...}` 줄들, 마지막은 `data: [DONE]`.
 - 에이전트/agent_config 검증은 스트림 시작 **전에** 끝나므로 404/422는 일반 JSON 에러로 응답된다.
 
@@ -336,9 +345,37 @@ chatbot = builder.compile()
 - `get_model(model_name)`만 사용한다 (`@cache`로 모델 인스턴스 재사용). `ChatOpenAI(...)`를 직접 만들지 않는다.
 - API 키는 `Settings`에서 명시적으로 넘긴다. pydantic-settings는 `.env`를 `os.environ`에 넣지 않으므로
   LangChain의 환경변수 자동 탐색에 기대지 않는다.
-- **모델은 서버가 정한다.** 모든 실행이 `settings.DEFAULT_MODEL`을 쓴다. 요청 본문에 `model` 칸을 만들지 않고(보내면 무시),
-  `agent_config`의 `model`은 예약어라 422다. `tests/test_agents.py::test_no_request_body_accepts_model`이 검사한다.
+- **모델은 서버가 정한다.** 요청 본문에 `model` 칸을 만들지 않고(보내면 무시), `agent_config`의 `model`·`models`는
+  예약어라 422다. `tests/test_agents.py::test_no_request_body_accepts_model`이 검사한다.
 - 허용 모델은 `settings.available_models` (키가 설정된 프로바이더만). 아니면 `get_model()`이 `ModelNotAvailableError`.
+
+#### 작업별 모델 (이슈 #71) — `app/core/llm_models.py`, `app/agents/model_routing.py`
+LLM을 부르는 곳마다 작업(`ModelTask`)이 있고, 작업은 등급(`ModelTier`, `TASK_TIERS`)에 묶인다. 등급별 모델은 설정이 정한다.
+업무 난이도·응답 속도·도구 호출 정확도·비용 중 무엇을 우선하는지가 등급이다.
+
+| 등급 | 작업 (`ModelTask` 값) | 우선 |
+|---|---|---|
+| `light` | `chat.understand`, `chat.compact` | 속도·비용 (TTFT 앞 분류, `done` 뒤 요약) |
+| `standard` | `chat.respond`, `rca.consolidate` | 균형 |
+| `tool` | `chat.agent`, `rca.five_why.investigate`, `rca.five_why.conclude`, `capa.write.research`, `capa.write.draft` | 도구 호출 정확도 (`verify_chain`·`chunk_id` 인용 검증) |
+| `heavy` | `rca.hypothesize`, `rca.prioritize`, `rca.draft` | 품질 (가설·판정·보고서 서술) |
+
+- 설정: `MODEL_{LIGHT,STANDARD,TOOL,HEAVY}`(비우면 `DEFAULT_MODEL`), `MODEL_*_REASONING_EFFORT`,
+  `MODEL_TASK_OVERRIDES`(JSON, 작업 하나만 다른 모델 — effort는 그 등급 값), `LLM_MAX_RETRIES`.
+  모두 비우면 모든 작업이 `DEFAULT_MODEL` (기존 동작). `Settings.model_routes`가 작업 → `ModelSpec`(모델 + effort) 표다.
+- 잘못된 설정(없는 모델·작업 이름·effort, 키가 없는 모델로 라우팅)은 `Settings` 검증에서 **기동 실패**한다.
+  실행 중에 조용히 `DEFAULT_MODEL`로 바꾸지 않는다.
+- `AgentService._build_run`이 표를 `configurable["models"]`(JSON 값 — checkpoint 메타데이터에 안전)에 넣고,
+  LangSmith metadata에 `models`(등급 → `모델/effort`)·`model_overrides`를 남긴다.
+- 노드 규칙: `task_model(factory, config, ModelTask.X)` + `ainvoke(..., task_config(config, ModelTask.X[, SKIP_STREAM_TAG]))`.
+  `task_config`가 붙인 `task:<작업>` tag로 LangSmith에서 작업별로 거르고, `AgentRunLogger`가 작업별로 집계한다.
+  노드 안에 `task`라는 다른 지역 변수(프롬프트 등)가 흔하므로 작업 변수는 `model_task`로 쓴다.
+- `get_model(spec)`은 `(모델, effort)` 단위로 캐시한다. 그래프 factory 타입은 `ModelFactory = Callable[[ModelSpec], BaseChatModel]`
+  (테스트 대본 모델은 `lambda _spec: model`).
+- 새 LLM 호출을 추가하면 `ModelTask`에 값을 넣고 `TASK_TIERS`에 등급을 정한다 (`tests/test_llm.py::test_every_task_has_a_tier`).
+  노드가 자기 작업의 모델을 요청하는지는 `tests/agents/routing.RoutingProbe`로 검사한다 (작업마다 다른 프로필 12개).
+- 기본 배정은 측정으로 정한다: `scripts/demo_scenario.py --server-log … --label …` → `metrics.json` →
+  `scripts/compare_models.py` (README "모델 조합 비교"). 지표 계산은 `scripts/model_metrics.py`(`tests/test_model_metrics.py`).
 - 프로바이더 추가: `llm_models.py`에 enum 추가 → `AllModelEnum`에 union → `config.py`에 키·`available_models` 분기 →
   `llm.py`에 생성 분기 → `.env.example`.
 
@@ -460,6 +497,8 @@ Chat 서비스     ─ InvestigationContextService.build_batch_contexts(batch_no
   + `variables`(열 → 화면 이름·단위·6M·출처) + `scope`(비교 범위)
   + `records`(배치 번호 → 숫자가 아닌 기록: 설비, 주성분 로트, 작업 시각, 정지 사유, 이탈 사유).
   변수 카탈로그는 `app/core/batch_variables.py` (원료 시험 `api_*`, IPC `ipc_*`는 DB 항목 마스터에서 자동 생성).
+  화면과 다르게 부르는 이름은 `VARIABLE_ALIASES`(예: 분말 수분·투입 수분 → `ipc_powder_container_moisture`)에 둔다. 공백과 끝의
+  `상승`·`증가` 같은 말만 빼고 정확히 같을 때만 바꾼다 (`variable_of_alias`) — 주성분 수분(`api_*`)과 섞지 않는다.
   IPC는 6M `측정`이고, 작업실 온도·상대습도·외기 상대습도(`ENVIRONMENT_IPC_ITEMS`)는 `환경`, 용기 개방·대기 시간(`METHOD_IPC_ITEMS`)과
   개방/밀폐 대기 비교시험(`ipc_powder_trial_*`, `TRIAL_IPC_PREFIX` — 일탈 배치에만 있어 평소 값 없음)은 `방법`, 혼합분말 투입 수분(`MATERIAL_IPC_ITEMS`)은 `자재`다 (흡습은 분말 상태라 측정 관리 가설로 세우지 않는다). 외기 온도는 데이터에 없다.
 - CAPA 조치 후 배치처럼 기준 범위 밖 배치는 `build_context(..., include_order_ids=[...])`로 넣는다.
@@ -474,6 +513,7 @@ Chat 서비스     ─ InvestigationContextService.build_batch_contexts(batch_no
 ### 툴 목록
 `build_investigation_tools(context_key)` = 조회·계산 6개 + 통계 6개. 따로 쓰려면 `build_context_tools` / `build_stats_tools`.
 여러 제품·공정 컨텍스트를 다루는 에이전트(Chat)는 `build_cross_scope_tools(contexts_key)`로 `compare_across_products`를 더한다.
+Chat은 사건 툴(`build_case_tools(cases_key, exclude_key)`·`build_my_tasks_tool(tasks_key)`)도 붙인다 — 서비스가 넣은 사건 목록·처리 대기를 state에서 읽기만 한다.
 
 | 툴 | 화면 용도 |
 |---|---|
@@ -492,6 +532,10 @@ Chat 서비스     ─ InvestigationContextService.build_batch_contexts(batch_no
 | `compare_across_products` | 다른 제품·공정 배치와 **기록값만** 나란히 (`base_scope`·`scope`·`same_scope`). 평소 값·통계 없음 |
 | `search_regulation` | KGMP 고시 검색 — 문서 근거 (검색 문서·문서 위치·원문 발췌·chunk_id) |
 | `search_literature` | 수율 일탈 원인 논문 검색 (영어) — 메커니즘 근거 (논문 제목·저자·쪽·발췌·chunk_id). RCA 5 Why 자재·측정·환경 가설 전용 |
+| `get_past_cases` | 지난 사건의 근본원인·실제 수행한 CAPA. 배치를 주지 않으면 **종결된 가장 최근 사건**(보던 배치 제외, RCA만 승인된 진행 중 사건은 아니다). 진행 중 사건(`in_progress`)은 배치를 지목했거나 종결된 사건이 없을 때만. Chat |
+| `find_similar_cases` | 근본원인이 비슷한 **다른 배치의** 사건. 채택 원인과 연결된 변수(사건의 `factors`)가 기준 배치와 겹치는지로 찾는다 — 6M·제품이 달라도 찾고 `same_product`로 구별. 승인된 사건 `cases`, 승인 전 `draft_cases`. 없으면 `no_results` + `reason`. Chat |
+| `get_incident_status` | 사건 진행: 화면 상태·다음 처리 역할, RCA 결과(확정 \| 초안(승인 전)), CAPA 조치 담당자·기한·수행, 유효성 평가(승인 \| 초안)·평가 배치, 완료보고서. Chat |
+| `get_my_tasks` | 질문자가 담당자인 사건 중 내 역할의 처리 대기 (보고서 관리 카드 기준). Chat |
 | `search_sop` | 사내 SOP 검색 — 작업 절차·기준, 원인별 CA·PA 작성 기준 표, 유효성 판정 규칙 (SOP 제목·절 경로·`section`(절차·사례)·발췌·chunk_id). CAPA·Chat |
 
 ### 규칙
@@ -530,13 +574,26 @@ START → gather(1) → hypothesize(2) ─Send×N→ five_why(3) → relate(4) �
 ```
 | 단계 | 노드 | 방식 |
 |---|---|---|
-| 1 자료 모으기 | `gather` | 결정적. 전체 인자 compare_to_usual + rank_factors + focus 기록 + 유사 사례 → `Screening` |
+| 1 데이터 분석·모델 학습 | `gather` | 결정적. 전체 인자 compare_to_usual(`compare_deviations`) → rank_factors(`fit_model`, RF+SHAP) + focus 기록 + 유사 사례 → `Screening`(학습 정보 `model: ModelFit`) |
 | 2 가설 세우기 | `hypothesize` | LLM 구조화 + `normalize_hypotheses`: 6M 칸 6개 보장, 범주당 2개·전체 8개, 없는 변수 제거, 데이터 없는 범주는 `data_gap` 자리 가설 |
 | 3 5 Why | `five_why` | 가설마다 서브그래프(`five_why.py`): 6M별 playbook 툴 ReAct → 구조화 → `verify_chain`. `data_gap` 가설은 LLM 없이 미확인 |
 | 4 수율과의 관계 | `relate` | 결정적. 모든 가설의 핵심 변수를 한 Holm family로 Spearman + Mann-Whitney(하한 미만 vs 이상) |
 | 5 겹치는지 확인 | `consolidate` | LLM이 같은 메커니즘의 가설을 원인 그룹으로 묶음 (`normalize_groups`로 누락·중복 정리) |
-| 6 원인 번호 | `prioritize` | `scoring.score_hypothesis` + LLM 판정 제안 + `scoring.guard_status` → 채택 그룹에 R1..Rn |
-| — | `draft` | 보고서 서술 칸 LLM 1회 + 근거 행·결과 결정적 조립 → `RcaResult` |
+| 6 원인 순위 | `prioritize` | `scoring.score_hypothesis` + LLM 판정 제안 + `scoring.guard_status` → 채택 그룹에 R1..Rn |
+| 6 보고서 | `draft` | 보고서 서술 칸 LLM 1회 + 근거 행·결과 결정적 조립 → `RcaResult` (새 단계 번호 없이 6단계) |
+
+### 진행 문구 (화면 4 — FE는 받은 문구를 그대로 보여 준다)
+- 노드는 일을 **시작할 때** `emit_step(stage, PHASE_LABELS[phase], event="start", phase=…)`, **끝날 때**
+  `event="done"`(문구 = `progress_text`)을 낸다. phase: `compare`·`train`(1), `hypothesize`(2), `five_why`(3), `relate`(4),
+  `consolidate`(5), `prioritize`·`draft`(6). 0단계 `load`(컨텍스트 적재)는 이벤트 없이 스텝이 0개일 때의 문구다.
+- 시작 문구의 정본은 `app/schemas/rca.py`의 `PHASE_LABELS`("지금 하는 일"), 완료 문구는 `app/agents/rca/progress_text.py`("한 일").
+  완료 문구 예: `과거 13배치와 비교: 24개 항목 중 8개가 평소와 달라요`, `모델 학습 완료(14배치, 항목 27개): 영향이 큰 항목은 …이에요 (참고용)`,
+  `5 Why, 자재 '…': 3단계 중 3단계를 근거로 확인했어요`, `통계 검정: 항목 n개 중 m개가 수율과 유의한 관계예요`, `유력한 원인 1개를 찾았어요: R1 …`.
+- 예외 문구: 모델 학습 실패(`StatsInputError`) → 건너뜀(분석은 계속, `Screening.model` None), 학습 30배치 미만(`importance.FEW_ROWS`)
+  또는 OOB R² < 0.1(`WEAK_OOB_R2`) → `ModelFit.for_reference` → 끝에 "(참고용)". 5 Why는 `outcome`(`confirmed`·`unconfirmed`·
+  `data_gap`·`error`)마다 다른 문구, 검정할 항목 없음 → 건너뜀, 채택 원인 없음 → "근거가 충분한 원인을 찾지 못했어요".
+- 사실 규칙: "학습"은 RF에만(LLM은 학습하지 않는다), 숫자는 그 실행의 계산값만, 중요도는 "영향이 큰 항목"까지만(원인 아님),
+  승인 전이라 "확정" 금지. 값을 채운 뒤 70자 이내(`progress_text.MAX_TEXT`, 긴 제목은 `…`). 문구·값은 로그에 남기지 않는다.
 
 ### 근거 규칙 (`verify_chain`, 결정적)
 - Why의 evidence는 `tool_call_id`가 **이 5 Why 루프에서 성공한 툴 호출**을 가리킬 때만 stat/record/document 근거가 된다
@@ -558,7 +615,7 @@ POST /api/v1/rca/{incident_id}  → RcaService.start  [tx] incident FOR UPDATE, 
   rca_runs.spawn(_execute)       [tx] build_context → AgentService.run_state("rca", {rca_context: ctx})
                                    └ emit_step 이벤트마다 [tx] rca_agent_run.steps에 append
                                  [tx] 결과 저장 + run done + incident 'RCA 보고서 작성 중'
-GET  /rca/{id}/events   → steps를 접은 스냅샷(stage·6M 칸·5 Why done/total)을 SSE로 (연결 직후 1번 + 바뀔 때마다, 끝나면 [DONE])
+GET  /rca/{id}/events   → steps를 접은 스냅샷(stage·stage_label·6M 칸·5 Why done/total)을 SSE로 (연결 직후 1번 + 바뀔 때마다, 끝나면 [DONE])
 GET  /rca/{id}          → 저장된 결과 + 컨텍스트로 인자 차트 재구성 + 한 일 목록(steps)
 GET  /rca/{id}/evidence?category_6m=방법
 ```
@@ -568,6 +625,7 @@ GET  /rca/{id}/evidence?category_6m=방법
   LLM이 도는 수 분 동안 트랜잭션을 열어 두지 않고, 진행 단계를 바로 보여 주기 위해서다. repository는 여전히 commit하지 않는다.
 - 시작 가능 상태: `RCA 진행 중`, `RCA 보고서 작성 중`. 실행 중·CAPA 계획 있음 → 409. 조사자는 body → 기존 보고서 → 승인자 → 보고자.
 - 실패 → `failed` + 오류 step, 종료 시 남은 실행 → `cancelled` (lifespan `rca_runs.cancel_all()`).
+  오류 step 문구는 할 일을 알린다: `오류로 분석이 멈췄어요` / `시간이 초과돼 분석이 멈췄어요` / `분석이 취소됐어요` + `. 다시 시작해 주세요`.
   `RCA_RUN_TIMEOUT_SECONDS`가 지나도 running인 실행(워커가 죽은 경우)은 시작·진행 조회 때 `failed`로 정리한다.
 - 다시 분석: 가설·5 Why·근본원인·조사 데이터는 교체하고 `root_cause:*` 편집 기록도 지운다.
   보고서 서술 칸은 `rca_report_field_edit`에 있는 칸(사람이 고친 칸)이면 덮어쓰지 않는다.
@@ -587,6 +645,11 @@ GET  /rca/{id}/evidence?category_6m=방법
   이벤트마다 저장하고, 구독은 그것을 `fold_progress`로 접어 보낸다. 그래서 실시간으로 보던 화면과 페이지를 벗어났다
   다시 들어와 받은 화면이 정의상 같다. 워커 메모리에서 SSE로 바로 밀어 주는 경로를 만들지 않는다.
 - 구독이 끊겨도 분석(`rca_runs`)은 계속된다. 분석 태스크와 SSE 연결은 서로를 모른다.
+- `fold_progress`: `stage` = 지금까지 나온 가장 큰 단계(0~6), `stage_label`("지금 하는 일") = **가장 최근 시작 이벤트**의 `phase` 문구
+  (그 phase가 지금 단계일 때만; 5 Why는 동시에 돌아 `five_why_done/five_why_total`로 채운다). 실행이 끝나면 `분석 완료`,
+  실패·취소면 `분석 중단`. 시작 이벤트가 없는 이전 기록은 단계의 기본 문구(`STAGE_LABELS`).
+  시작 이벤트는 한 일 목록(`steps`)에서 뺀다(`_shown_steps`). 2·6단계 칸·5 Why 수는 `cells`가 있는 완료 이벤트로만 바꾼다
+  (시작·보고서 이벤트가 개수를 0으로, 칸을 '결과'로 바꾸지 않게). `stage` 번호와 6M 칸 상태값(`CellStatus`)은 FE가 검사하므로 바꾸지 않는다.
 - `RcaService.watch_progress`: 첫 스냅샷을 먼저 읽어 404를 스트림 전에 낸다 → `RCA_PROGRESS_POLL_SECONDS`마다
   가벼운 표식(`progress_marker`: run_id·status·steps 수·경과 초)만 보고, 바뀌었을 때만 전체 run을 읽는다.
   틱마다 짧은 트랜잭션, 스트림 동안 세션을 붙잡지 않는다. 오래된 running 정리는 경과가 타임아웃을 넘었을 때만.
@@ -597,6 +660,8 @@ GET  /rca/{id}/evidence?category_6m=방법
 
 ### 테스트
 - 그래프: `tests/agents/rca/fake_model.ScriptedModel`(bind_tools·with_structured_output만 흉내)로 LLM만 대본으로 바꾸고 툴·통계는 실제로 돈다.
+  `test_graph.py`가 진행 이벤트 순서(시작 → 완료, phase)·문구의 숫자·예외 문구(학습 생략·참고용·5 Why 오류·원인 없음)를,
+  `test_progress_text.py`가 문구 빌더(70자·줄임표)를 확인한다.
 - API: `tests/db/test_rca.py`는 대본 RCA 그래프를 `get_agent_registry` override로 넣고 `rca_runs.wait(incident_id)`로 끝을 기다린다.
   진행 SSE의 이탈·재진입은 `asyncio.Event`로 멈추는 대본 그래프 + `RcaService.watch_progress` 직접 소비로 확인한다
   (httpx `ASGITransport`는 끝나지 않는 스트림을 점진적으로 읽지 못한다).
@@ -698,8 +763,9 @@ START → write(초안) → review ─승인→ write(평가 계획) → review 
 
 ## Chat Agent (물어보기) — `app/agents/chat/`, `app/services/chat_service.py`, `app/api/v1/chat.py`
 
-운영 값 조회·배치 간 비교·통계·전문 지식(KGMP 규정·사내 SOP) 질문에 답한다. 한 대화(thread) 안에서 배치 질문과 배치와 무관한
-지식 질문을 섞어도 맥락이 이어지고, 여러 배치(여러 제품 포함)를 다룰 수 있다. 추천 질문은 범위 밖.
+운영 값 조회·배치 간 비교·통계·전문 지식(KGMP 규정·사내 SOP)·지난 사건·사건 진행 질문에 답한다. 한 대화(thread) 안에서 배치
+질문과 배치와 무관한 지식 질문을 섞어도 맥락이 이어지고, 여러 배치(여러 제품 포함)를 다룰 수 있다. 공정 엔지니어·품질 담당자가
+같이 쓰며 답의 관점만 역할에 맞춘다. 조회만 한다 (편집·승인 요청은 화면을 안내). 추천 질문은 범위 밖.
 
 ### 그래프
 ```
@@ -708,10 +774,10 @@ START → understand → resolve ─┬→ answer_directly ───────
 ```
 | 노드 | 방식 |
 |---|---|
-| `understand` | LLM 구조화 출력 `ChatPlan` (intent·질문에 **명시된** 배치·기준·공정·지표·원인 요인·`batch_ref`·확인 질문). 입력: 요약 + 최근 대화 + 세션. `SKIP_STREAM_TAG` |
+| `understand` | LLM 구조화 출력 `ChatPlan` (intent·질문에 **명시된** 배치·기준·공정·지표·원인 요인·`batch_ref`·확인 질문). 입력: 요약 + 최근 대화 + 세션. `SKIP_STREAM_TAG`. 배치 없는 cause인데 '저번에·지난번' 표현이면 `apply_history_hint`가 history로, '비슷한·유사한' + '배치·사례·사건' 표현이면 `apply_similar_hint`가 similar로 바로잡는다 |
 | `resolve` | 결정적 `targets.resolve_targets(plan, session, data)` → 대상 확정 + 배치 상태 issue + 활성 컨텍스트 + 경로 |
 | `answer_directly` | 결정적 문장을 `emit_answer`로 (확인 질문, 요청 배치가 모두 없음/범위 밖, 원인 요인 데이터 없음 → "확정할 수 없습니다") |
-| `agent` ⇄ `tools` | 공용 툴 12개 + `compare_across_products` + `get_past_cases` + `search_regulation` + `search_sop` ReAct (배치 데이터가 없으면 문서 검색 2개·`get_past_cases`만). 문서 검색 결과(KGMP·SOP)가 `sources`가 된다. 툴 루프는 `work`에 쌓는다. `SKIP_STREAM_TAG`, 툴 호출마다 `emit_step`. 예산 `CHAT_MAX_TOOL_CALLS` |
+| `agent` ⇄ `tools` | 공용 툴 12개 + `compare_across_products` + 사건 툴 4개(`get_past_cases`·`get_incident_status`·`find_similar_cases`·`get_my_tasks`) + `search_regulation` + `search_sop` ReAct (배치 데이터가 없으면 문서 검색 2개·사건 툴 4개만, `BATCHLESS_TOOLS`; 배치를 쓰지 않은 지난 사건 질문은 `PAST_ONLY_TOOLS`). 프롬프트는 질문자 역할(`asker_role`)로 답의 관점을 정한다 (`prompts.role_note`). 문서 검색 결과(KGMP·SOP)가 `sources`가 된다. 툴 루프는 `work`에 쌓는다. `SKIP_STREAM_TAG`, 툴 호출마다 `emit_step`. 예산 `CHAT_MAX_TOOL_CALLS` |
 | `respond` | 툴 결과로 최종 답 LLM 1회 — **이 노드 토큰만** SSE `delta`로 나간다 |
 | `finalize` | 결정적. 성공한 툴 결과에서 `sources`·`issues`·`comparisons` → `ChatResult`, 세션 갱신(`update_session`), 대화에 질문·답 추가, 턴 임시 값 비우기 |
 | `compact` | 대화가 `CHAT_MEMORY_MAX_TOKENS`(근사)를 넘으면 최근 `CHAT_MEMORY_KEEP_TURNS`턴만 남기고 이전 대화를 기존 요약과 합쳐 다시 요약(LLM 1회, `SKIP_STREAM_TAG`) → 접은 메시지 `RemoveMessage`. 실패하면 경고 로그(`error_type`)만 남기고 다음 턴에 다시 시도. `result`를 비운다 |
@@ -722,8 +788,8 @@ START → understand → resolve ─┬→ answer_directly ───────
 | 세션 | `messages` | 대화만 — 턴마다 질문 + 최종 답. 툴 루프(`work`)는 넣지 않는다 |
 | 세션 | `summary` | `compact`가 접은 이전 대화 요약 (배치·비교 방향·확인된 수치·확정 못 한 원인·인용 규정을 남기게 한다) |
 | 세션 | `session` | `ChatSessionMemory`(dict로 저장): `focus`(지금 대상: 배치·기준 배치·공정·지표·intent), `interest`(관심 배치 ≤20, 오래 안 본 것부터 밀어냄), `recent_sources`(≤5), `turn` |
-| 턴 입력 | `question`, `chat_contexts`, `missing_batch_nos`, `excluded_batches` | 서비스가 `nodes.turn_input()`으로 넣는다 (임시 값 초기화 포함) |
-| 임시·출력 | `chat_context`, `work`, `plan`, `targets`, `issues` / `result` | `finalize` / `compact`가 비운다 — 큰 컨텍스트·툴 결과·pydantic 출력이 세션에 남지 않는다 |
+| 턴 입력 | `question`, `chat_contexts`, `missing_batch_nos`, `excluded_batches`, `past_cases`(사건 목록), `asker_role`·`my_tasks`(질문자 역할·처리 대기) | 서비스가 `nodes.turn_input()`으로 넣는다 (임시 값 초기화 포함) |
+| 임시·출력 | `chat_context`, `work`, `plan`, `targets`, `issues`, `case_exclude` / `result` | `finalize` / `compact`가 비운다 — 큰 컨텍스트·툴 결과·pydantic 출력이 세션에 남지 않는다 |
 
 - 실행은 `durability="exit"`: 턴이 끝날 때 한 번만 저장한다. 턴이 실패하면 LangGraph가 실패 지점 state를 저장하지만
   대화·세션 필드는 바뀌지 않았고, 다음 턴 입력(`turn_input`)이 임시 값(`work` 등)을 먼저 비운다.
@@ -735,7 +801,31 @@ START → understand → resolve ─┬→ answer_directly ───────
   → `compare_across_products`(기록값만, 통계 비교 없음을 답에 밝힌다).
 - 서비스(`ChatService.prepare`)가 질문에서 배치 번호 후보를 정규식으로 뽑아(`extract_batch_candidates`, 최대 10개,
   `10개`·`97%`·`2021년`처럼 단위가 붙은 수 제외) 세션의 관심 배치와 합쳐 `build_batch_contexts`로 적재한다.
-  둘 다 없으면 적재하지 않는다. 실제 대상은 LLM(understand)이 정한다.
+  둘 다 없으면 적재하지 않는다. 실제 대상은 LLM(understand)이 정한다. 한국어 단위(개·년·월·일·시·분·초·회·정)는 수가
+  그 단위로 **끝날 때만**(뒤에 조사·공백·문장 끝) 뺀다 — `851 분말`·`851 일탈`·`851 정제`의 851은 후보다.
+- 제조지시 수량·하한·부족분·작업 시각·설비·주성분 로트는 분석 변수가 아니라 배치 기본 정보(`get_focus_batch`)다.
+  지표로 읽혀도 `unknown_metric`으로 알리지 않는다 (`targets.FOCUS_FIELDS`) — 알리면 답이 '기록 없음'이 된다.
+- **사건 질문** — 서비스가 최근 사건 20건(발생 일시 최신순, 상태 무관, `IncidentRepository.list_cases` → `chat_service.case_view`)을
+  턴마다 `past_cases`로 넣는다. 서술 칸은 `CASE_TEXT_CHARS`로 자른다.
+  - `history`(지난 사건의 원인·조치: '저번에 수율이 떨어졌을 때 원인이 뭐였어?', '717 때 원인'): 배치 데이터 없이 사건 툴로 답한다.
+    배치를 쓰지 않았으면(`past_only`) '저번' = **종결된** 가장 최근 사건이다. 진행 중인 사건은 RCA가 승인됐어도 답하지 않고,
+    보던 배치(focus)의 사건도 뺀다(`case_exclude`). 되묻지 않는다. 결정적 규칙이라 LLM이 진행 중인 배치나 보던 배치의 제품 코드를
+    넘겨도 지켜진다(그 제품에 종결된 사건이 없으면 다른 제품의 사건 — `other_product`). 이때 툴은 `get_past_cases`와 문서 검색만
+    붙인다(`PAST_ONLY_TOOLS`). focus·관심 배치는 바꾸지 않는다. 이번 사건과 견주는 질문은 `report`다.
+  - `similar`(원인이 비슷한 다른 배치의 사건: '851과 비슷한 배치가 이전에 있었나?', '유사 사례 있어?', 이슈 #75): 질문의 배치는
+    찾을 사건이 아니라 **기준 배치**(없으면 보던 배치)이고 `case_exclude`로 넘긴다. 사건 툴과 배치 툴을 함께 쓴다.
+    - 겹침은 LLM이 아니라 `case_tools.similar_cases`가 정한다: 사건의 `factors`(RCA 조사 데이터 중 채택 원인 R*과 연결된 변수,
+      `chat_service.case_view`)가 겹친 수 → 최신 순. 851(자재)과 717(방법)처럼 같은 현상도 6M이 다르게 붙어 6M으로는 찾지 않는다.
+    - 기준 배치가 없어도 지목한 원인 지표가 있으면 되묻지 않고 그 지표로 찾는다. 둘 다 없으면 `history`로 답한다.
+    - 보던 배치가 있으면 유지, 없으면 기준 배치가 보던 배치가 된다.
+    - 답변 규칙은 `prompts.INTENT_ANSWER_RULES["similar"]`: 있다/없다 먼저, 다른 제품·RCA 초안임을 밝힘, 같은 제품 배치 값만 보고
+      '비슷한 배치가 없다'고 하지 않음.
+  - `report`(이번 사건의 진행·결과: 'RCA 결과는?', '조치 다 끝났어?', '유효성 평가 결과는?', '내가 처리할 보고서 있어?'):
+    질문의 배치 → 없으면 보던 배치. 배치 데이터가 없어도 되묻지 않는다. 승인 전 RCA·유효성 평가는 `초안(승인 전)`으로
+    넘기고 답도 확정처럼 쓰지 않는다 (`rca_result`, `effectiveness_review.result`).
+- **역할** — 라우터가 로그인 프로필(`CurrentProfileDep`)을 넘기고, 서비스는 역할(`people.role`)만 `asker_role`로 그래프에 넣는다
+  (이름·로그인 ID는 LLM에 보내지 않는다). 내 처리 대기(`chat_service.my_tasks`) = `list_assigned` 중 `wf.SUMMARY_CARDS`의 내 역할
+  상태이고 `wf.is_assignee`인 사건 (보고서 관리 카드와 같은 기준). 다룰 수 있는 데이터는 역할과 무관하게 같다.
 
 ### 데이터 상태 구별 — `ChatIssue.kind`
 | kind | 상황 |
@@ -747,6 +837,7 @@ START → understand → resolve ─┬→ answer_directly ───────
 | `unknown_metric` | 분석 데이터에 없는 지표 |
 | `no_documents` | 문헌 검색(규정·SOP) 결과 없음 (`no_results`). `tool`로 어느 검색인지 구별 |
 | `tool_failed` | 검색 저장소 장애, 예상 못한 툴 예외 (`ToolNode(handle_tool_errors=tool_error_message)` → `[tool_failed]`) |
+| `no_cases` | 찾는 사건이 없음 — 배치의 사건 기록 없음, 종결된 지난 사건 없음, 원인이 비슷한 사건 없음 (`get_past_cases`·`get_incident_status`·`find_similar_cases`의 `no_results`) |
 | `insufficient_evidence` | 원인 질문인데 그 요인 데이터가 없음 (예: 외기 온도. 작업실 온습도·외기 습도는 IPC `ipc_powder_room_*`·`ipc_powder_outdoor_rh`로 있다) → 원인을 확정하지 않는다 |
 
 ### API
@@ -784,13 +875,21 @@ POST …/messages {"message": "..."}
 - 그래프: `tests/agents/chat/fake_model.ScriptedChatModel` — `with_structured_output`(plan)·`bind_tools`(툴 턴 대본)·`ainvoke`
   (`GenericFakeChatModel`로 실제 토큰 스트리밍, 요약 호출은 `SUMMARY_SYSTEM`으로 구별해 `summary` 대본). 툴·통계는 실제로 돈다.
   규정 검색은 `get_vector_search_repository`만 monkeypatch. 여러 턴은 `ChatConversation`(InMemorySaver, 같은 thread_id).
-  `test_session.py`(지식 질문 끼우기·관심 배치·다른 제품 비교), `test_compaction.py`(요약·삭제·보존·실패).
+  `test_session.py`(지식 질문 끼우기·관심 배치·다른 제품 비교), `test_compaction.py`(요약·삭제·보존·실패),
+  `test_history.py`('저번에…' → 종결된 지난 사건만·되묻지 않음·focus 유지, 사건 진행·초안),
+  `test_similar.py`(의도 바로잡기·기준 배치·보던 배치 유지·배치 없는 첫 질문), `test_my_tasks.py`(역할별 처리 대기·관점),
+  `tests/agents/tools/test_case_tools.py`(최근 종결 사건 선택·진행 중 사건·원인 변수가 겹치는 사건).
 - 턴 실행: `tests/test_chat_turns.py` — done이 압축 전에 나가고 연결을 닫아도 턴이 저장됨, 실패한 턴은 세션 불변·다음 턴 정상,
   압축 중 질문은 기다림, 답하는 중 409.
 - API: `tests/db/test_chat.py` — 대본 그래프(registry override)로 SSE 순서·`done`/`error` 종료·스트림 중 열린 트랜잭션 0,
   대화 소유(404)·409·제목, 실제 Chat 그래프 + 대본 LLM으로 seed 값·차이·없는 배치·누락값·후속 질문·다시 열기,
   Postgres checkpointer로 풀·그래프를 새로 만들어도(재시작) 이어지는 대화.
   `_ask`는 SSE 뒤 `chat_turns.wait(thread_id)`로 저장까지 기다린다.
+  `tests/db/test_chat_seed.py` — dump.sql + 시연 851 적재 상태에서 '저번' 사건이 717(발생일·수율·근본원인·조치, 851은 RCA가 승인돼도 종결 전까지 제외),
+  717·851의 진행 상황 값, 공정 엔지니어·품질 담당자의 처리 대기가 다름.
+- 시연 흐름 질문 평가(실제 LLM): `scripts/demo_scenario.py --chat` — 단계(851 적재 → RCA → 발송 → CAPA 진행 → 평가 초안 → 종결)마다
+  두 역할의 질문(`scripts/chat_scenario.py`, 이슈 #54 표, 비슷한 사건은 #75)을 `--chat-runs`(3)번씩 새 대화로 묻고 필수 말·내부 용어·출처로
+  PASS/FAIL, TTFT·완료 P95를 출력한다. 프롬프트를 바꾼 뒤 돌려 비교한다.
 
 ## Notifications (알림) — `app/services/notification_service.py`, `app/api/v1/notifications.py`
 
@@ -957,7 +1056,8 @@ local·dev일 때만 라우터를 등록한다 (`app/main.py`).
 - **전체 시연 검증 (배치 프로그램)**: `DEMO_PRO_PASSWORD=… DEMO_QA_PASSWORD=… uv run python scripts/demo_scenario.py` — 실행 중인 로컬 서버에
   851 적재부터 종결까지 API로 실행(실제 LLM)하고 응답을 `scripts/out/<시각>/`에 남긴 뒤 프롬프트 목표(유보 문구·비교시험 값 인용·
   조치 수행의 852 적재·유효성 판정·알림 수)를 PASS/FAIL로 출력한다. 852는 따로 적재하지 않는다 (조치 수행이 적재).
-  프롬프트를 바꾼 뒤 다시 돌려 비교한다. 사용법·종료 코드는 README "시연 시나리오 스크립트 (배치 프로그램)".
+  프롬프트를 바꾼 뒤 다시 돌려 비교한다. `--chat`을 주면 단계마다 챗봇 질문도 평가한다 (Chat Agent "테스트").
+  사용법·종료 코드는 README "시연 시나리오 스크립트 (배치 프로그램)".
 
 ## SSE — `app/api/sse.py`
 
@@ -995,7 +1095,14 @@ SSE는 HTTP 표현 형식이라 **api 레이어에서만** 만든다. 레이어�
 ### 에이전트 실행 로그
 - 실행 1건당 `agent run finished` 1줄 (`app.services.agent_service`):
   `mode`(invoke/stream), `status`(ok/interrupted/error/cancelled), `model`, `duration_ms`,
-  `llm_calls`, `input_tokens`, `output_tokens`, `tool_calls`, `tool_errors`, `error_type` + context(`request_id`, `agent_id`, `thread_id`, `run_id`).
+  `llm_calls`, `input_tokens`, `output_tokens`, `cached_input_tokens`, `tool_calls`, `tool_errors`, `error_type`
+  + context(`request_id`, `agent_id`, `thread_id`, `run_id`).
+- 모델 선택 지표 (이슈 #71): `models`(응답의 모델 이름), `tokens_by_model`(모델 → input·output·cached),
+  `cost_usd`(단가 `MODEL_PRICING` × 토큰, 반올림 없음 — 단가 없는 모델이 섞이면 null),
+  `tasks`(`task:` tag → calls·duration_ms·토큰, tag 없는 호출은 `-`), `structured_errors`(작업 → 구조화 출력 파싱 실패 수).
+- `tool_errors`는 예외로 끝난 툴과 `handle_tool_error=True`로 처리된 `ToolException`(결과 `status="error"`)을 모두 센다.
+- RCA 5 Why는 가설마다 `five why verified`(INFO) 1줄 — `cited`·`accepted`·`downgraded`(근거 인정률), `confirmed_whys`,
+  `verdict`, `category_6m`. CAPA는 기존 `capa draft rejected`. 개수만 남기고 내용은 남기지 않는다.
 - 집계는 `AgentRunLogger` 콜백이 한다. 툴은 `tool finished`(DEBUG) / `tool failed`(WARNING)로 **이름과 소요 시간만**.
 - **메시지 내용(사용자 입력, LLM 응답, 툴 인자/결과)은 절대 로그에 남기지 않는다.** `tests/test_agent_logging.py`가 검사한다.
 - LLM 트레이싱은 아래 "Tracing — LangSmith" 참고. 로그의 `run_id`가 LangSmith 루트 run id와 같다.
@@ -1487,6 +1594,7 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | `pip install`, `requirements.txt` 생성 | uv 환경과 어긋남, lock 불일치 | `uv add` + `uv.lock` 커밋 |
 | `.env` 커밋, `.env.example` 미동기화 | 비밀값 유출 / 다른 개발자 실행 실패 | `.env`는 gitignore, 키 추가 시 `.env.example` 갱신 |
 | `ChatOpenAI(...)` 등 chat model을 에이전트/서비스에서 직접 생성 | 키 주입·허용 모델 검증·캐시 우회 | `app.core.llm.get_model()` |
+| 노드에서 `config["configurable"]["model"]`로 모델을 얻거나 `task:` tag 없이 LLM 호출 | 작업별 모델 설정이 무시되고 작업별 지표에서 빠짐 | `task_model()` + `task_config()` (`app/agents/model_routing.py`) |
 | api 레이어에서 `app.agents` import, 그래프 직접 호출 | 레이어 건너뛰기 | `AgentServiceDep`로 services를 통해 호출 |
 | 에이전트 그래프를 `compile(checkpointer=...)`로 개별 메모리와 묶기 | lifespan의 공용 checkpointer/store(Postgres)와 분리됨 | `compile()`만 하고 메모리는 lifespan 주입에 맡김 (테스트 제외) |
 | ORM `Base.metadata.create_all()`로 테이블 생성 | `data/schema.sql`(정본)과 어긋남, 코멘트에만 있던 제약 누락 | `schema.sql` 적용 (compose / `psql -f`) |
@@ -1576,7 +1684,7 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | 알림 목록·배지·읽음·실시간                   | `GET /api/v1/notifications` · `…/unread-count` · `POST …/{id}/read` · `GET …/events`(SSE) |
 | SSE 응답 만들기                            | `app.api.sse` (`sse_response`, `event`, `data`) |
 | 수율 대시보드 상단 그래프                   | `GET /api/v1/campaigns/active?product_code=` (수율 상하한은 `mo_step`, 운영 여부는 `campaign.status`) |
-| 과거 이력 조회 | `GET /api/v1/campaigns/history?product_code=&period=3m\|6m\|1y\|all` (또는 `date_from`·`date_to`). 기간 안에 완료 배치가 하나라도 있는 캠페인(운영 중·종료)의 완료 배치 전부, 기간은 가장 최근 완료일 기준 |
+| 과거 이력 조회 | `GET /api/v1/campaigns/history?product_code=&period=3m\|6m\|1y\|all` (또는 `date_from`·`date_to`). 기간 안에 완료 배치가 하나라도 있는 캠페인(운영 중·종료)의 완료 배치 전부 + 그 캠페인의 예정 배치(`state` = `예정`, 수율·완료 일시 null, `planned_count`). 진행 중 배치는 빠지므로 `state`는 조치 필요·종결·정상·예정 4개. 기간은 가장 최근 완료일 기준 |
 | 수율 대시보드 배치 카드 | `GET /api/v1/batches/{batch_no}/card` (공정 상태는 `mo_step` + `br_step` + 열린 사건, 비교는 같은 주성분 로트 배치 평균) |
 | 라이브 시연 배치 적재·초기화 | `POST` · `DELETE /api/v1/demo/batches/851` |
 | 라이브 시연 CAPA 조치 수행 | `POST /api/v1/demo/capa/{incident_id}/actions` (CA·PA 한 번에, 조치 후 배치 852가 없으면 적재 → 유효성 평가) |
@@ -1589,7 +1697,9 @@ diff를 리뷰할 때 아래 항목을 확인한다.
 | 보고서 상태 전이 규칙                        | `report_workflow.EDIT_STEPS` / `APPROVE_STEPS` |
 | 스트리밍 라우트의 DB 세션                   | `FunctionDbSessionDep` (`scope="function"`) |
 | 새 에이전트 추가                        | `app/agents/{name}.py` → `agent_registry.register(...)` |
-| 에이전트에서 LLM 사용                   | `get_model(config["configurable"]["model"])`        |
+| 에이전트에서 LLM 사용                   | `task_model(factory, config, ModelTask.X)` + `task_config(config, ModelTask.X)` (작업 없는 그래프는 `get_model(config["configurable"]["model"])`) |
+| 작업별 모델 바꾸기                       | `.env`의 `MODEL_{LIGHT,STANDARD,TOOL,HEAVY}`(+`_REASONING_EFFORT`)·`MODEL_TASK_OVERRIDES` |
+| 모델 조합 비교                          | `demo_scenario.py --server-log … --label …` → `compare_models.py` |
 | 에이전트 대화 메모리                     | lifespan이 주입하는 checkpointer/store (`AGENT_MEMORY_BACKEND`: memory / postgres), 읽기는 `AgentService.get_state` |
 | HTTP 테스트 클라이언트                  | `httpx.AsyncClient` + `ASGITransport` + `@pytest.mark.anyio` |
 | 테스트에서 의존성 교체                  | `app.dependency_overrides[dep] = fake`              |

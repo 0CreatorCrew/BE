@@ -41,7 +41,9 @@ def build_context_tools(context_key: str = DEFAULT_CONTEXT_KEY) -> list[BaseTool
     @tool
     async def get_focus_batch(ctx: Ctx) -> str:
         """조사 대상 배치의 기본 정보(제품, 공정, 설비, 작업 시작·종료, 수율, 하한, 부족분,
-        주성분 로트, 배치 크기, 발생보고서 번호)와 비교 범위(배치 수, 처음·마지막 배치)를 본다."""
+        주성분 로트, 제조지시 수량(batch_size·batch_size_unit), 발생보고서 번호)와
+        비교 범위(배치 수, 처음·마지막 배치)를 본다. 제조지시 수량·하한·작업 시각은 분석 변수
+        목록에 없고 여기서만 읽는다."""
         return await _run(lookup.get_focus_batch, ctx, context_key)
 
     @tool

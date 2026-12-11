@@ -72,7 +72,7 @@ class FocusBatch(BaseModel):
 class ComparisonScope(BaseModel):
     """비교 범위.
 
-    "자료 모으기, 비교 130배치" 같은 문구와 조사 보고서 '조사 기간 및 비교 범위'에 쓴다.
+    "과거 130배치와 비교: …" 같은 문구와 조사 보고서 '조사 기간 및 비교 범위'에 쓴다.
     """
 
     product_code: str
@@ -172,6 +172,6 @@ class AgentStep(CustomModel):
     """에이전트가 한 일 한 줄. rca_agent_run.steps 원소와 같은 모양."""
 
     stage: int = Field(ge=0, description="단계 번호 (화면 '지금 단계 번호')")
-    text: str = Field(description="화면에 보이는 한 줄 (예: 자료 모으기, 비교 130배치)")
+    text: str = Field(description="화면에 보이는 한 줄 (예: 원인 가설 6개를 세웠어요)")
     at: datetime
     data: dict[str, Any] = Field(default={}, description="화면 갱신용 구조화 값 (6M 칸 상태 등)")

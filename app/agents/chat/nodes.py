@@ -17,10 +17,8 @@
 
 import json
 import logging
-from collections.abc import Callable
 from typing import Any
 
-from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import (
     AIMessage,
     AnyMessage,
@@ -30,22 +28,31 @@ from langchain_core.messages import (
 )
 from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.runnables import RunnableConfig
-from langchain_core.runnables.config import merge_configs
 from langchain_core.tools import BaseTool
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 
 from app.agents.chat import prompts
 from app.agents.chat.state import (
+    CASE_EXCLUDE_KEY,
     CONTEXT_KEY,
     CONTEXTS_KEY,
+    MY_TASKS_KEY,
     PAST_CASES_KEY,
+    PAST_ONLY_KEY,
     ChatState,
     session_of,
 )
-from app.agents.chat.targets import resolve_targets, update_session
+from app.agents.chat.targets import (
+    apply_history_hint,
+    apply_similar_hint,
+    resolve_targets,
+    update_session,
+)
 from app.agents.messages import answered_messages, tool_call_log
+from app.agents.model_routing import ModelFactory, task_config, task_model
 from app.agents.progress import SKIP_STREAM_TAG, emit_answer, emit_step
 from app.agents.tools import as_context, parse_tool_error
+from app.core.llm_models import ModelTask
 from app.schemas.chat import (
     ChatComparison,
     ChatIssue,
@@ -59,7 +66,6 @@ from app.schemas.investigation import BatchContextSet
 
 logger = logging.getLogger(__name__)
 
-type ModelFactory = Callable[[str], BaseChatModel]
 
 DEFAULT_MAX_TOOL_CALLS = 8
 MAX_TOOL_CALLS_KEY = "chat_max_tool_calls"
@@ -76,8 +82,17 @@ CHARS_PER_TOKEN = 2.0
 
 STAGE_UNDERSTAND, STAGE_LOOKUP, STAGE_RESPOND = 1, 2, 3
 
-BATCHLESS_TOOLS = {"search_regulation", "search_sop", "get_past_cases"}
+BATCHLESS_TOOLS = {
+    "search_regulation",
+    "search_sop",
+    "get_past_cases",
+    "get_incident_status",
+    "find_similar_cases",
+    "get_my_tasks",
+}
 """배치 데이터 없이 쓸 수 있는 툴."""
+PAST_ONLY_TOOLS = {"get_past_cases", "search_regulation", "search_sop"}
+"""배치를 쓰지 않은 지난 사건 질문('저번에…')의 툴. 진행 중인 사건을 돌려주는 사건 툴은 뺀다."""
 
 NO_DOCUMENT_MESSAGES: dict[str, str] = {
     "search_regulation": "검색어와 맞는 규정 조항을 찾지 못했습니다.",
@@ -102,6 +117,9 @@ TOOL_STATUS: dict[str, str] = {
     "search_regulation": "규정 문서를 찾고 있어요",
     "search_sop": "SOP를 찾고 있어요",
     "get_past_cases": "지난 사건의 원인과 CAPA를 찾고 있어요",
+    "find_similar_cases": "원인이 비슷한 사건을 찾고 있어요",
+    "get_incident_status": "사건 진행 상황을 확인하고 있어요",
+    "get_my_tasks": "처리할 보고서를 확인하고 있어요",
 }
 
 # 툴 오류 코드 → 데이터 상태. invalid_input(LLM 인자 실수)은 LLM이 고쳐 다시 부르므로 남기지 않는다.
@@ -134,10 +152,6 @@ def messages_to_fold(messages: list[AnyMessage], *, max_tokens: int, keep_turns:
     return messages[: max(len(messages) - keep_turns * 2, 0)]
 
 
-def _model(factory: ModelFactory, config: RunnableConfig) -> BaseChatModel:
-    return factory(config["configurable"]["model"])
-
-
 # ── 결과 조립 (결정적) ──────────────────────────────────────────────────────────
 
 
@@ -161,6 +175,37 @@ def _missing_issue(tool: str, entries: list[dict[str, Any]]) -> list[ChatIssue]:
         for e in entries
         if e.get("batches")
     ]
+
+
+SIMILAR_REASONS: dict[str, str] = {
+    "no_base_case": "{batch} 사건 기록이 없어 원인이 비슷한 사건을 찾을 수 없습니다.",
+    "no_base_cause": "{batch} 사건의 원인이 아직 나오지 않아 비슷한 사건을 찾을 수 없습니다.",
+    "unknown_variable": "질문의 원인 지표를 찾지 못해 비슷한 사건을 찾을 수 없습니다.",
+    "no_match": "원인이 비슷한 사건 기록이 없습니다.",
+}
+"""`find_similar_cases`의 `reason` → 결과 없음(`no_cases`) 문구."""
+
+
+def _no_similar_issue(body: dict[str, Any]) -> ChatIssue:
+    batch = body.get("base_batch_no")
+    message = SIMILAR_REASONS[body["reason"]].format(batch=f"{batch}번 배치의" if batch else "기준")
+    return ChatIssue(
+        kind="no_cases",
+        message=message,
+        batches=[batch] if batch else [],
+        tool="find_similar_cases",
+    )
+
+
+def _no_cases_issue(tool: str, body: dict[str, Any]) -> ChatIssue:
+    missing = [str(b) for b in body.get("not_found") or []]
+    if missing:
+        message = f"{', '.join(missing)}번 배치의 사건 기록이 없습니다."
+    elif body.get("selection") == "batches":
+        message = "그 배치의 사건 기록이 없습니다."
+    else:
+        message = "종결된 지난 사건 기록이 없습니다."
+    return ChatIssue(kind="no_cases", message=message, batches=missing, tool=tool)
 
 
 def collect_tool_outcomes(
@@ -200,6 +245,12 @@ def collect_tool_outcomes(
         elif name in ("compare_batches", "compare_across_products"):
             comparisons.extend(ChatComparison.model_validate(row) for row in body.get("rows", []))
             issues.extend(_missing_issue(name, body.get("missing", [])))
+        elif name in ("get_past_cases", "get_incident_status"):
+            if body.get("status") == "no_results":
+                issues.append(_no_cases_issue(name, body))
+        elif name == "find_similar_cases":
+            if body.get("status") == "no_results":
+                issues.append(_no_similar_issue(body))
         elif name == "get_batch_values":
             issues.extend(_missing_issue(name, body.get("missing", [])))
         elif name == "aggregate_values":
@@ -251,6 +302,9 @@ TURN_RESET: dict[str, Any] = {
     "missing_batch_nos": [],
     "excluded_batches": {},
     PAST_CASES_KEY: [],
+    CASE_EXCLUDE_KEY: [],
+    PAST_ONLY_KEY: False,
+    MY_TASKS_KEY: {},
     "plan": None,
     "targets": None,
     "issues": [],
@@ -261,9 +315,16 @@ TURN_RESET: dict[str, Any] = {
 
 
 def turn_input(
-    question: str, data: BatchContextSet, past_cases: list[dict[str, Any]] | None = None
+    question: str,
+    data: BatchContextSet,
+    past_cases: list[dict[str, Any]] | None = None,
+    *,
+    asker_role: str | None = None,
+    my_tasks: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """한 턴의 그래프 입력. 임시 값을 먼저 비운다.
+
+    `asker_role`: 질문자 역할(프롬프트의 답 관점), `my_tasks`: 질문자의 처리 대기(`get_my_tasks`).
 
     실패한 턴은 finalize를 거치지 않아 실패 지점의 state(툴 루프 `work` 등)가 checkpoint에
     남는다. 다음 턴이 그 위에서 시작해도 이전 턴의 툴 결과를 보지 않게 한다.
@@ -275,6 +336,8 @@ def turn_input(
         "missing_batch_nos": data.missing_batch_nos,
         "excluded_batches": data.excluded_batches,
         PAST_CASES_KEY: past_cases or [],
+        "asker_role": asker_role,
+        MY_TASKS_KEY: my_tasks or {"role": asker_role, "tasks": []},
         "result": None,
     }
 
@@ -289,11 +352,8 @@ class ChatNodes:
 
     async def understand(self, state: ChatState, config: RunnableConfig) -> dict:
         emit_step(STAGE_UNDERSTAND, "질문을 이해하고 있어요")
-        structured = (
-            _model(self._factory, config)
-            .with_structured_output(ChatPlan)
-            .with_config(tags=[SKIP_STREAM_TAG])
-        )
+        model_task = ModelTask.CHAT_UNDERSTAND
+        structured = task_model(self._factory, config, model_task).with_structured_output(ChatPlan)
         plan = await structured.ainvoke(
             [
                 SystemMessage(prompts.SYSTEM_BASE),
@@ -307,9 +367,10 @@ class ChatNodes:
                     )
                 ),
             ],
-            config,
+            task_config(config, model_task, SKIP_STREAM_TAG),
         )
-        return {"plan": plan}
+        question = state["question"]
+        return {"plan": apply_history_hint(apply_similar_hint(plan, question), question)}
 
     @staticmethod
     def resolve(state: ChatState) -> dict:
@@ -318,6 +379,8 @@ class ChatNodes:
             CONTEXT_KEY: resolution.active,
             "targets": resolution.targets,
             "issues": resolution.issues,
+            CASE_EXCLUDE_KEY: resolution.case_exclude,
+            PAST_ONLY_KEY: resolution.past_only,
             "route": resolution.route,
             "needs_clarification": resolution.needs_clarification,
             "direct_answer": resolution.direct_answer or "",
@@ -334,8 +397,10 @@ class ChatNodes:
         return {"answer": answer}
 
     def _tools_for(self, state: ChatState) -> list[BaseTool]:
-        """배치 데이터가 없으면 문서 검색(규정·SOP)·지난 사건만, 한 제품이면 다른 제품 비교 툴은
-        뺀다."""
+        """지난 사건 질문이면 지난 사건·문서 검색만, 배치 데이터가 없으면 문서 검색(규정·SOP)·
+        사건 툴만, 한 제품이면 다른 제품 비교 툴은 뺀다."""
+        if state.get(PAST_ONLY_KEY):
+            return [t for t in self._tools if t.name in PAST_ONLY_TOOLS]
         if state.get(CONTEXT_KEY) is None:
             return [t for t in self._tools if t.name in BATCHLESS_TOOLS]
         if len(state.get(CONTEXTS_KEY) or []) < 2:
@@ -344,11 +409,8 @@ class ChatNodes:
 
     async def agent(self, state: ChatState, config: RunnableConfig) -> dict:
         active = state.get(CONTEXT_KEY)
-        bound = (
-            _model(self._factory, config)
-            .bind_tools(self._tools_for(state))
-            .with_config(tags=[SKIP_STREAM_TAG])
-        )
+        model_task = ModelTask.CHAT_AGENT
+        bound = task_model(self._factory, config, model_task).bind_tools(self._tools_for(state))
         work = state.get("work") or []
         new = []
         if not work:
@@ -360,8 +422,12 @@ class ChatNodes:
                 _conversation(state),
             )
             new.append(HumanMessage(task))
-        system = SystemMessage(prompts.agent_system(max_tool_calls(config)))
-        response = await bound.ainvoke([system, *work, *new], config)
+        system = SystemMessage(
+            prompts.agent_system(max_tool_calls(config), state.get("asker_role"))
+        )
+        response = await bound.ainvoke(
+            [system, *work, *new], task_config(config, model_task, SKIP_STREAM_TAG)
+        )
         for call in response.tool_calls:
             emit_step(
                 STAGE_LOOKUP,
@@ -391,8 +457,12 @@ class ChatNodes:
             calls,
             _dedupe([*(state.get("issues") or []), *tool_issues]),
             _conversation(state),
+            state.get("asker_role"),
         )
-        response = await _model(self._factory, config).ainvoke([HumanMessage(prompt)], config)
+        model_task = ModelTask.CHAT_RESPOND
+        response = await task_model(self._factory, config, model_task).ainvoke(
+            [HumanMessage(prompt)], task_config(config, model_task)
+        )
         return {"answer": str(response.content)}
 
     @staticmethod
@@ -446,12 +516,13 @@ class ChatNodes:
         if not old:
             return done
         try:
-            response = await _model(self._factory, config).ainvoke(
+            model_task = ModelTask.CHAT_COMPACT
+            response = await task_model(self._factory, config, model_task).ainvoke(
                 [
                     SystemMessage(prompts.SUMMARY_SYSTEM),
                     HumanMessage(prompts.summary_prompt(state.get("summary") or "", old)),
                 ],
-                merge_configs(config, {"tags": [SKIP_STREAM_TAG]}),
+                task_config(config, model_task, SKIP_STREAM_TAG),
             )
             summary = str(response.content).strip()
             if not summary:

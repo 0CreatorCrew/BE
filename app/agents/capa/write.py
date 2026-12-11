@@ -15,10 +15,8 @@ START → research ⇄ tools → write → check → END
 """
 
 import logging
-from collections.abc import Callable
 from typing import Any
 
-from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
@@ -35,12 +33,14 @@ from app.agents.capa.verify import (
     verify_plan,
 )
 from app.agents.messages import answered_messages
+from app.agents.model_routing import ModelFactory, task_config, task_model
 from app.agents.tools import (
     build_investigation_tools,
     search_regulation,
     search_sop,
     tool_error_message,
 )
+from app.core.llm_models import ModelTask
 from app.schemas.capa_agent import (
     DRAFT,
     EVAL,
@@ -61,7 +61,6 @@ VERIFIERS = {
 
 logger = logging.getLogger(__name__)
 
-type ModelFactory = Callable[[str], BaseChatModel]
 
 DEFAULT_MAX_TOOL_CALLS = 6
 MAX_TOOL_CALLS_KEY = "capa_max_tool_calls"
@@ -85,11 +84,12 @@ def build_write_graph(model_factory: ModelFactory):
         new: list[AnyMessage] = []
         if not messages:
             new.append(HumanMessage(prompts.task_message(state["cause"], task, state["notes"])))
-        bound = model_factory(config["configurable"]["model"]).bind_tools(
+        model_task = ModelTask.CAPA_WRITE_RESEARCH
+        bound = task_model(model_factory, config, model_task).bind_tools(
             [tools_by_name[n] for n in prompts.research_tools(task.stage)]
         )
         system = SystemMessage(prompts.research_system(task, max_tool_calls(config)))
-        response = await bound.ainvoke([system, *messages, *new], config)
+        response = await bound.ainvoke([system, *messages, *new], task_config(config, model_task))
         return {
             "messages": [*new, response],
             "tool_calls_used": state.get("tool_calls_used", 0) + len(response.tool_calls),
@@ -107,14 +107,15 @@ def build_write_graph(model_factory: ModelFactory):
         messages = answered_messages(state["messages"])
         sources = collect_sources(messages)
         schema = DRAFT_SCHEMAS[task.stage]
-        structured = model_factory(config["configurable"]["model"]).with_structured_output(schema)
+        model_task = ModelTask.CAPA_WRITE_DRAFT
+        structured = task_model(model_factory, config, model_task).with_structured_output(schema)
         draft = await structured.ainvoke(
             [
                 SystemMessage(prompts.SYSTEM_BASE),
                 *messages,
                 HumanMessage(prompts.conclude_message(sources, state.get("feedback"))),
             ],
-            config,
+            task_config(config, model_task),
         )
         return {"draft": draft, "attempts": state.get("attempts", 0) + 1}
 

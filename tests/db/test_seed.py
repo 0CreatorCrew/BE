@@ -309,11 +309,12 @@ async def test_active_campaigns_follow_demo_batches(
 async def test_history_splits_past_batches_into_previous_campaign(
     client: AsyncClient, seed_db: SeedDb, seed_database: Database
 ) -> None:
-    """과거 이력: 제품마다 기준 배치의 캠페인과 과거 배치의 앞 캠페인이 최근 완료순으로 나뉜다."""
+    """과거 이력: 제품마다 기준 배치의 캠페인과 과거 배치의 앞 캠페인이 최근 완료순으로 나뉜다.
+    운영 중 캠페인은 완료 배치 850 뒤에 예정 배치 851~861이 나온다."""
     seed_db.load()
     await _login(client, "pro")
     expected = {
-        "13": [("920013", "운영 중", ["850"]), ("920012", "종료", HISTORY[12:])],
+        "13": [("920013", "운영 중", ["850", *PLANNED]), ("920012", "종료", HISTORY[12:])],
         "17": [("144", "종료", ["716", "717", "718"]), ("143", "종료", HISTORY[:12])],
     }
     for code, campaigns in expected.items():
@@ -329,7 +330,7 @@ async def test_history_batches_have_state(
     client: AsyncClient, seed_db: SeedDb, seed_database: Database
 ) -> None:
     """과거 이력의 배치에도 상태·사건이 있다 ('상태 기록 없음'이 나오지 않는다).
-    851(열린 사건) 조치 필요, 852·850 정상, 717 종결. 예정 배치는 완료 전이라 나오지 않는다."""
+    851(열린 사건) 조치 필요, 852·850 정상, 717 종결, 853~861 예정 (진행 예정)."""
     seed_db.load()
     await _login(client, "pro")
     await _load_demo(client, "851")
@@ -344,8 +345,8 @@ async def test_history_batches_have_state(
     assert states["852"] == ("정상", False)
     assert states["850"] == ("정상", False)
     assert states["717"] == ("종결", True)
-    assert not set(PLANNED[2:]) & states.keys()
-    assert {s for s, _ in states.values()} == {"조치 필요", "정상", "종결"}
+    assert {b: states[b] for b in PLANNED[2:]} == {b: ("예정", False) for b in PLANNED[2:]}
+    assert {s for s, _ in states.values()} == {"조치 필요", "정상", "종결", "예정"}
 
 
 async def test_demo_batch_cards_show_tableting(

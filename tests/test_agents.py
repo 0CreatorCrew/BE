@@ -98,7 +98,7 @@ def test_no_request_body_accepts_model() -> None:
     assert found == []
 
 
-@pytest.mark.parametrize("key", ["thread_id", "user_id", "model"])
+@pytest.mark.parametrize("key", ["thread_id", "user_id", "model", "models"])
 async def test_invoke_with_reserved_config_key_returns_422(
     client: AsyncClient, fake_registry: AgentRegistry, key: str
 ) -> None:

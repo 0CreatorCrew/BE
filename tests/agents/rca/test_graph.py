@@ -4,9 +4,17 @@ from typing import Any
 
 import pytest
 from langchain_core.messages import AIMessage, BaseMessage
+from langgraph.graph import START, StateGraph
 
+from app.agents.rca import screening as screening_module
 from app.agents.rca.graph import build_rca_graph
-from app.agents.rca.state import CONTEXT_KEY
+from app.agents.rca.nodes import gather
+from app.agents.rca.progress_text import MAX_TEXT
+from app.agents.rca.state import CONTEXT_KEY, RcaState
+from app.core.exceptions import StatsInputError
+from app.core.llm_models import ModelTask
+from app.schemas.investigation import InvestigationContext
+from app.schemas.rca import PHASE_LABELS
 from app.schemas.rca_agent import (
     AssessmentDraft,
     AssessmentDraftList,
@@ -20,7 +28,8 @@ from app.schemas.rca_agent import (
     WhyEvidenceDraft,
 )
 from tests.agents.rca.fake_model import ScriptedModel, hypothesis_code, tool_results
-from tests.agents.tools.conftest import make_context
+from tests.agents.routing import RoutingProbe
+from tests.agents.tools.conftest import N_ROWS, make_context
 
 pytestmark = pytest.mark.anyio
 
@@ -140,12 +149,14 @@ def _model() -> ScriptedModel:
     )
 
 
-async def _run(model: ScriptedModel) -> tuple[dict[str, Any], list[Any]]:
+async def _run(
+    model: ScriptedModel, ctx: InvestigationContext | None = None
+) -> tuple[dict[str, Any], list[Any]]:
     graph = build_rca_graph(lambda _name: model)
     events: list[Any] = []
     final: dict[str, Any] = {}
     async for mode, event in graph.astream(
-        {CONTEXT_KEY: make_context()},
+        {CONTEXT_KEY: ctx or make_context()},
         config={"configurable": {"model": "fake"}},
         stream_mode=["custom", "values"],
     ):
@@ -154,6 +165,24 @@ async def _run(model: ScriptedModel) -> tuple[dict[str, Any], list[Any]]:
         else:
             final = event
     return final, events
+
+
+async def test_each_llm_call_uses_its_task_model() -> None:
+    """RCA 노드 6곳이 자기 작업의 모델을 요청하고 `task:` tag를 붙인다."""
+    probe = RoutingProbe(_model())
+
+    await build_rca_graph(probe.factory).ainvoke({CONTEXT_KEY: make_context()}, probe.config())
+
+    expected = {
+        ModelTask.RCA_HYPOTHESIZE,
+        ModelTask.RCA_FIVE_WHY_INVESTIGATE,
+        ModelTask.RCA_FIVE_WHY_CONCLUDE,
+        ModelTask.RCA_CONSOLIDATE,
+        ModelTask.RCA_PRIORITIZE,
+        ModelTask.RCA_DRAFT,
+    }
+    assert probe.requested == expected
+    assert probe.tagged == {str(t) for t in expected}
 
 
 async def test_rca_graph_end_to_end() -> None:
@@ -214,12 +243,70 @@ async def test_rca_graph_end_to_end() -> None:
     # 담당부서: LLM이 쓰지 않고 발생보고서의 관할 부서를 그대로
     assert result.department == "타정 공정팀"
 
-    # 진행 단계: 1→2→3(가설마다 start·done)→4→5→6
-    stages = [e["stage"] for e in events]
-    assert stages[:2] == [1, 2]
-    assert stages[-3:] == [4, 5, 6]
-    assert stages.count(3) == 2 * 6
-    assert events[1]["text"] == "가설 세우기, 6개 남김"
+    # 진행 이벤트: 단계마다 시작(지금 하는 일) → 완료(한 일). 6단계는 순위 → 보고서
+    order = [(e["stage"], e["data"]["phase"], e["data"]["event"]) for e in events]
+    assert order[:6] == [
+        (1, "compare", "start"),
+        (1, "compare", "done"),
+        (1, "train", "start"),
+        (1, "train", "done"),
+        (2, "hypothesize", "start"),
+        (2, "hypothesize", "done"),
+    ]
+    assert sorted(order[6:18]) == sorted([(3, "five_why", "start"), (3, "five_why", "done")] * 6)
+    assert order[18:] == [
+        (4, "relate", "start"),
+        (4, "relate", "done"),
+        (5, "consolidate", "start"),
+        (5, "consolidate", "done"),
+        (6, "prioritize", "start"),
+        (6, "prioritize", "done"),
+        (6, "draft", "start"),
+        (6, "draft", "done"),
+    ]
+    # 시작 문구 = 지금 하는 일 (5 Why는 서비스가 개수로 채운다), 2·6단계 시작에는 cells가 없다
+    starts = {e["data"]["phase"]: e for e in events if e["data"]["event"] == "start"}
+    for phase in ("compare", "train", "hypothesize", "relate", "consolidate", "prioritize"):
+        assert starts[phase]["text"] == PHASE_LABELS[phase]
+    assert "cells" not in starts["hypothesize"]["data"]
+    assert "cells" not in starts["prioritize"]["data"]
+
+    # 완료 문구의 숫자 = 이 실행의 분석 결과
+    screening = state["screening"]
+    done = {e["data"]["phase"]: e for e in events if e["data"]["event"] == "done"}
+    n_outliers = sum(d.outlier for d in screening.deviations)
+    assert done["compare"]["text"] == (
+        f"과거 {screening.n_reference_batches}배치와 비교: "
+        f"{len(screening.deviations)}개 항목 중 {n_outliers}개가 평소와 달라요"
+    )
+    fit = screening.model
+    assert fit is not None and fit.n_rows == N_ROWS
+    assert done["train"]["text"].startswith(
+        f"모델 학습 완료({fit.n_rows}배치, 항목 {fit.n_variables}개): 영향이 큰 항목은 "
+    )
+    assert done["train"]["text"].endswith("(참고용)") == fit.for_reference
+    assert done["hypothesize"]["text"] == "원인 가설 6개를 세웠어요"
+    tested = done["relate"]["data"]["n_tested"]
+    assert tested > 0
+    assert done["relate"]["text"] == (
+        f"통계 검정: 항목 {tested}개 중 {done['relate']['data']['n_significant']}개가 "
+        "수율과 유의한 관계예요"
+    )
+    assert done["consolidate"]["text"] == "가설 3개를 원인 후보 2개로 묶었어요"
+    assert done["prioritize"]["text"] == "유력한 원인 1개를 찾았어요: R1 셋업 장기화"
+    assert done["draft"]["text"] == "조사 보고서 초안을 작성했어요"
+
+    # 5 Why 결과별 문구 (데이터 없는 범주는 이름을 겹치지 않는다)
+    why_texts = {
+        e["data"]["hypothesis_code"]: e["text"]
+        for e in events
+        if e["data"]["phase"] == "five_why" and e["data"]["event"] == "done"
+    }
+    assert why_texts[H_METHOD] == "5 Why, 방법 '셋업 장기화': 2단계 중 1단계를 근거로 확인했어요"
+    assert why_texts[H_ENV] == "5 Why, 환경: 분석할 기록이 없어 확인하지 못했어요"
+    assert why_texts[H_MAN] == "5 Why, 인력: 분석할 기록이 없어 확인하지 못했어요"
+    assert all(len(e["text"]) <= MAX_TEXT for e in events)
+    assert all("확정" not in e["text"] for e in events)
 
     # 6M별 playbook 툴 (데이터 없는 가설은 LLM을 부르지 않는다)
     assert "find_batches" in model.bound_tools[H_MATERIAL]
@@ -227,3 +314,95 @@ async def test_rca_graph_end_to_end() -> None:
     assert H_ENV not in model.bound_tools
 
     assert state["messages"][-1].content == result.summary
+
+
+def _texts(events: list[Any], phase: str) -> list[str]:
+    return [
+        e["text"] for e in events if e["data"]["phase"] == phase and e["data"]["event"] == "done"
+    ]
+
+
+async def test_five_why_error_and_no_cause_texts() -> None:
+    """5 Why 하나가 오류가 나도 분석은 끝까지 간다. 근거를 못 찾으면 원인 없음 문구."""
+
+    def tool_turn(code: str, messages: list[BaseMessage]) -> AIMessage:
+        if code == H_METHOD:
+            raise RuntimeError("boom")
+        return _tool_turn(code, messages)
+
+    def unconfirmed(_: list[BaseMessage]) -> FiveWhyDraft:
+        return FiveWhyDraft(
+            whys=[WhyDraft(question="왜 수율이 낮았나", answer="모름", confirmation="추정")],
+            stop_reason="근거 없음",
+            verdict="insufficient",
+        )
+
+    model = _model()
+    model.tool_turn = tool_turn
+    model.structured[FiveWhyDraft] = unconfirmed
+    state, events = await _run(model)
+
+    whys = {
+        e["data"]["hypothesis_code"]: (e["text"], e["data"]["outcome"])
+        for e in events
+        if e["data"]["phase"] == "five_why" and e["data"]["event"] == "done"
+    }
+    assert whys[H_METHOD] == ("5 Why, 방법: 오류가 나서 확인하지 못했어요", "error")
+    assert whys[H_MATERIAL] == (
+        "5 Why, 자재 '주성분 로트 205': 근거를 찾지 못했어요",
+        "unconfirmed",
+    )
+    assert _texts(events, "prioritize") == ["근거가 충분한 원인을 찾지 못했어요"]
+    assert state["result"].root_causes == []
+    assert _texts(events, "draft") == ["조사 보고서 초안을 작성했어요"]
+
+
+def _shrink(ctx: InvestigationContext, n: int) -> InvestigationContext:
+    """최근 n배치만 남긴 컨텍스트 (마지막 행이 조사 배치)."""
+    table = ctx.table.model_copy(
+        update={
+            "row_ids": ctx.table.row_ids[-n:],
+            "features": {k: v[-n:] for k, v in ctx.table.features.items()},
+        }
+    )
+    scope = ctx.scope.model_copy(update={"n_reference_batches": n - 1})
+    return ctx.model_copy(update={"table": table, "scope": scope})
+
+
+async def _gather_events(ctx: InvestigationContext) -> tuple[dict[str, Any], list[Any]]:
+    builder = StateGraph(RcaState)
+    builder.add_node("gather", gather)
+    builder.add_edge(START, "gather")
+    graph = builder.compile()
+    events: list[Any] = []
+    final: dict[str, Any] = {}
+    async for mode, event in graph.astream({CONTEXT_KEY: ctx}, stream_mode=["custom", "values"]):
+        if mode == "custom":
+            events.append(event.content[0])
+        else:
+            final = event
+    return final, events
+
+
+async def test_model_for_reference_when_few_batches() -> None:
+    """학습 30배치 미만이면 모델 학습 문구 끝에 '(참고용)'."""
+    state, events = await _gather_events(_shrink(make_context(), 14))
+    fit = state["screening"].model
+    assert (fit.n_rows, fit.for_reference) == (14, True)
+    [text] = _texts(events, "train")
+    assert text.startswith(f"모델 학습 완료(14배치, 항목 {fit.n_variables}개)")
+    assert text.endswith(" (참고용)")
+    assert _texts(events, "compare")[0].startswith("과거 13배치와 비교: ")
+
+
+async def test_model_skipped_when_training_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """모델을 학습하지 못해도(StatsInputError) 1단계는 끝나고 다음 단계로 간다."""
+
+    async def fail(*_: Any, **__: Any) -> dict[str, Any]:
+        raise StatsInputError("학습 행이 부족합니다")
+
+    monkeypatch.setattr(screening_module.analysis, "rank_factors", fail)
+    state, events = await _gather_events(make_context())
+    assert state["screening"].model is None
+    assert state["screening"].importance_ranks == {}
+    assert _texts(events, "train") == ["데이터가 부족해 모델 학습을 건너뛰었어요"]

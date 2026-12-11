@@ -279,21 +279,26 @@ async def _history(client: AsyncClient, **params: Any) -> dict[str, Any]:
 async def test_history_finished_batches_of_all_campaigns(
     client: AsyncClient, database: Database
 ) -> None:
-    await _prepare(database, client, {1: "운영 중", 2: "종료", 3: "종료"})
+    await _prepare(database, client, {1: "운영 중", 2: "종료", 3: "종료", 4: "운영 중"})
     await _batch(database, 10, campaign_id=1, day=0, yield_pct=98)  # 운영 중도 완료 배치는 나옴
     await _batch(database, 11, campaign_id=1, day=1)  # 진행 중 → 빠짐
-    await _batch(database, 12, campaign_id=1)  # 예정 → 빠짐
+    await _batch(database, 12, campaign_id=1)  # 예정 → 완료 배치 뒤에 `예정`으로
     await _batch(database, 20, campaign_id=2, day=-30, yield_pct=98)
     await _batch(database, 21, campaign_id=2, day=-29, yield_pct=94, incidents=(CLOSED,))
     await _batch(database, 22, campaign_id=2, day=-28)  # 완료 전 → 빠짐
     await _batch(database, 31, campaign_id=3, day=-11, yield_pct=93, incidents=(CAPA_RUNNING,))
     await _batch(database, 30, campaign_id=3, day=-10, yield_pct=99)
     await _batch(database, 40, campaign_id=3, ps_id=2, day=-10, yield_pct=99)  # 다른 제품
+    await _batch(database, 41, campaign_id=4)  # 완료 배치 없는 캠페인의 예정 → 캠페인째 빠짐
 
     body = await _history(client)
 
     # 최근 캠페인부터, 기간은 가장 최근 완료일(배치 10, 운영 중 캠페인)부터 91일
-    assert _numbers(body) == [("C-1", ["10"]), ("C-3", ["31", "30"]), ("C-2", ["20", "21"])]
+    assert _numbers(body) == [
+        ("C-1", ["10", "12"]),
+        ("C-3", ["31", "30"]),
+        ("C-2", ["20", "21"]),
+    ]
     assert (body["date_from"], body["date_to"], body["batch_count"]) == (
         "2026-08-25",
         "2026-11-24",
@@ -301,7 +306,19 @@ async def test_history_finished_batches_of_all_campaigns(
     )
     # 운영 중 그래프와 같은 상태 규칙: 열린 사건 → 조치 필요, 사건이 모두 완료 → 종결
     states = {b["batch_no"]: b["state"] for c in body["campaigns"] for b in c["batches"]}
-    assert states == {"10": "정상", "20": "정상", "21": "종결", "30": "정상", "31": "조치 필요"}
+    assert states == {
+        "10": "정상",
+        "12": "예정",
+        "20": "정상",
+        "21": "종결",
+        "30": "정상",
+        "31": "조치 필요",
+    }
+    # 예정 배치는 완료 일시·수율 없이, 완료 배치 수에는 들지 않는다
+    active = body["campaigns"][0]
+    assert (active["batch_count"], active["planned_count"]) == (1, 1)
+    planned = active["batches"][1]
+    assert (planned["work_end"], planned["yield_pct"], planned["incident_id"]) == (None, None, None)
     assert [c["status"] for c in body["campaigns"]] == ["운영 중", "종료", "종료"]
     # 카드에는 하한선 하나, 배치에는 번호·완료일·그때 수율·기준·상태·사건
     closed = body["campaigns"][2]
@@ -311,6 +328,7 @@ async def test_history_finished_batches_of_all_campaigns(
         "status": "종료",
         "yield_lower_limit": "95.000",
         "batch_count": 2,
+        "planned_count": 0,
         "batches": [
             {
                 "order_id": 20,

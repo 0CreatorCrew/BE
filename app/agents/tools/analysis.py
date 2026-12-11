@@ -15,6 +15,7 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
+from app.core.batch_variables import variable_of_alias
 from app.core.exceptions import StatsInputError
 from app.core.stats import runner
 from app.schemas.investigation import Category6M, InvestigationContext
@@ -62,7 +63,7 @@ def _skipped(ctx: InvestigationContext, skipped: Sequence[SkippedVariable]) -> l
 
 
 def resolve_variable_name(ctx: InvestigationContext, name: str) -> str:
-    """변수 이름 또는 화면 이름(label)을 열 이름으로. 없으면 비슷한 이름을 알려 준다.
+    """변수 이름·화면 이름(label)·별칭을 열 이름으로. 없으면 비슷한 이름을 알려 준다.
 
     에이전트 노드(RCA 가설 정리, 물어보기 지표 해석)도 쓰는 공개 함수.
     없으면 `StatsInputError(code="unknown_variable")`.
@@ -72,6 +73,8 @@ def resolve_variable_name(ctx: InvestigationContext, name: str) -> str:
     by_label = {info.label: key for key, info in ctx.variables.items()}
     if name in by_label:
         return by_label[name]
+    if (alias := variable_of_alias(name)) in ctx.variables:
+        return alias
     candidates = difflib.get_close_matches(name, [*ctx.variables, *by_label], n=3, cutoff=0.4)
     hint = f" 비슷한 이름: {candidates}." if candidates else ""
     raise StatsInputError(
@@ -362,6 +365,7 @@ async def rank_factors(
         "outcome": _var(ctx, outcome),
         "task": report.task,
         "n_rows": report.n_rows,
+        "n_variables": report.n_variables,
         "oob_metric": report.oob_metric,
         "oob_score": _num(report.oob_score),
         "importances": shown,

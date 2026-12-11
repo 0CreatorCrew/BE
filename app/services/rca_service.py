@@ -40,7 +40,11 @@ from app.schemas.agent import EndUser
 from app.schemas.investigation import AgentStep, Category6M, InvestigationContext
 from app.schemas.notification import RCA_DONE
 from app.schemas.rca import (
-    STAGE_LABELS,
+    DONE_LABEL,
+    PHASE_LABELS,
+    PHASE_STAGES,
+    STAGE_PHASES,
+    STOPPED_LABEL,
     CauseCandidate,
     EvidenceItem,
     EvidenceSeries,
@@ -73,6 +77,9 @@ from app.services.investigation_context_service import InvestigationContextServi
 from app.services.notification_service import notify_report
 
 logger = logging.getLogger(__name__)
+
+FAILED_TEXT = "오류로 분석이 멈췄어요. 다시 시작해 주세요"
+CANCELLED_TEXT = "분석이 취소됐어요. 다시 시작해 주세요"
 
 AGENT_ID = "rca"
 ALREADY_RUNNING = "이미 RCA 분석이 진행 중입니다."
@@ -230,11 +237,11 @@ class RcaService:
                     session, incident, RCA_DONE, rca_no, [incident.engineer_id, incident.qa_id]
                 )
         except asyncio.CancelledError:
-            await self._finish_safely(run_id, "cancelled", "분석이 취소됨")
+            await self._finish_safely(run_id, "cancelled", CANCELLED_TEXT)
             raise
         except Exception as exc:
             logger.exception("rca run failed", extra={"error_type": type(exc).__name__})
-            await self._finish_safely(run_id, "failed", "분석 중 오류로 멈춤")
+            await self._finish_safely(run_id, "failed", FAILED_TEXT)
 
     @staticmethod
     async def _save(
@@ -451,23 +458,29 @@ def _agent_steps(run: RcaAgentRun) -> list[AgentStep]:
 
 
 def _shown_steps(steps: list[AgentStep]) -> list[AgentStep]:
-    """화면의 한 일 목록. 5 Why 시작 이벤트는 6M 칸 상태에만 쓰고 목록에서 뺀다."""
+    """화면의 한 일 목록. 시작 이벤트는 '지금 하는 일'·6M 칸 상태에만 쓰고 목록에서 뺀다."""
     return [s for s in steps if s.data.get("event") != "start"]
 
 
 def fold_progress(
     incident_id: int, run: RcaAgentRun, elapsed_sec: float | None = None
 ) -> RcaProgressResponse:
-    """steps를 앞에서부터 접어 지금 단계·6M 칸 상태를 만든다."""
+    """steps를 앞에서부터 접어 지금 단계·지금 하는 일·6M 칸 상태를 만든다.
+
+    2·6단계의 시작 이벤트·보고서 이벤트에는 `cells`가 없다 → 5 Why 개수·칸을 바꾸지 않는다.
+    """
     steps = _agent_steps(run)
     hypotheses: dict[str, dict[str, Any]] = {}  # code → 칸 값 (가설 세우기 순서)
     stage = 0
     total = done = 0
+    phase: str | None = None  # 가장 최근 시작 이벤트의 일
     for step in steps:
         data = step.data
         if step.stage > stage:
             stage = step.stage
-        if step.stage == 2:
+        if data.get("event") == "start" and data.get("phase") in PHASE_LABELS:
+            phase = data["phase"]
+        if step.stage == 2 and "cells" in data:
             total = int(data.get("five_why_total", 0))
             hypotheses = {c["hypothesis_code"]: dict(c) for c in data.get("cells", [])}
         elif step.stage == 3 and data.get("hypothesis_code") in hypotheses:
@@ -481,7 +494,7 @@ def fold_progress(
             status = "수율과 견주는 중" if step.stage == 4 else "겹치는지 확인 중"
             for cell in hypotheses.values():
                 cell["status"] = status
-        elif step.stage == 6:
+        elif step.stage == 6 and "cells" in data:
             ranked = {c["hypothesis_code"]: c for c in data.get("cells", [])}
             for code, cell in hypotheses.items():
                 cell.update(ranked.get(code, {}), status="결과")
@@ -498,12 +511,26 @@ def fold_progress(
         incident_id=incident_id,
         run=_run(run, elapsed_sec),
         stage=stage,
-        stage_label=STAGE_LABELS[stage],
+        stage_label=stage_label(run.status, stage, phase, done, total),
         five_why_done=done,
         five_why_total=total,
         six_m=[_progress_cell(c, hypotheses.values()) for c in CATEGORY_ORDER],
         steps=_shown_steps(steps),
     )
+
+
+def stage_label(status: str, stage: int, phase: str | None, done: int, total: int) -> str:
+    """지금 하는 일. 실행 중이면 가장 최근에 시작한 일 (지금 단계의 일일 때만).
+
+    시작 이벤트가 없는 이전 실행 기록은 단계의 기본 문구를 쓴다.
+    """
+    if status == "done":
+        return DONE_LABEL
+    if status != "running":
+        return STOPPED_LABEL
+    if phase is None or PHASE_STAGES[phase] != stage:
+        phase = STAGE_PHASES[stage]
+    return PHASE_LABELS[phase].format(done=done, total=total)
 
 
 def _progress_cell(category: Category6M, cells: Any) -> SixMCell:

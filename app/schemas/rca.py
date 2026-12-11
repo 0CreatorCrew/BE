@@ -20,15 +20,47 @@ type CellStatus = Literal[
     "대기", "5 Why 중", "5 Why 끝", "수율과 견주는 중", "겹치는지 확인 중", "결과"
 ]
 
-STAGE_LABELS: dict[int, str] = {
-    0: "시작",
-    1: "자료 모으기",
-    2: "가설 세우기",
-    3: "5 Why",
-    4: "수율과의 관계 확인",
-    5: "겹치는지 확인",
-    6: "원인 번호 매기기",
+PHASE_LABELS: dict[str, str] = {
+    "load": "배치 데이터를 불러오고 있어요",
+    "compare": "과거 배치 데이터와 비교하고 있어요",
+    "train": "머신러닝 모델이 수율에 영향을 준 항목을 학습하고 있어요",
+    "hypothesize": "분석 결과로 원인 가설을 세우고 있어요",
+    "five_why": "5 Why로 가설 검증 중 ({done}/{total}): 통계 분석과 문서 검색으로 확인하고 있어요",
+    "relate": "가설이 수율과 관계있는지 통계로 검정하고 있어요",
+    "consolidate": "같은 원인을 가리키는 가설을 묶고 있어요",
+    "prioritize": "근거 점수로 원인 순위를 정하고 있어요",
+    "draft": "조사 보고서 초안을 쓰고 있어요",
 }
+"""진행 이벤트의 `phase` → '지금 하는 일' 문구.
+노드가 일을 시작할 때 낸 이벤트(event="start")의 문구와 같다.
+`five_why`는 `five_why_done`/`five_why_total`로 채운다 (5 Why는 여러 개가 동시에 돈다)."""
+
+PHASE_STAGES: dict[str, int] = {
+    "load": 0,
+    "compare": 1,
+    "train": 1,
+    "hypothesize": 2,
+    "five_why": 3,
+    "relate": 4,
+    "consolidate": 5,
+    "prioritize": 6,
+    "draft": 6,
+}
+
+STAGE_PHASES: dict[int, str] = {
+    0: "load",
+    1: "compare",
+    2: "hypothesize",
+    3: "five_why",
+    4: "relate",
+    5: "consolidate",
+    6: "prioritize",
+}
+STAGE_LABELS: dict[int, str] = {stage: PHASE_LABELS[p] for stage, p in STAGE_PHASES.items()}
+"""단계의 기본 '지금 하는 일' 문구. 시작 이벤트(`phase`)가 없는 이전 실행 기록에 쓴다."""
+
+DONE_LABEL = "분석 완료"
+STOPPED_LABEL = "분석 중단"
 
 
 class RcaStartRequest(BaseModel):
@@ -73,7 +105,12 @@ class RcaProgressResponse(BaseModel):
     incident_id: int
     run: RcaRun
     stage: int = Field(ge=0, le=6, description="지금 단계 번호")
-    stage_label: str
+    stage_label: str = Field(
+        description=(
+            "지금 하는 일. 가장 최근에 시작한 일의 문구 (5 Why는 끝난 수/전체 수). "
+            f"실행이 끝나면 '{DONE_LABEL}', 실패·취소되면 '{STOPPED_LABEL}'"
+        )
+    )
     five_why_done: int = 0
     five_why_total: int = 0
     six_m: list[SixMCell]

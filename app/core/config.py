@@ -1,11 +1,20 @@
 from functools import lru_cache
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import URL
 
-from app.core.llm_models import AllModelEnum, OpenAIModelName
+from app.core.llm_models import (
+    TASK_TIERS,
+    AllModelEnum,
+    ModelPrice,
+    ModelSpec,
+    ModelTask,
+    ModelTier,
+    OpenAIModelName,
+    ReasoningEffort,
+)
 
 
 class Settings(BaseSettings):
@@ -35,6 +44,24 @@ class Settings(BaseSettings):
     # LLM / Agent
     OPENAI_API_KEY: SecretStr | None = None
     DEFAULT_MODEL: OpenAIModelName = OpenAIModelName.GPT_6_LUNA
+    # 작업 등급별 모델 (app/core/llm_models.TASK_TIERS). 비우면 DEFAULT_MODEL.
+    MODEL_LIGHT: OpenAIModelName | None = None
+    MODEL_STANDARD: OpenAIModelName | None = None
+    MODEL_TOOL: OpenAIModelName | None = None
+    MODEL_HEAVY: OpenAIModelName | None = None
+    # 등급별 reasoning effort. 비우면 모델 기본값.
+    MODEL_LIGHT_REASONING_EFFORT: ReasoningEffort | None = None
+    MODEL_STANDARD_REASONING_EFFORT: ReasoningEffort | None = None
+    MODEL_TOOL_REASONING_EFFORT: ReasoningEffort | None = None
+    MODEL_HEAVY_REASONING_EFFORT: ReasoningEffort | None = None
+    # 작업 하나만 다른 모델로 (실험·롤백용). JSON: {"chat.respond": "gpt-6-luna"}.
+    # 모델만 바꾸고 reasoning effort는 그 작업 등급의 값을 쓴다.
+    MODEL_TASK_OVERRIDES: dict[ModelTask, OpenAIModelName] = {}
+    # LLM API 오류(429·5xx·타임아웃) 재시도 횟수.
+    LLM_MAX_RETRIES: int = Field(default=2, ge=0, le=10)
+    # 추정 비용 계산용 단가 (USD / 1M 토큰). JSON: {"gpt-6-luna": {"input": 0.1, "output": 0.5}}.
+    # 단가가 없는 모델을 쓴 실행은 cost_usd가 null이다.
+    MODEL_PRICING: dict[OpenAIModelName, ModelPrice] = {}
 
     # LangSmith 트레이싱. 서비스 전체가 API 키 1개를 쓰고
     # End-User는 run metadata(user_id)로 구분한다.
@@ -126,6 +153,32 @@ class Settings(BaseSettings):
         if self.OPENAI_API_KEY:
             models.update(OpenAIModelName)
         return models
+
+    def tier_spec(self, tier: ModelTier) -> ModelSpec:
+        name = tier.value.upper()
+        model = getattr(self, f"MODEL_{name}") or self.DEFAULT_MODEL
+        return ModelSpec(model, getattr(self, f"MODEL_{name}_REASONING_EFFORT"))
+
+    @property
+    def model_routes(self) -> dict[ModelTask, ModelSpec]:
+        """작업 → 모델 프로필. 서버가 정하며 요청으로 바꿀 수 없다."""
+        routes: dict[ModelTask, ModelSpec] = {}
+        for task, tier in TASK_TIERS.items():
+            spec = self.tier_spec(tier)
+            if override := self.MODEL_TASK_OVERRIDES.get(task):
+                spec = ModelSpec(override, spec.reasoning_effort)
+            routes[task] = spec
+        return routes
+
+    @model_validator(mode="after")
+    def _routed_models_available(self) -> Self:
+        """API 키가 있는 프로바이더가 있는데 그 밖의 모델로 라우팅하면 기동하지 않는다."""
+        available = self.available_models
+        if available:
+            missing = {str(s.model) for s in self.model_routes.values()} - set(map(str, available))
+            if missing:
+                raise ValueError(f"API 키가 설정되지 않은 모델로 라우팅함: {sorted(missing)}")
+        return self
 
     @property
     def langsmith_project(self) -> str:

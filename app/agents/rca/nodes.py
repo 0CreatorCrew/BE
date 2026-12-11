@@ -2,13 +2,17 @@
 
 | 단계 | 노드 | 방식 |
 |---|---|---|
-| 1 자료 모으기 | gather | 결정적 (`screening.build_screening`) |
+| 1 데이터 분석·모델 학습 | gather | 결정적 (`screening.compare_deviations` → `fit_model`) |
 | 2 가설 세우기 | hypothesize | LLM + `normalize_hypotheses` |
 | 3 5 Why | five_why | 서브그래프 (가설별 Send) |
 | 4 수율과의 관계 확인 | relate | 결정적 (Spearman·Mann-Whitney, Holm) |
 | 5 겹치는지 확인 | consolidate | LLM + `normalize_groups` |
 | 6 원인 번호 매기기 | prioritize | 결정적 점수 + LLM 판정 + `scoring.guard_status` |
-| — | draft | LLM 보고서 서술 + 결정적 조립 (`assemble_result`) |
+| 6 보고서 | draft | LLM 보고서 서술 + 결정적 조립 (`assemble_result`) |
+
+진행 이벤트: 노드는 일을 시작할 때 `event="start"`
+(문구 = `PHASE_LABELS[phase]`, 화면의 '지금 하는 일'), 끝날 때 `event="done"`
+(문구 = `progress_text`, 화면의 '한 일')을 낸다. 둘 다 `phase`를 싣는다.
 """
 
 import logging
@@ -18,20 +22,28 @@ from typing import Any
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 
+from app.agents.model_routing import ModelFactory, task_config, task_model
 from app.agents.progress import emit_step
+from app.agents.rca import progress_text as pt
 from app.agents.rca import prompts, scoring
 from app.agents.rca.five_why import (
-    ModelFactory,
     data_gap_chain,
     failed_chain,
     max_tool_calls,
 )
-from app.agents.rca.screening import build_screening, format_value
+from app.agents.rca.screening import (
+    assemble_screening,
+    compare_deviations,
+    fit_model,
+    format_value,
+)
 from app.agents.rca.state import CONTEXT_KEY, FiveWhyTask, RcaState
 from app.agents.tools import analysis
 from app.agents.tools._tooling import as_context
 from app.core.exceptions import StatsInputError
-from app.schemas.investigation import Category6M, InvestigationContext
+from app.core.llm_models import ModelTask
+from app.schemas.investigation import AgentStep, Category6M, InvestigationContext
+from app.schemas.rca import PHASE_LABELS
 from app.schemas.rca_agent import (
     CATEGORY_ORDER,
     MAX_HYPOTHESES,
@@ -63,10 +75,6 @@ MAX_FACTORS = 6
 NO_DATA_GAP = "분석 데이터 없음"
 
 
-def _model(factory: ModelFactory, config: RunnableConfig):
-    return factory(config["configurable"]["model"])
-
-
 def _ctx(state: dict[str, Any]) -> InvestigationContext:
     return as_context(state[CONTEXT_KEY], CONTEXT_KEY)
 
@@ -75,18 +83,59 @@ def _yield_text(ctx: InvestigationContext) -> str:
     return f"{ctx.focus.yield_pct}%" if ctx.focus.yield_pct is not None else "낮았"
 
 
-# ── 1 자료 모으기 ─────────────────────────────────────────────────────────────
+# ── 1 데이터 분석·모델 학습 ─────────────────────────────────────────────────────────────
+
+
+def _start(stage: int, phase: str, **data: Any) -> AgentStep:
+    """일을 시작할 때. 화면의 '지금 하는 일'이 된다 (한 일 목록에는 나오지 않는다)."""
+    return emit_step(stage, PHASE_LABELS[phase], event="start", phase=phase, **data)
+
+
+def _done(stage: int, phase: str, text: str, **data: Any) -> AgentStep:
+    """일이 끝났을 때. 화면의 한 일 목록에 남는다."""
+    return emit_step(stage, text, event="done", phase=phase, **data)
+
+
+MAX_TOP_FACTORS = 2
 
 
 async def gather(state: RcaState) -> dict:
-    screening = await build_screening(_ctx(state))
-    step = emit_step(
+    ctx = _ctx(state)
+    _start(1, "compare")
+    deviations, warnings = await compare_deviations(ctx)
+    n_outliers = sum(d.outlier for d in deviations)
+    compared = _done(
         1,
-        f"자료 모으기, 비교 {screening.n_reference_batches}배치",
-        n_batches=screening.n_batches,
-        n_outliers=sum(d.outlier for d in screening.deviations),
+        "compare",
+        pt.compare_done(ctx.scope.n_reference_batches, len(deviations), n_outliers),
+        n_batches=len(ctx.table.row_ids),
+        n_reference_batches=ctx.scope.n_reference_batches,
+        n_items=len(deviations),
+        n_outliers=n_outliers,
     )
-    return {"screening": screening, "steps": [step]}
+
+    _start(1, "train")
+    model = await fit_model(ctx)
+    ranks = model.importance_ranks
+    top = [ctx.variables[v].label for v in sorted(ranks, key=ranks.__getitem__)[:MAX_TOP_FACTORS]]
+    fit = model.fit
+    trained = _done(
+        1,
+        "train",
+        pt.train_done(fit, top),
+        **(
+            {"skipped": True}
+            if fit is None
+            else {
+                "n_rows": fit.n_rows,
+                "n_variables": fit.n_variables,
+                "oob_score": fit.oob_score,
+                "for_reference": fit.for_reference,
+            }
+        ),
+    )
+    screening = assemble_screening(ctx, deviations, model, warnings)
+    return {"screening": screening, "steps": [compared, trained]}
 
 
 # ── 2 가설 세우기 ─────────────────────────────────────────────────────────────
@@ -183,18 +232,23 @@ def make_hypothesize(factory: ModelFactory):
     async def hypothesize(state: RcaState, config: RunnableConfig) -> dict:
         ctx = _ctx(state)
         screening = state["screening"]
-        structured = _model(factory, config).with_structured_output(HypothesisDraftList)
+        _start(2, "hypothesize")
+        model_task = ModelTask.RCA_HYPOTHESIZE
+        structured = task_model(factory, config, model_task).with_structured_output(
+            HypothesisDraftList
+        )
         drafts = await structured.ainvoke(
             [
                 SystemMessage(prompts.SYSTEM_BASE),
                 HumanMessage(prompts.hypothesize_prompt(ctx, screening)),
             ],
-            config,
+            task_config(config, model_task),
         )
         hypotheses = normalize_hypotheses(drafts.hypotheses, ctx, screening)
-        step = emit_step(
+        step = _done(
             2,
-            f"가설 세우기, {len(hypotheses)}개 남김",
+            "hypothesize",
+            pt.hypothesize_done(len(hypotheses)),
             five_why_total=len(hypotheses),
             cells=[_cell(h, "대기") for h in hypotheses],
         )
@@ -210,8 +264,8 @@ def make_five_why(five_why_graph):
     async def five_why(task: FiveWhyTask, config: RunnableConfig) -> dict:
         hypothesis = task["hypothesis"]
         ctx = as_context(task[CONTEXT_KEY], CONTEXT_KEY)
-        label = f"5 Why, {hypothesis.category_6m} {hypothesis.title}"
-        emit_step(3, label, event="start", **_cell(hypothesis, "5 Why 중"))
+        _start(3, "five_why", **_cell(hypothesis, "5 Why 중"))
+        failed = False
         if hypothesis.data_gap is not None:
             chain = data_gap_chain(hypothesis, _yield_text(ctx))
         else:
@@ -233,10 +287,18 @@ def make_five_why(five_why_graph):
                     extra={"hypothesis_code": hypothesis.code, "error_type": type(exc).__name__},
                 )
                 chain = failed_chain(hypothesis)
-        step = emit_step(
+                failed = True
+        outcome = pt.five_why_outcome(
+            data_gap=hypothesis.data_gap is not None, failed=failed, n_confirmed=chain.n_confirmed
+        )
+        text = pt.five_why_done(
+            hypothesis.category_6m, hypothesis.title, outcome, len(chain.whys), chain.n_confirmed
+        )
+        step = _done(
             3,
-            label,
-            event="done",
+            "five_why",
+            text,
+            outcome=outcome,
             n_whys=len(chain.whys),
             n_confirmed=chain.n_confirmed,
             stop_reason=chain.stop_reason,
@@ -247,7 +309,7 @@ def make_five_why(five_why_graph):
     return five_why
 
 
-# ── 4 수율과의 관계 확인 ──────────────────────────────────────────────────────
+# ── 4 통계 검정 (수율과의 관계) ──────────────────────────────────────────────────────
 
 
 async def _safe(coro) -> dict[str, Any] | None:
@@ -260,7 +322,7 @@ async def _safe(coro) -> dict[str, Any] | None:
 async def relate(state: RcaState) -> dict:
     ctx = _ctx(state)
     screening = state["screening"]
-    step = emit_step(4, "수율과의 관계 확인")
+    _start(4, "relate")
     variables = list(
         dict.fromkeys(v for h in state["hypotheses"] if h.data_gap is None for v in h.key_variables)
     )
@@ -306,10 +368,23 @@ async def relate(state: RcaState) -> dict:
                 )
             )
         support[h.code] = StatSupport(hypothesis_code=h.code, variables=rows)
+
+    tested = set(corr) | set(groups)
+    n_significant = sum(
+        bool(corr.get(v, {}).get("significant") or groups.get(v, {}).get("significant"))
+        for v in tested
+    )
+    step = _done(
+        4,
+        "relate",
+        pt.relate_done(len(tested), n_significant),
+        n_tested=len(tested),
+        n_significant=n_significant,
+    )
     return {"stat_support": support, "steps": [step]}
 
 
-# ── 5 겹치는지 확인 ───────────────────────────────────────────────────────────
+# ── 5 같은 원인 묶기 ───────────────────────────────────────────────────────────
 
 
 def _chains(state: RcaState) -> dict[str, FiveWhyChain]:
@@ -371,7 +446,11 @@ def make_consolidate(factory: ModelFactory):
     async def consolidate(state: RcaState, config: RunnableConfig) -> dict:
         hypotheses = state["hypotheses"]
         chains = _chains(state)
-        structured = _model(factory, config).with_structured_output(CauseGroupDraftList)
+        _start(5, "consolidate")
+        model_task = ModelTask.RCA_CONSOLIDATE
+        structured = task_model(factory, config, model_task).with_structured_output(
+            CauseGroupDraftList
+        )
         drafts = await structured.ainvoke(
             [
                 SystemMessage(prompts.SYSTEM_BASE),
@@ -381,20 +460,27 @@ def make_consolidate(factory: ModelFactory):
                     )
                 ),
             ],
-            config,
+            task_config(config, model_task),
         )
         groups = normalize_groups(drafts, hypotheses)
         by_code = {h.code: h for h in hypotheses}
         n_candidates = sum(
             1 for g in groups if any(by_code[c].data_gap is None for c in g.hypothesis_codes)
         )
-        step = emit_step(5, f"겹치는지 확인, 원인 후보 {n_candidates}개", n_groups=len(groups))
+        n_with_data = sum(h.data_gap is None for h in hypotheses)
+        step = _done(
+            5,
+            "consolidate",
+            pt.consolidate_done(n_with_data, n_candidates),
+            n_groups=len(groups),
+            n_candidates=n_candidates,
+        )
         return {"cause_groups": groups, "steps": [step]}
 
     return consolidate
 
 
-# ── 6 원인 번호 매기기 ────────────────────────────────────────────────────────
+# ── 6 원인 순위·보고서 ────────────────────────────────────────────────────────
 
 
 def rank_hypotheses(
@@ -475,6 +561,7 @@ def make_prioritize(factory: ModelFactory):
         chains = _chains(state)
         support = state.get("stat_support", {})
         groups = state["cause_groups"]
+        _start(6, "prioritize")
         items = []
         for h in hypotheses:
             score = scoring.score_hypothesis(h, chains.get(h.code), support.get(h.code))
@@ -488,21 +575,30 @@ def make_prioritize(factory: ModelFactory):
                     ),
                 }
             )
-        structured = _model(factory, config).with_structured_output(AssessmentDraftList)
+        model_task = ModelTask.RCA_PRIORITIZE
+        structured = task_model(factory, config, model_task).with_structured_output(
+            AssessmentDraftList
+        )
         drafts = await structured.ainvoke(
             [
                 SystemMessage(prompts.SYSTEM_BASE),
                 HumanMessage(prompts.prioritize_prompt(items, scoring.ADOPT_THRESHOLD)),
             ],
-            config,
+            task_config(config, model_task),
         )
         proposed = {a.hypothesis_code: (a.review_status, a.rationale) for a in drafts.assessments}
         assessments = rank_hypotheses(hypotheses, chains, support, groups, proposed)
-        labels = sorted({a.cause_label for a in assessments if a.cause_label}, key=_label_key)
-        text = "원인 번호 매기기, " + ("·".join(labels) if labels else "채택 원인 없음")
-        step = emit_step(
+        group_of = {code: g for g in groups for code in g.hypothesis_codes}
+        causes: dict[str, str] = {}
+        for a in assessments:  # 우선순위 순서 → 원인마다 가장 앞선 가설의 그룹 제목
+            if a.cause_label and a.cause_label not in causes:
+                causes[a.cause_label] = group_of[a.hypothesis_code].title
+        ordered = sorted(causes.items(), key=lambda kv: _label_key(kv[0]))
+        step = _done(
             6,
-            text,
+            "prioritize",
+            pt.prioritize_done(ordered),
+            cause_labels=[label for label, _ in ordered],
             cells=[
                 {
                     "category_6m": h.category_6m,
@@ -722,6 +818,7 @@ def make_draft(factory: ModelFactory):
         chains = _chains(state)
         assessments = state["assessments"]
         by_code = {h.code: h for h in hypotheses}
+        _start(6, "draft")
         payload = {
             "focus": prompts.focus_digest(ctx, screening),
             "scope": {
@@ -743,14 +840,20 @@ def make_draft(factory: ModelFactory):
             ],
             "groups": [g.model_dump() for g in state["cause_groups"]],
         }
-        structured = _model(factory, config).with_structured_output(ReportDraft)
+        model_task = ModelTask.RCA_DRAFT
+        structured = task_model(factory, config, model_task).with_structured_output(ReportDraft)
         report = await structured.ainvoke(
             [SystemMessage(prompts.SYSTEM_BASE), HumanMessage(prompts.report_prompt(payload))],
-            config,
+            task_config(config, model_task),
         )
         result = assemble_result(
             ctx, screening, hypotheses, chains, state["cause_groups"], assessments, report
         )
-        return {"result": result, "messages": [AIMessage(content=result.summary)]}
+        step = _done(6, "draft", pt.DRAFT_DONE)
+        return {
+            "result": result,
+            "messages": [AIMessage(content=result.summary)],
+            "steps": [step],
+        }
 
     return draft

@@ -17,6 +17,7 @@ from app.agents.capa.write import (
 )
 from app.agents.tools import document_tools
 from app.core.exceptions import VectorStoreUnavailableError
+from app.core.llm_models import ModelTask
 from app.schemas.capa_agent import (
     ActionDraft,
     CapaCause,
@@ -27,6 +28,7 @@ from app.schemas.capa_agent import (
     RejectedRevision,
 )
 from tests.agents.capa.fake_model import ScriptedCapaModel, TaskKey, tool_results
+from tests.agents.routing import RoutingProbe
 from tests.agents.tools.conftest import make_context
 
 pytestmark = pytest.mark.anyio
@@ -128,6 +130,21 @@ async def write(
         {"configurable": configurable},
     )
     return Written(out)
+
+
+async def test_each_llm_call_uses_its_task_model(kgmp) -> None:
+    """CAPA 쓰기의 조사·초안이 자기 작업의 모델을 요청하고 `task:` tag를 붙인다."""
+    kgmp(["KGMP-1", "KGMP-2"])
+    probe = RoutingProbe(model())
+
+    await build_write_graph(probe.factory).ainvoke(
+        {CONTEXT_KEY: make_context(), "cause": CAUSE, "task": task("시정조치"), "notes": NOTES},
+        probe.config(),
+    )
+
+    expected = {ModelTask.CAPA_WRITE_RESEARCH, ModelTask.CAPA_WRITE_DRAFT}
+    assert probe.requested == expected
+    assert probe.tagged == {str(t) for t in expected}
 
 
 async def test_drafts_are_verified(kgmp) -> None:
