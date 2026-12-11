@@ -29,6 +29,7 @@ from app.models import (
     Product,
     ProductStandard,
     RcaAgentRun,
+    RcaDataSource,
     RcaReport,
     RcaRootCause,
 )
@@ -208,8 +209,9 @@ class IncidentRepository:
     async def list_cases(self, statuses: Sequence[str] = (), *, limit: int) -> list[Row]:
         """사건 발생 일시 최신순 `limit`건 (`statuses`가 없으면 상태 무관): 목록 행 + 발생 일시·
         공정 수율·하한·승인 일시 + `root_causes` + `actions`(CAPA 조치·담당자·기한·수행 기록)
-        + `review`(유효성 평가, 없으면 None) + `eval_batches`(조치 후 평가 배치).
-        RCA가 없는 사건은 목록이 비어 있다. 조회는 사건 수와 관계없이 5번."""
+        + `review`(유효성 평가, 없으면 None) + `eval_batches`(조치 후 평가 배치)
+        + `factors`(분석 변수가 있는 RCA 조사 데이터, 화면의 영향을 준 인자 순).
+        RCA가 없는 사건은 목록이 비어 있다. 조회는 사건 수와 관계없이 6번."""
         stmt = (
             self._rows()
             .add_columns(
@@ -227,7 +229,14 @@ class IncidentRepository:
         if statuses:
             stmt = stmt.where(ir.c.status.in_(statuses))
         cases = [
-            {**r, "root_causes": [], "actions": [], "review": None, "eval_batches": []}
+            {
+                **r,
+                "root_causes": [],
+                "actions": [],
+                "review": None,
+                "eval_batches": [],
+                "factors": [],
+            }
             for r in (await self._session.execute(stmt)).mappings()
         ]
         by_rca: dict[int, Row] = {c["rca_id"]: c for c in cases if c["rca_id"] is not None}
@@ -281,6 +290,19 @@ class IncidentRepository:
             .where(eb.c.rca_id.in_(by_rca))
             .order_by(eb.c.rca_id, mo.c.batch_no)
         )
+        ds = RcaDataSource.__table__
+        factors = await self._session.execute(
+            select(
+                ds.c.rca_id,
+                ds.c.data_item,
+                ds.c.current_value,
+                ds.c.usual_value,
+                ds.c.related_causes,
+                ds.c.variable_name,
+            )
+            .where(ds.c.rca_id.in_(by_rca), ds.c.variable_name.is_not(None))
+            .order_by(ds.c.rca_id, ds.c.factor_order.nulls_last(), ds.c.data_source_id)
+        )
         for r in causes.mappings():
             by_rca[r["rca_id"]]["root_causes"].append(dict(r))
         for r in actions.mappings():
@@ -289,6 +311,8 @@ class IncidentRepository:
             by_rca[r["rca_id"]]["review"] = dict(r)
         for r in eval_batches.mappings():
             by_rca[r["rca_id"]]["eval_batches"].append(dict(r))
+        for r in factors.mappings():
+            by_rca[r["rca_id"]]["factors"].append(dict(r))
         return cases
 
     async def list_capa_actions(self, rca_id: int) -> list[Row]:

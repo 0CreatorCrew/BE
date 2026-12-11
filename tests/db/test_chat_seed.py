@@ -52,6 +52,37 @@ async def test_last_deviation_is_717_while_851_is_open(
     assert open_case["occurred_at"] > case["occurred_at"]  # 851이 더 최근이지만 원인 확정 전
 
 
+async def test_case_factors_are_measurements_of_adopted_causes(
+    client: AsyncClient,
+    seed_db: SeedDb,  # noqa: F811 (fixture)
+    seed_database: Database,  # noqa: F811 (fixture)
+) -> None:
+    """717의 원인(R1)과 연결된 측정값만. 보류된 작업실 상대습도, 변수 없는 값은 빠진다."""
+    seed_db.load()
+    await _login(client, "pro")
+    await _load_demo(client, "851")
+
+    by_batch = {c["batch_no"]: c for c in await _cases(seed_database)}
+
+    assert by_batch["717"]["factors"] == [
+        {
+            "causes": ["R1"],
+            "variable": "ejection_max",
+            "label": "최대 배출력",
+            "current_value": "295.7N",
+            "usual_value": "155N",
+        },
+        {
+            "causes": ["R1"],
+            "variable": "ipc_powder_container_moisture",
+            "label": "용기 투입 시 수분",
+            "current_value": "3.39%",
+            "usual_value": "3.1%",
+        },
+    ]
+    assert by_batch["851"]["factors"] == []  # RCA 전
+
+
 async def test_incident_status_of_closed_717_and_new_851(
     client: AsyncClient,
     seed_db: SeedDb,  # noqa: F811 (fixture)

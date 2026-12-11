@@ -211,6 +211,21 @@ def _review_view(review: dict[str, Any] | None) -> dict[str, Any] | None:
     }
 
 
+def _factor_views(rows: list[dict[str, Any]], adopted: set[str]) -> list[dict[str, Any]]:
+    """RCA 조사 데이터 중 채택 원인과 연결된 것. 값은 RCA 화면에 저장된 표시값 그대로."""
+    return [
+        {
+            "causes": causes,
+            "variable": r["variable_name"],
+            "label": r["data_item"],
+            "current_value": r["current_value"],
+            "usual_value": r["usual_value"],
+        }
+        for r in rows
+        if (causes := [c for c in wf.related_causes(r["related_causes"]) if c in adopted])
+    ]
+
+
 def case_view(row: dict[str, Any]) -> dict[str, Any]:
     """`IncidentRepository.list_cases` 한 행 → 사건 툴이 읽는 값.
 
@@ -219,6 +234,8 @@ def case_view(row: dict[str, Any]) -> dict[str, Any]:
       — 답이 확정된 결과처럼 말하지 않게.
     - `next_role`: 지금 단계를 처리할 역할, `display_status`: 보고서 관리 화면의 상태.
     - 유효성 평가(`effectiveness_review`)도 품질 담당자 승인 전이면 초안이다.
+    - `factors`: 채택 원인(R*)과 연결된 측정값. 보류·기각 가설의 값은 뺀다. 원인이 비슷한
+      사건(`find_similar_cases`)은 6M이나 원인 문장이 아니라 이 변수가 겹치는지로 찾는다.
     """
     status = row["status"]
     approved = wf.stage_of(status) > wf.stage_of(wf.RCA_REVIEW)
@@ -248,6 +265,7 @@ def case_view(row: dict[str, Any]) -> dict[str, Any]:
             }
             for c in causes
         ],
+        "factors": _factor_views(row["factors"], {f"R{c['cause_no']}" for c in causes}),
         "capa_no": row["capa_no"],
         "capa_approved_date": _day(row["capa_approved_date"]),
         "capa_report_approved": row["capa_report_approved_at"] is not None,
