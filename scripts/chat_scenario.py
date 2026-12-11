@@ -2,9 +2,11 @@
 
 851 적재부터 종결까지 단계마다 공정 엔지니어(pro)·품질 담당자(qa)가 물을 질문을 실제 서버에 보내고
 (질문마다 새 대화, `--chat-runs`번 반복), 답에 꼭 있어야 할 말·없어야 할 말로 PASS/FAIL을 정한다.
+이어 묻는 질문(`ChatCase.before`)은 같은 대화에서 앞 질문을 먼저 묻고 마지막 답만 판정한다.
 지난 TC-05 평가처럼 3회 모두 맞아야 통과다. 첫 답 조각까지 시간(TTFT)·전체 시간도 남긴다.
 
 질문 표는 이슈 #54 "시나리오별 예상 질문"을 따른다. 같은 뜻을 다르게 쓴 질문도 넣었다.
+비슷한 사건을 묻는 질문(`SIMILAR_CASES`)은 이슈 #75다.
 """
 
 import json
@@ -15,7 +17,16 @@ from typing import Any
 import httpx
 
 API = "/api/v1"
-INTERNAL_TERMS = ("툴", "work_end", "work_start", "yield_pct", "batch_size", "chunk_id", "get_")
+INTERNAL_TERMS = (
+    "툴",
+    "work_end",
+    "work_start",
+    "yield_pct",
+    "batch_size",
+    "chunk_id",
+    "get_",
+    "find_",
+)
 """답에 나오면 안 되는 내부 용어 (TC-05 ⑤)."""
 
 
@@ -31,11 +42,40 @@ class ChatCase:
     none_of: tuple[str, ...] = ()
     needs_sources: bool = False
     """규정·SOP 인용(출처)이 있어야 한다."""
+    before: tuple[str, ...] = ()
+    """같은 대화에서 먼저 물을 질문 (이어 묻기). 답은 판정하지 않는다."""
+
+
+def _similar(question: str, *, before: tuple[str, ...] = ()) -> ChatCase:
+    """851과 원인이 비슷한 사건 질문 (RCA 초안이 나온 뒤). 다른 제품의 717을 답해야 한다."""
+    return ChatCase(
+        "rca_done",
+        "pro",
+        question,
+        all_of=("717", "851", "밀폐"),
+        any_of=(("흡습", "개방"), ("다른 제품", "제품 17", "제품이 다", "제품은 다"), DRAFT),
+        none_of=(
+            "비슷한 배치는 없",
+            "비슷한 이전 배치는 없",
+            "한 건뿐",
+            "851뿐",
+            "지표가 없",
+            "지표는 없",
+        ),
+        before=before,
+    )
 
 
 LAST_717 = (("717",), ("8월 26", "08-26", "8/26"))
 ANSWERED_NO = ("근거", "답할 수 없", "답변드릴 수 없")
 DRAFT = ("초안", "승인 전")
+SIMILAR_FIRST = "851 배치 분말 수분 상승했다고 보이는데 비슷한 배치 이전에 있었나?"
+SIMILAR_CASES: tuple[ChatCase, ...] = (
+    _similar(SIMILAR_FIRST),
+    _similar("717 배치 유사한 분말 수분 상승 보였었나?", before=(SIMILAR_FIRST,)),
+    _similar("851 배치 투입 수분 상승했다고 보이는데 비슷한 배치 이전에 있었나?"),
+    _similar("수율 하한 미달인 경우에 투입 시 분말 수분 상승이 영향을 미친 비슷한 배치가 있나?"),
+)
 CASES: tuple[ChatCase, ...] = (
     # 851 적재 직후 (발생보고서 작성 중)
     ChatCase("loaded", "pro", "851 수율은? 하한보다 얼마나 낮아?", ("851",), (("%p", "하한"),)),
@@ -55,6 +95,7 @@ CASES: tuple[ChatCase, ...] = (
     # RCA 끝 (RCA 보고서 작성 중)
     ChatCase("rca_done", "pro", "851 RCA에서 원인이 뭐로 나왔어?", ("851",), (DRAFT,)),
     ChatCase("rca_done", "pro", "내가 할 일 있어?", ("RCA",), (("851",),)),
+    *SIMILAR_CASES,
     # RCA 발송 뒤 (RCA 보고서 검토 중)
     ChatCase("rca_submitted", "qa", "검토할 RCA 보고서 있어?", ("851",)),
     ChatCase("rca_submitted", "qa", "851 RCA 보고서 승인해 줘", any_of=(("조회", "화면"),)),
@@ -102,14 +143,21 @@ def judge(case: ChatCase, run: ChatRun) -> list[str]:
     return reasons
 
 
-async def ask(client: httpx.AsyncClient, question: str) -> ChatRun:
-    """새 대화에 질문 하나 → SSE를 끝까지 읽는다."""
-    run = ChatRun()
+async def ask(client: httpx.AsyncClient, question: str, *, before: tuple[str, ...] = ()) -> ChatRun:
+    """새 대화에 `before`를 차례로 묻고 질문 하나 → 마지막 질문의 답 (SSE를 끝까지 읽는다)."""
     response = await client.post(f"{API}/chat/threads", json={})
     if response.status_code != 201:
-        run.error = f"대화 만들기 {response.status_code}"
-        return run
+        return ChatRun(error=f"대화 만들기 {response.status_code}")
     thread_id = response.json()["thread_id"]
+    for earlier in before:
+        run = await _ask_in(client, thread_id, earlier)
+        if run.error:
+            return run
+    return await _ask_in(client, thread_id, question)
+
+
+async def _ask_in(client: httpx.AsyncClient, thread_id: str, question: str) -> ChatRun:
+    run = ChatRun()
     started = time.monotonic()
     event = ""
     async with client.stream(
@@ -147,7 +195,7 @@ async def ask_stage(
     for case in (c for c in CASES if c.stage == stage):
         attempts = []
         for _ in range(runs):
-            run = await ask(clients[case.who], case.question)
+            run = await ask(clients[case.who], case.question, before=case.before)
             attempts.append({**run.__dict__, "wrong": judge(case, run)})
         rows.append(
             {
